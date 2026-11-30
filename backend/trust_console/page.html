@@ -1,0 +1,1108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Trust Console · PseudoCo Assistant</title>
+<style>
+/* Design system: ThreatGen's (GitHub-dark tokens, sidebar, campaign cards, log viewer), dark only. */
+:root {
+  --bg-primary: #0d1117; --bg-secondary: #161b22; --bg-tertiary: #1c2129; --border: #30363d;
+  --text-primary: #c9d1d9; --text-secondary: #8b949e; --text-muted: #484f58;
+  --accent: #58a6ff; --accent-hover: #79c0ff; --danger: #f85149; --success: #3fb950; --warning: #d29922; --purple: #bc8cff;
+  --sidebar-width: 220px; --font-mono: 'SF Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace;
+  color-scheme: dark;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; background: var(--bg-primary); color: var(--text-primary); overflow: hidden; height: 100vh; font-size: 14px; }
+.layout { display: flex; height: 100vh; }
+/* Sidebar */
+.sidebar { width: var(--sidebar-width); background: var(--bg-secondary); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
+.sidebar-brand { padding: 20px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+.brand-text { font-size: 18px; font-weight: 700; letter-spacing: 0.5px; }
+.sidebar-nav { flex: 1; padding: 8px 0; overflow-y: auto; }
+.nav-section { padding: 14px 16px 6px; font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; }
+.nav-link { display: flex; align-items: center; gap: 10px; padding: 10px 16px; color: var(--text-secondary); text-decoration: none; font-size: 14px; transition: all 0.15s; border-left: 3px solid transparent; }
+.nav-link:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+.nav-link.active { color: var(--accent); background: rgba(88, 166, 255, 0.08); border-left-color: var(--accent); }
+.nav-icon { font-size: 16px; width: 20px; text-align: center; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-badge { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin: 24px 0 12px; }
+.section-head.first { margin-top: 0; }
+.section-head .card-title { margin-bottom: 0; }
+/* Run Console tiles (ThreatGen campaign cards with Trigger Now) and the run panel under them */
+.campaign-card.running { border-color: rgba(63, 185, 80, 0.6); box-shadow: inset 0 0 0 1px rgba(63, 185, 80, 0.35); }
+.campaign-card.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 3px transparent; } }
+.tile-result { font-size: 12px; color: var(--success); cursor: pointer; }
+.tile-result:empty { display: none; }
+.tile-result.waiting { color: var(--warning); font-weight: 600; }
+.hunt-step-detail.lines { white-space: pre-line; }
+#console-clock { max-width: 100%; }
+#console-clock .pill { white-space: normal; }
+.run-panel { margin-top: 24px; scroll-margin-top: 16px; }
+.run-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.run-head .card-title { margin-bottom: 6px; }
+.run-title { font-size: 17px; font-weight: 600; line-height: 1.35; }
+.scen-link { margin-left: auto; font-size: 12px; color: var(--accent); text-decoration: none; }
+.scen-link:hover { text-decoration: underline; }
+a.btn { text-decoration: none; }
+.data-table .mitre-tag { white-space: nowrap; }
+.sidebar-footer { padding: 16px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.engine-status { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; min-width: 0; }
+.engine-status .status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-clock { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); line-height: 1.5; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); }
+.status-dot.idle { background: var(--text-muted); }
+.status-dot.running { background: var(--success); animation: pulse 2s infinite; }
+.status-dot.waiting { background: var(--warning); animation: pulse 1s infinite; }
+.status-dot.failed { background: var(--danger); }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+/* Content */
+.content { flex: 1; overflow-y: auto; padding: 24px; min-width: 0; }
+.page { display: none; }
+.page.active { display: block; }
+.page-header { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; margin-bottom: 24px; flex-wrap: wrap; }
+.page-title { font-size: 22px; font-weight: 600; }
+.page-sub { font-size: 13px; color: var(--text-secondary); margin-top: 4px; }
+.card { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 16px; min-width: 0; }
+.card-title { font-size: 14px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; }
+.card p { font-size: 13px; color: var(--text-secondary); line-height: 1.55; }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.grid-4 > .card { margin-bottom: 0; }
+.stat-value { font-size: 32px; font-weight: 700; font-family: var(--font-mono); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat-value.accent { color: var(--accent); } .stat-value.success { color: var(--success); } .stat-value.danger { color: var(--danger); } .stat-value.warning { color: var(--warning); }
+.stat-label { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+/* Buttons */
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary); font-size: 13px; font-family: inherit; cursor: pointer; transition: all 0.15s; white-space: nowrap; }
+.btn:hover { border-color: var(--text-secondary); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-danger { background: transparent; border-color: var(--danger); color: var(--danger); }
+.btn-danger:hover { background: rgba(248, 81, 73, 0.15); }
+.btn-success { background: transparent; border-color: var(--success); color: var(--success); }
+.btn-success:hover { background: rgba(63, 185, 80, 0.15); }
+.btn-warning { background: transparent; border-color: var(--warning); color: var(--warning); }
+.btn-warning:hover { background: rgba(210, 153, 34, 0.15); }
+.btn-secondary { background: transparent; border-color: var(--accent); color: var(--accent); }
+.btn-secondary:hover { background: rgba(88, 166, 255, 0.12); }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Pills (ThreatGen llm-pill) */
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-family: var(--font-mono); border: 1px solid var(--border); background: var(--bg-tertiary); color: var(--text-secondary); white-space: nowrap; }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+.pill.ok { border-color: rgba(63, 185, 80, 0.4); color: var(--success); background: rgba(63, 185, 80, 0.08); } .pill.ok .dot { background: var(--success); }
+.pill.warn { border-color: rgba(210, 153, 34, 0.4); color: var(--warning); background: rgba(210, 153, 34, 0.08); } .pill.warn .dot { background: var(--warning); }
+.pill.bad { border-color: rgba(248, 81, 73, 0.4); color: var(--danger); background: rgba(248, 81, 73, 0.08); } .pill.bad .dot { background: var(--danger); }
+.pill.info { border-color: rgba(88, 166, 255, 0.4); color: var(--accent); background: rgba(88, 166, 255, 0.08); } .pill.info .dot { background: var(--accent); }
+.pill.live .dot { animation: pulse 2s infinite; }
+/* Toggle */
+.toggle-wrap { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+.toggle { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
+.toggle input { opacity: 0; width: 0; height: 0; }
+.toggle-slider { position: absolute; inset: 0; background: var(--border); border-radius: 11px; transition: 0.2s; }
+.toggle-slider::before { content: ''; position: absolute; width: 16px; height: 16px; left: 3px; bottom: 3px; background: var(--text-secondary); border-radius: 50%; transition: 0.2s; }
+.toggle input:checked + .toggle-slider { background: var(--accent); }
+.toggle input:checked + .toggle-slider::before { transform: translateX(18px); background: #fff; }
+.toggle input:focus-visible + .toggle-slider { box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.35); }
+/* Tables */
+.table-wrap { overflow-x: auto; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.data-table th { text-align: left; padding: 8px 12px; background: var(--bg-tertiary); color: var(--text-secondary); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.data-table td { padding: 8px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.data-table tr:hover td { background: var(--bg-tertiary); }
+.data-table .mono { font-family: var(--font-mono); font-size: 12px; }
+.data-table a { color: var(--accent); text-decoration: none; }
+/* Arm cards (ThreatGen campaign cards) */
+.campaign-card { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px; padding: 20px; display: flex; flex-direction: column; min-width: 0; }
+.campaign-card.off { opacity: 0.7; }
+.campaign-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.campaign-name { font-size: 16px; font-weight: 600; line-height: 1.35; }
+.arm-id { font-family: var(--font-mono); font-size: 12px; color: var(--danger); background: rgba(248, 81, 73, 0.1); border: 1px solid rgba(248, 81, 73, 0.35); border-radius: 4px; padding: 1px 6px; margin-right: 8px; vertical-align: 2px; }
+.campaign-desc { font-size: 13px; color: var(--text-secondary); margin-bottom: 16px; line-height: 1.5; }
+.mitre-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.mitre-tag { padding: 3px 8px; background: rgba(188, 140, 255, 0.12); color: var(--purple); border-radius: 4px; font-size: 11px; font-family: var(--font-mono); }
+.mitre-tag.warn { background: rgba(210, 153, 34, 0.12); color: var(--warning); }
+.ioc-section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ioc-label { font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+.ioc-value { font-family: var(--font-mono); font-size: 12px; color: var(--danger); line-height: 1.6; word-break: break-word; white-space: pre-line; }
+.ioc-text { font-size: 13px; color: var(--text-primary); line-height: 1.5; white-space: pre-line; }
+.ioc-text.muted { color: var(--text-secondary); }
+.ioc-text.phone { color: var(--warning); }
+.campaign-actions { display: flex; align-items: center; gap: 10px 8px; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.campaign-card .spacer { flex: 1; min-height: 16px; }
+.last-run { margin-top: 8px; font-size: 11px; color: var(--text-muted); }
+/* Passcode cards */
+.passcode-box { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding: 12px 14px; background: #000; border: 1px solid var(--border); border-radius: 6px; }
+.passcode-code { font-family: var(--font-mono); font-size: 26px; font-weight: 700; letter-spacing: 4px; color: var(--success); user-select: all; }
+.passcode-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+.passcode-note { margin-top: 8px; font-size: 11px; color: var(--text-muted); }
+/* Workshop code: one reusable Duo bypass code for the lab identities (workshop_code.py) */
+.wc-card { border-left: 3px solid var(--border); }
+.wc-card.live { border-left-color: var(--success); }
+.wc-card.problem { border-left-color: var(--danger); }
+.wc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.wc-head .card-title { margin-bottom: 0; }
+.wc-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 14px 0 4px; font-size: 13px; }
+.wc-grid dt { color: var(--text-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; padding-top: 2px; }
+.wc-grid dd { color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; white-space: pre-line; line-height: 1.5; }
+.wc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.wc-form { display: flex; flex-direction: column; gap: 18px; }
+.wc-field-label { font-size: 11px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin-bottom: 6px; }
+.wc-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.wc-row .form-input { flex: 0 1 auto; }
+.form-input.wc-code-input { font-family: var(--font-mono); font-size: 20px; letter-spacing: 4px; flex: 0 0 auto; width: calc(9ch + 36px + 30px); max-width: 100%; }
+.wc-hint { font-size: 12px; color: var(--text-secondary); margin-top: 6px; line-height: 1.5; }
+.wc-error { font-size: 13px; color: var(--danger); }
+.wc-error:empty { display: none; }
+.wc-ids { display: flex; flex-direction: column; gap: 6px; }
+.wc-id { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); cursor: pointer; }
+.wc-id:hover { border-color: var(--text-secondary); }
+.wc-id input { width: 16px; height: 16px; accent-color: var(--accent); grid-row: span 2; }
+.wc-id .mono { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); }
+.wc-id-role { font-size: 12px; color: var(--text-secondary); text-align: right; }
+.wc-id-note { grid-column: 2 / 4; font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+/* Passcode role groups: one collapsible section per lab role */
+.passcode-search { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 8px 0; background: var(--bg-primary); }
+.passcode-search .form-input { flex: 1 1 auto; padding-left: 34px; }
+.passcode-search-icon { position: absolute; left: 12px; font-size: 16px; color: var(--text-secondary); pointer-events: none; }
+.passcode-search-count { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.passcode-search-count:empty { display: none; }
+.role-group { margin-bottom: 18px; }
+.role-group-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; margin-bottom: 12px; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+.role-group-head:hover { border-color: var(--accent); }
+.role-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.role-group-arrow { display: inline-block; width: 14px; color: var(--text-secondary); transition: transform .15s ease; }
+.role-group.collapsed .role-group-arrow { transform: rotate(-90deg); }
+.role-group-lab { font-family: var(--font-mono); font-size: 11px; font-weight: 400; color: var(--text-secondary); }
+.role-group-count { margin-left: auto; font-family: var(--font-mono); font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+.role-group.collapsed .role-group-head { margin-bottom: 0; }
+.role-group.collapsed .role-group-body { display: none; }
+.pill.info { border-color: rgba(88, 166, 255, 0.4); color: var(--accent); background: rgba(88, 166, 255, 0.08); }
+.pill.purple { border-color: rgba(188, 140, 255, 0.4); color: var(--purple); background: rgba(188, 140, 255, 0.08); }
+/* Hunt-step style blocks */
+.hunt-steps { list-style: none; display: flex; flex-direction: column; gap: 14px; }
+.hunt-step { background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; }
+.hunt-step-title { font-weight: 600; color: var(--text-primary); margin-bottom: 6px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hunt-step-detail { color: var(--text-secondary); line-height: 1.55; font-size: 13px; }
+.hunt-hypothesis { background: var(--bg-tertiary); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; padding: 12px 14px; color: var(--text-primary); line-height: 1.55; font-size: 13px; margin-bottom: 16px; }
+.hunt-hypothesis.warn { border-left-color: var(--warning); }
+.hunt-hypothesis.bad { border-left-color: var(--danger); }
+.hunt-spl { position: relative; }
+.hunt-spl-code { margin: 0; padding: 12px 84px 12px 14px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; overflow-x: auto; font-family: var(--font-mono); font-size: 12px; color: var(--text-primary); white-space: pre-wrap; word-break: break-all; }
+.hunt-spl-copy { position: absolute; top: 6px; right: 6px; padding: 4px 10px; font-size: 11px; background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 4px; color: var(--text-secondary); cursor: pointer; transition: all 0.15s; font-family: inherit; }
+.hunt-spl-copy:hover { color: var(--text-primary); border-color: var(--text-secondary); }
+.hunt-spl-copy.copied { color: var(--success); border-color: var(--success); }
+.hunt-empty { padding: 20px; text-align: center; color: var(--text-secondary); font-size: 13px; }
+/* Run console (ThreatGen log viewer) */
+.phone-callout { display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 6px; border: 1px solid rgba(210, 153, 34, 0.5); border-left: 4px solid var(--warning); background: rgba(210, 153, 34, 0.1); color: var(--warning); font-weight: 600; font-size: 15px; }
+.phone-callout.on { display: block; }
+.phone-callout.big { border-color: var(--danger); background: rgba(248, 81, 73, 0.16); color: #fff; font-size: 22px; text-align: center; animation: pulse 1s ease-in-out infinite; }
+.log-container { background: #000; border: 1px solid var(--border); border-radius: 6px; height: max(260px, calc(100vh - 430px)); overflow-y: auto; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; padding: 12px; }
+.log-line { white-space: pre-wrap; word-break: break-word; padding: 1px 0; min-height: 1.6em; }
+.log-line.threat { background: rgba(248, 81, 73, 0.1); border-left: 2px solid var(--danger); padding-left: 8px; }
+.log-line.phone { background: rgba(210, 153, 34, 0.12); border-left: 2px solid var(--warning); padding-left: 8px; color: #f0c674; font-weight: 600; }
+.log-line.ok { color: var(--success); } .log-line.bad { color: var(--danger); } .log-line.dim { color: var(--text-secondary); }
+.log-line.cmd { color: var(--accent); } .log-line.sec { color: #fff; font-weight: 600; }
+.answer-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-secondary); }
+.answer-bar.waiting { border-color: var(--warning); background: rgba(210, 153, 34, 0.08); }
+.answer-wait { width: 100%; font-size: 13px; color: var(--warning); display: none; }
+.answer-bar.waiting .answer-wait { display: block; }
+.form-input { flex: 1 1 160px; min-width: 0; padding: 8px 12px; background: var(--bg-primary); border: 1px solid var(--border); border-radius: 6px; color: var(--text-primary); font-size: 14px; font-family: inherit; }
+.form-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.15); }
+.banner { padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 16px; border: 1px solid rgba(210, 153, 34, 0.5); background: rgba(210, 153, 34, 0.08); color: var(--warning); }
+/* Modal */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: none; align-items: flex-start; justify-content: center; z-index: 1000; padding: 40px 16px; overflow-y: auto; }
+.modal-overlay.open { display: flex; }
+.modal { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 10px; width: 100%; max-width: 640px; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; }
+.modal-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 22px; border-bottom: 1px solid var(--border); }
+.modal-title { margin: 0; font-size: 17px; font-weight: 600; color: var(--text-primary); }
+.modal-close { background: transparent; border: none; color: var(--text-secondary); font-size: 22px; line-height: 1; cursor: pointer; padding: 4px 8px; border-radius: 4px; }
+.modal-close:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+.modal-body { padding: 18px 22px 22px; overflow-y: auto; max-height: calc(100vh - 240px); }
+.modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--border); }
+/* Toasts */
+#toast-container { position: fixed; top: 20px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-width: min(420px, calc(100vw - 40px)); }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 6px; font-size: 13px; font-weight: 500; line-height: 1.35; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-primary); opacity: 0; transform: translateX(16px); transition: opacity 180ms ease-out, transform 180ms ease-out; cursor: pointer; }
+.toast.toast-enter { opacity: 1; transform: translateX(0); }
+.toast.toast-exit { opacity: 0; transform: translateX(16px); }
+.toast-icon { flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; font-family: var(--font-mono); color: #fff; line-height: 1; }
+.toast-text { flex: 1 1 auto; word-break: break-word; }
+.toast-ok { border-color: rgba(63, 185, 80, 0.5); background: linear-gradient(180deg, rgba(63, 185, 80, 0.14), rgba(63, 185, 80, 0.06)), var(--bg-secondary); } .toast-ok .toast-icon { background: var(--success); }
+.toast-err { border-color: rgba(248, 81, 73, 0.5); background: linear-gradient(180deg, rgba(248, 81, 73, 0.14), rgba(248, 81, 73, 0.06)), var(--bg-secondary); } .toast-err .toast-icon { background: var(--danger); }
+.toast-info { border-color: rgba(88, 166, 255, 0.5); background: linear-gradient(180deg, rgba(88, 166, 255, 0.14), rgba(88, 166, 255, 0.06)), var(--bg-secondary); } .toast-info .toast-icon { background: var(--accent); }
+.toast-warn { border-color: rgba(210, 153, 34, 0.5); background: linear-gradient(180deg, rgba(210, 153, 34, 0.16), rgba(210, 153, 34, 0.06)), var(--bg-secondary); } .toast-warn .toast-icon { background: var(--warning); }
+/* Scrollbar */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: var(--bg-primary); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+/* Responsive (as ThreatGen: icon rail under 768px) */
+@media (max-width: 1200px) { .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 768px) {
+  .grid-2, .grid-3, .grid-4 { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { width: 60px; }
+  .brand-text, .nav-label, .nav-badge, .nav-section, .status-text, .mini-clock { display: none; }
+  .nav-link { justify-content: center; padding: 12px; }
+  .sidebar-brand { display: none; }
+  .sidebar-footer { justify-content: center; padding: 16px 8px; }
+  .content { padding: 16px; }
+  .stat-value { font-size: 26px; }
+}
+@media (prefers-reduced-motion: reduce) { .status-dot, .pill .dot, .phone-callout.big, .campaign-card.flash { animation: none !important; } .toast { transition: opacity 80ms linear; transform: none; } }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sidebar-brand"><span class="brand-text">AI Trust Console</span></div>
+    <nav class="sidebar-nav" id="nav" aria-label="Pages"></nav>
+    <div class="sidebar-footer">
+      <div class="mini-clock" id="mini-clock">--</div>
+      <div class="engine-status" id="engine-status" title="Open the run console" role="button" tabindex="0">
+        <span class="status-dot idle" id="engine-dot"></span><span class="status-text" id="engine-text">Idle</span>
+      </div>
+    </div>
+  </aside>
+  <main class="content" id="main-content">
+    <div id="page-dyn"></div>
+    <div class="page" id="page-console">
+      <div class="page-header">
+        <div><h1 class="page-title">Run Console</h1><div class="page-sub">Trigger a login scenario. Each tile runs the same command as the terminal; Dry run walks the same arms and sends nothing.</div></div>
+        <div class="btn-group" id="console-clock"></div>
+      </div>
+      <div id="tiles"></div>
+      <div class="card run-panel" id="run-panel">
+        <div class="run-head">
+          <div><div class="card-title" id="run-label">Run output</div><div class="run-title" id="run-title">Nothing run yet</div><div class="page-sub" id="run-sub">Trigger a tile above; its output and prompts appear here.</div></div>
+          <div class="btn-group" id="run-pills"><button class="btn btn-danger" id="btn-stop" disabled>Stop</button></div>
+        </div>
+        <div class="hunt-spl" id="run-cmd-wrap" hidden><pre class="hunt-spl-code" id="run-cmd"></pre><button class="hunt-spl-copy" id="run-copy">Copy</button></div>
+        <div style="height:16px"></div>
+        <div class="phone-callout" id="phone-callout" aria-live="assertive"></div>
+        <div class="log-container" id="log" aria-live="polite"></div>
+        <div class="answer-bar" id="answer-bar">
+          <div class="answer-wait" id="answer-wait"></div>
+          <button class="btn" id="btn-enter" title="Answer 'Press Enter'" disabled>Send Enter</button>
+          <button class="btn btn-warning" id="btn-yes" title="Answer 'Type yes'" disabled>Send yes</button>
+          <input class="form-input" id="answer-text" maxlength="64" placeholder="Other answer…" aria-label="Text to send to the script" disabled>
+          <button class="btn btn-primary" id="btn-send" disabled>Send</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="modal-overlay" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal">
+    <div class="modal-header"><h2 class="modal-title" id="modal-title"></h2><button class="modal-close" id="modal-close" aria-label="Close">&times;</button></div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-footer" id="modal-footer"></div>
+  </div>
+</div>
+<div id="toast-container" aria-live="polite"></div>
+<script>
+"use strict";
+const TOKEN = "__CONSOLE_TOKEN__";
+const $ = id => document.getElementById(id);
+const KIND = { live: ["bad", "real sign-ins"], read: ["info", "read-only"], dry: ["warn", "sends nothing"] };
+const STATUS = { running: "ok", ok: "ok", failed: "bad", stopped: "bad", stopping: "warn", lost: "", waiting: "warn" };
+let state = null, view = { id: null, offset: 0, text: "", status: null, waiting: false, title: "" };
+let issued = {};   // {username: {code, counter, at}} — shown passcodes, held in memory only, never sent back
+let pollT = null, pollGen = 0, prevWaiting = false;
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "text") el.textContent = v; else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Console-Token": TOKEN, "Content-Type": "application/json" },
+                                body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(j.error || (typeof j.detail === "string" ? j.detail : "") || r.statusText);
+  return j;
+}
+function toast(msg, kind = "info", ms = 5000) {
+  const icon = { ok: "✓", err: "!", info: "i", warn: "!" }[kind] || "i";
+  const t = h("div", { class: `toast toast-${kind}`, role: "status" }, h("span", { class: "toast-icon", text: icon }), h("span", { class: "toast-text", text: msg }));
+  const close = () => { t.classList.replace("toast-enter", "toast-exit"); setTimeout(() => t.remove(), 200); };
+  t.addEventListener("click", close);
+  $("toast-container").append(t);
+  requestAnimationFrame(() => t.classList.add("toast-enter"));
+  setTimeout(close, ms);
+}
+const pill = (cls, text, dot) => h("span", { class: "pill " + (cls || "") }, dot ? h("span", { class: "dot" }) : null, text);
+const kindPill = kind => { const [c, t] = KIND[kind] || ["", kind]; return pill(c, t); };
+const statusPill = s => pill((STATUS[s] || "") + (s === "running" ? " live" : ""), s || "unknown", true);
+function confPill(c) { if (!c) return null; return pill(/^high/.test(c) ? "ok" : /^medium/.test(c) ? "warn" : "bad", "confidence: " + c); }
+/* Scenarios: registry.json "scenarios", arms resolved by the server against the batch scripts */
+const SCEN = { confirmed: ["ok", "confirmed", "✓"], ready: ["info", "ready to run", "◉"], blocked: ["warn", "blocked", "⊘"], refuted: ["bad", "refuted", "✕"], planned: ["", "not built", "◌"], unmapped: ["warn", "unmapped", "?"] };
+const scenPill = s => { const [c, t] = SCEN[s] || ["", s]; return pill(c, t, true); };
+const batchOf = id => state.batches.find(b => b.id === id);
+const armRunnable = (b, a) => b.registered && b.status === "active" && a.enabled;
+function scenArms(s) { return s.arms.map(r => { const b = batchOf(r.batch), a = b && b.arms.find(x => x.id === r.arm); return a ? [b, a] : null; }).filter(Boolean); }
+const scenRunnable = s => scenArms(s).filter(([b, a]) => armRunnable(b, a)).length;
+const scenarioOf = (b, a) => (state.scenarios || []).find(s => s.arms.some(r => r.batch === b.id && r.arm === a.id));
+const scenTag = s => (s.checks && s.checks[0]) || (/^Splunk/.test(s.target || "") ? "splunk rule" : "");
+function lastRunAt(arms) { const t = arms.map(a => a.last && a.last.at).filter(Boolean).sort().pop(); return t ? fmtWhen(t) : "never"; }
+
+/* CII clock: pull ~11:03Z, judging ~11:41Z; events after 10:45Z wait a day; 10:45-11:50Z is the collection window. */
+const pad = n => String(n).padStart(2, "0");
+function judgedOn(now) {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  if (mins < 10 * 60 + 45) return d;
+  if (mins >= 11 * 60 + 50) return new Date(d.getTime() + 86400000);
+  return null;
+}
+function localStr(d, opts) { return d.toLocaleString(undefined, Object.assign({ hour: "2-digit", minute: "2-digit", hour12: false }, opts || {})); }
+function fmtWhen(iso) { return iso ? localStr(new Date(iso), { weekday: "short", day: "numeric", month: "short" }) : ""; }
+function clock() {
+  const now = new Date(), j = judgedOn(now);
+  const tz = (Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts(now).find(p => p.type === "timeZoneName") || {}).value || "local";
+  const out = { now, tz, utc: `${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}Z`, local: localStr(now), inWindow: !j };
+  if (j) {
+    out.judge = new Date(j.getTime() + (11 * 60 + 41) * 60000);
+    out.cut = new Date(j.getTime() + (10 * 60 + 45) * 60000);
+    const left = out.cut - now;
+    out.left = `${Math.floor(left / 3600000)}h ${pad(Math.floor(left / 60000) % 60)}m`;
+  }
+  return out;
+}
+function tick() {
+  const c = clock();
+  $("mini-clock").textContent = c.inWindow ? `${c.utc} · CII collecting now` : `${c.utc} · cut-off in ${c.left}`;
+  const key = `${c.left}|${c.inWindow}|${c.local}`;
+  if (page() === "dashboard" && state && key !== tick.key) renderPage();   // only when a shown minute changes
+  if (page() === "console") paintClock();
+  tick.key = key;
+}
+
+/* Routing: #dashboard, #console, #history, #batch-<ID>, #tools, #passcodes. #scenario-<id> opens its Run Console tile.
+   The Planned page was removed 16 Nov: registry.json "planned" still feeds the tiles, and the items are worked
+   through in the review artifact https://claude.ai/artifact/XVYJC5FoqNdHsrAh9XgjVR. */
+const page = () => (location.hash || "#dashboard").slice(1) || "dashboard";
+function go(p) { if (page() !== p) location.hash = p; else route(); }
+window.addEventListener("hashchange", () => route());
+function route() {
+  const p = page();
+  if (p.startsWith("scenario-")) { history.replaceState(null, "", "#console"); route(); focusTile(p.slice(9)); return; }
+  const isConsole = p === "console";
+  $("page-console").classList.toggle("active", isConsole);
+  $("page-dyn").hidden = isConsole;
+  renderNav();
+  if (isConsole) renderTiles(); else renderPage();
+  $("main-content").scrollTop = 0;
+  if (isConsole && state && state.active) showRunPanel(false);   // a live run: its prompts first
+}
+const runnable = b => b.registered && b.status === "active" ? b.arms.filter(a => a.enabled).length : 0;
+function renderNav() {
+  const p = page(), nav = $("nav");
+  const link = (id, icon, label, badge, iconCls, tip) => h("a", { href: "#" + id, class: "nav-link" + (p === id ? " active" : ""), title: tip || label },
+    h("span", { class: "nav-icon" + (iconCls ? " " + iconCls : ""), "aria-hidden": "true", text: icon }), h("span", { class: "nav-label", text: label }), badge != null ? h("span", { class: "nav-badge", text: badge }) : null);
+  const scen = state ? state.scenarios || [] : [], ready = scen.filter(s => tileInfo(s).canRun).length;
+  const kids = [link("dashboard", "◎", "Dashboard"),
+    link("console", "☰", "Run Console", state ? `${ready}/${scen.length}` : null, null, state ? `Run Console · ${ready} of ${scen.length} scenarios can be triggered` : "Run Console"),
+    link("history", "⟲", "Run History", state ? (state.runs || []).length : null)];
+  if (state) {
+    kids.push(h("div", { class: "nav-section", text: "Batches" }));
+    for (const b of state.batches) kids.push(link("batch-" + b.id, b.status === "active" ? "⚠" : "◌", `${b.id} · ${b.title.replace(/^[^:]*:\s*/, "")}`, `${runnable(b)}/${b.arms.length}`));
+    kids.push(h("div", { class: "nav-section", text: "More" }));
+    const roster = (state.personas && state.personas.personas) || [];
+    kids.push(link("tools", "⚙", "Persona Tools"), link("passcodes", "⌘", "Passcodes", roster.length));
+  }
+  kids.push(h("div", { class: "nav-section", text: "PseudoCo Assistant" }),
+    h("a", { href: "/app", class: "nav-link", title: "Back to the chat page" },
+      h("span", { class: "nav-icon", "aria-hidden": "true", text: "←" }), h("span", { class: "nav-label", text: "Chat" })));
+  nav.replaceChildren(...kids);
+}
+function setEngine() {
+  const s = view.waiting ? "waiting" : view.status;
+  const running = s === "running" || s === "waiting" || s === "stopping";
+  $("engine-dot").className = "status-dot " + (s === "waiting" ? "waiting" : running ? "running" : (s === "failed" || s === "stopped") && view.id ? "failed" : "idle");
+  $("engine-text").textContent = s === "waiting" ? "Waiting for you" : running ? "Running: " + view.title : view.id ? `Last run ${view.status}` : "Idle";
+}
+$("engine-status").addEventListener("click", () => { go("console"); showRunPanel(true); });
+$("engine-status").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go("console"); showRunPanel(true); } });
+function renderPage() {
+  if (!state) return;
+  const p = page(), root = $("page-dyn");
+  let el;
+  if (p.startsWith("batch-")) el = pageBatch(state.batches.find(b => "batch-" + b.id === p));
+  else el = ({ tools: pageTools, passcodes: pagePasscodes, history: pageHistory }[p] || pageDashboard)();
+  const a = document.activeElement, keep = a && a.id === "passcode-search" ? [a.selectionStart, a.selectionEnd] : null;
+  root.replaceChildren(el || pageDashboard());
+  if (keep && $("passcode-search")) { const s = $("passcode-search"); s.focus(); s.setSelectionRange(...keep); }   // a refresh mid-typing keeps the caret
+}
+const header = (title, sub, ...right) => h("div", { class: "page-header" }, h("div", {}, h("h1", { class: "page-title", text: title }), sub ? h("div", { class: "page-sub", text: sub }) : null), h("div", { class: "btn-group" }, ...right));
+function stat(title, value, cls, label) { return h("div", { class: "card" }, h("div", { class: "card-title", text: title }), h("div", { class: "stat-value " + (cls || ""), text: value, title: value }), h("div", { class: "stat-label", text: label })); }
+function lastRunOf() { return state.runs && state.runs[0]; }
+
+function pageDashboard() {
+  const c = clock(), last = lastRunOf();
+  const totalArms = state.batches.reduce((n, b) => n + b.arms.length, 0), canRun = state.batches.reduce((n, b) => n + runnable(b), 0);
+  const stats = h("div", { class: "grid-4" },
+    c.inWindow ? stat("Next CII judging", "Now", "warning", "CII is collecting and judging (10:45–11:50Z)")
+               : stat("Next CII judging", localStr(c.judge), "accent", `${localStr(c.judge, { weekday: "short", day: "numeric", month: "short", hour: undefined, minute: undefined })} · 11:41Z`),
+    c.inWindow ? stat("Cut-off", "Wait", "danger", "Runs now may land tonight or tomorrow")
+               : stat("Cut-off", c.left, "warning", `Send before ${localStr(c.cut)} ${c.tz} (10:45Z)`),
+    stat("Runnable arms", String(canRun), "success", `of ${totalArms} across ${state.batches.length} batches`),
+    last ? stat("Last run", last.status, { ok: "success", failed: "danger", stopped: "danger", running: "accent" }[last.status] || "", `${last.title} · ${fmtWhen(last.started)}`)
+         : stat("Last run", "None", "", "Nothing run from the console yet"));
+  const rows = state.batches.map(b => h("tr", {},
+    h("td", {}, h("span", { class: "arm-id", text: b.id })), h("td", {}, h("a", { href: "#batch-" + b.id, text: b.title.replace(/^[^:]*:\s*/, ""), title: b.title })),
+    h("td", {}, pill(b.status === "active" ? "ok" : "", b.status, true)), h("td", { class: "mono", text: `${runnable(b)} / ${b.arms.length}` }),
+    h("td", { class: "mono", text: lastArmRun(b) })));
+  const runs = (state.runs || []).slice(0, 6).map(r => h("tr", {}, h("td", {}, statusPill(r.status)),
+    h("td", {}, h("a", { href: "#console", onclick: e => { e.preventDefault(); openRun(r.id, true); }, text: r.title })), h("td", { class: "mono", text: fmtWhen(r.started) })));
+  const scen = (state.scenarios || []).map(s => h("tr", {},
+    h("td", {}, h("a", { href: "#scenario-" + s.id, text: s.title })),
+    h("td", {}, scenTag(s) ? h("span", { class: "mitre-tag", text: scenTag(s), title: s.target || "" }) : null),
+    h("td", { class: "mono", text: s.timing || "" }), h("td", {}, scenPill(s.status)),
+    h("td", { class: "mono", text: s.arms.length ? `${scenRunnable(s)} / ${s.arms.length}` : "–" }),
+    h("td", { class: "mono", text: s.arms.length ? lastRunAt(scenArms(s).map(([, a]) => a)) : "" })));
+  return h("div", { class: "page active" },
+    header("Dashboard", "Synthetic Duo sign-ins for the Lab 5 personas. Every button runs the same command as the terminal.",
+      state.active ? h("button", { class: "btn btn-success", onclick: () => { go("console"); showRunPanel(true); }, text: "Open the live run" })
+                   : h("a", { class: "btn btn-danger", href: "#console", text: "Trigger a scenario" })),
+    stats,
+    scen.length ? h("div", { class: "card" }, h("div", { class: "card-title", text: "Login scenarios" }), h("div", { class: "table-wrap" }, h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {}, ["Scenario", "Trips", "Judged", "Status", "Runnable", "Last arm run"].map(t => h("th", { text: t })))), h("tbody", {}, scen)))) : null,
+    h("div", { class: "grid-2" },
+      h("div", { class: "card" }, h("div", { class: "card-title", text: "Batches" }), h("div", { class: "table-wrap" }, h("table", { class: "data-table" },
+        h("thead", {}, h("tr", {}, ["ID", "Batch", "Status", "Runnable", "Last arm run"].map(t => h("th", { text: t })))), h("tbody", {}, rows)))),
+      h("div", { class: "card" }, h("div", { class: "card-title", text: "Recent runs" }), runs.length ? h("div", { class: "table-wrap" }, h("table", { class: "data-table" },
+        h("thead", {}, h("tr", {}, ["Status", "Run", "Started"].map(t => h("th", { text: t })))), h("tbody", {}, runs))) : h("div", { class: "hunt-empty", text: "No runs yet." }))),
+    h("div", { class: "hunt-hypothesis", text: state.cii_timing }));
+}
+function lastArmRun(b) { return lastRunAt(b.arms); }
+
+/* Run Console tiles: one ThreatGen-style campaign card per scenario. Trigger Now sends every runnable arm of the
+   scenario in one `run --only A,B` of its batch (server.py build_scenario); Dry run adds the batch's dry_extra. */
+const steps = list => h("ul", { class: "hunt-steps" }, list.filter(x => x[1]).map(([t, d, tag]) => h("li", { class: "hunt-step" },
+  h("div", { class: "hunt-step-title" }, t, tag || null), h("div", { class: "hunt-step-detail lines", text: d }))));
+const andList = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+function armWhy(b, a) {
+  if (!b.registered) return `${b.id} is not in registry.json`;
+  if (b.status !== "active") return a.disabled || `batch ${b.id} is ${b.status}`;
+  return a.disabled || "";
+}
+function tileInfo(s) {
+  const arms = scenArms(s), ready = arms.filter(([b, a]) => armRunnable(b, a));
+  const bids = [...new Set(ready.map(([b]) => b.id))];
+  const plans = (s.planned || []).map(id => state.planned.find(p => p.id === id)).filter(Boolean);
+  let why = "";
+  if (s.status === "unmapped") why = "These arms are in no scenario yet: add each to one in registry.json.";
+  else if (!arms.length) why = "No arm is built for this yet." + (plans.length ? ` Planned: ${plans.map(p => p.title).join("; ")}.` : "");
+  else if (!ready.length) why = [...new Set(arms.map(([b, a]) => `${b.id} ${a.id}: ${armWhy(b, a)}`))].slice(0, 2).join("\n") + (arms.length > 2 ? `\n(${arms.length} arms in all: see How it's judged)` : "");
+  else if (bids.length > 1) why = `Its runnable arms are in ${andList(bids)}: run them from each batch page.`;
+  return { arms, ready, plans, why, canRun: !why, batch: bids.length === 1 ? batchOf(bids[0]) : null };
+}
+function tileLast(s, t) {
+  const r = (state.runs || []).find(x => x.scenario === s.id), sent = lastRunAt(t.arms.map(([, a]) => a));
+  const parts = [];
+  if (r) parts.push(`Last triggered ${fmtWhen(r.started)} · ${r.kind === "dry" ? "dry run" : "live"} · ${r.status}`);
+  if (sent !== "never") parts.push(`sign-ins last sent ${sent}`);
+  return parts.length ? parts.join(" · ") : "Never triggered";
+}
+function tile(s, t) {
+  const active = state.active, mine = !!active && active.scenario === s.id;
+  const tags = (s.checks && s.checks.length ? s.checks : [scenTag(s)]).filter(Boolean);
+  const phone = t.ready.filter(([, a]) => a.phone && !/^No phone/i.test(a.phone)).map(([, a]) => a.id);
+  const trigger = h("button", { class: "btn btn-danger", disabled: !t.canRun || !!active || null,
+    title: !t.canRun ? "Can't run: see below" : active ? "Another run is in progress" : "Sends real Duo sign-ins; asks you to confirm first",
+    onclick: () => confirmScenario(s, t) }, "Trigger Now");
+  const dry = t.canRun && t.batch.has_dry ? h("button", { class: "btn btn-warning", disabled: !!active || null, title: "Walks the same arms and sends nothing",
+    onclick: () => launch({ type: "scenario", id: s.id, mode: "dry" }, {}, `${s.short || s.title} · dry run`) }, "Dry run") : null;
+  return h("div", { class: "campaign-card" + (t.canRun ? "" : " off") + (mine ? " running" : ""), id: "tile-" + s.id },
+    h("div", { class: "campaign-header" }, h("span", { class: "campaign-name", text: s.title }), mine ? pill("ok live", "running", true) : scenPill(s.status)),
+    s.trips ? h("div", { class: "campaign-desc", text: s.trips }) : null,
+    h("div", { class: "mitre-tags" }, tags.map(x => h("span", { class: "mitre-tag", text: x, title: s.target || "" }))),
+    t.ready.length ? section(`Sends · ${t.batch ? t.batch.id : "several batches"}`, t.ready.map(([, a]) => `${a.id}  ${a.user}  ${a.ip}`).join("\n")) : null,
+    phone.length ? section("On the phone", `Needed for ${andList(phone)}. The confirmation says what to tap.`, "ioc-text phone") : null,
+    section("Judged", s.timing, "ioc-text"),
+    t.why ? section("Why it can't run", t.why, "ioc-text muted") : null,
+    s.missing && s.missing.length ? section("Registry", `Lists ${s.missing.join(", ")}, which doesn't exist.`, "ioc-text phone") : null,
+    h("div", { class: "spacer" }),
+    h("div", { class: "campaign-actions" }, trigger, dry, h("button", { class: "btn btn-secondary", onclick: () => scenarioDetails(s, t), text: "How it's judged" }),
+      h("span", { class: "tile-result", id: "tile-result-" + s.id, role: "button", tabindex: mine ? "0" : null, onclick: () => showRunPanel(true),
+        text: mine ? "Running ↓" : "" })),
+    h("div", { class: "last-run", text: tileLast(s, t) }));
+}
+function renderTiles() {
+  if (!state) return;
+  const all = (state.scenarios || []).map(s => [s, tileInfo(s)]);
+  const ready = all.filter(([, t]) => t.canRun), rest = all.filter(([, t]) => !t.canRun), c = clock();
+  $("tiles").replaceChildren(h("div", {},          // h() drops nulls and flattens arrays; replaceChildren would print them
+    c.inWindow && ready.length ? h("div", { class: "banner", text: "CII is collecting and judging now (10:45–11:50Z). A live run started now could be judged tonight or tomorrow; the confirmation adds --allow-window." }) : null,
+    h("div", { class: "section-head first" }, h("div", { class: "card-title", text: `Ready to trigger · ${ready.length}` })),
+    ready.length ? h("div", { class: "grid-3" }, ready.map(([s, t]) => tile(s, t))) : h("div", { class: "card" }, h("div", { class: "hunt-empty", text: "No scenario can run right now." })),
+    rest.length ? [h("div", { class: "section-head" }, h("div", { class: "card-title", text: `Can't run right now · ${rest.length}` })),
+                   h("div", { class: "grid-3" }, rest.map(([s, t]) => tile(s, t)))] : null));
+  paintClock();
+  paintTileResult();
+}
+function paintClock() {
+  const c = clock();
+  $("console-clock").replaceChildren(c.inWindow ? pill("warn live", "CII collecting now · 10:45–11:50Z", true)
+    : pill("info", `Cut-off in ${c.left} · CII judges ${localStr(c.judge, { weekday: "short" })} ${c.tz}`, true));
+}
+function paintTileResult() {           // the running tile's inline status, updated by poll() without a re-render
+  const el = view.scenario && $("tile-result-" + view.scenario);
+  if (!el) return;
+  const live = view.status === "running" || view.status === "stopping";
+  el.textContent = !live ? "" : view.waiting ? "Waiting for you ↓" : "Running ↓";
+  el.classList.toggle("waiting", live && view.waiting);
+}
+function showRunPanel(smooth) { if (page() === "console") $("run-panel").scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" }); }
+function focusTile(id) {
+  const el = $("tile-" + id);
+  if (!el) return;
+  el.scrollIntoView({ block: "center" });
+  el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+}
+function scenarioDetails(s, t) {
+  const cmds = (s.commands || []).map(id => state.commands.find(x => x.id === id)).filter(Boolean);
+  const arms = t.arms.map(([b, a]) => `${b.id} ${a.id} · ${a.user} · ${armRunnable(b, a) ? "runnable" : armWhy(b, a)}`).join("\n\n");
+  const bids = [...new Set(t.arms.map(([b]) => b.id))];
+  openModal(s.title, h("div", {},
+    h("div", { class: "hunt-hypothesis" + ({ refuted: " bad", blocked: " warn", unmapped: " warn" }[s.status] || "") },
+      h("strong", { text: (w => w.charAt(0).toUpperCase() + w.slice(1))((SCEN[s.status] || ["", s.status])[1]) + ". " }), s.target || ""),
+    steps([["What trips it", s.trips], ["How it is judged", s.judged], ["Identity gate", s.gate], ["What we know so far", s.learned],
+      ["Arms", arms || "None yet."], ["Persona tools", cmds.map(c => `${c.title}${c.enabled ? "" : " (disabled)"}`).join("\n")],
+      ["Planned", t.plans.map(p => `${p.title} (${p.status})`).join("\n")],
+      ["Registry", s.missing && s.missing.length ? `Lists ${s.missing.join(", ")}, which doesn't exist.` : ""]])),
+    [h("button", { class: "btn", onclick: closeModal, text: "Close" }),
+     ...bids.map(id => h("a", { class: "btn btn-secondary", href: "#batch-" + id, onclick: closeModal, title: "Run one arm at a time, or the whole batch", text: `Open ${id}` }))]);
+}
+function confirmScenario(s, t) {
+  const b = t.batch, arms = t.ready.map(([, a]) => a), allowed = b.arm_options || [], options = {}, c = clock();
+  const list = [["What is sent", arms.map(a => `${a.id} · ${a.user} from ${a.ip} (${a.host}): ${a.label || a.question}`).join("\n")
+    + (arms.length > 1 ? `\n\n${b.id} runs them in this order in one go.` : "")]];
+  const ran = arms.filter(a => a.last).map(a => a.id);
+  if (ran.length && allowed.includes("again")) { options.again = true; list.push(["Already run", `${andList(ran)} ran before. This repeats ${ran.length > 1 ? "them" : "it"} (adds --again).`]); }
+  if (c.inWindow && allowed.includes("allow_window")) { options.allow_window = true; list.push(["Collection window", "CII is collecting now, so these events may be judged tonight or tomorrow (adds --allow-window)."]); }
+  for (const a of arms) if (a.after && !arms.some(x => x.id === a.after[0]))
+    list.push([`Spacing · ${a.id}`, `In the whole batch ${a.id} runs ${Math.round(a.after[1] / 60)} min after ${a.after[0]} ends. If you just ran ${a.after[0]}, wait that long first.`]);
+  for (const a of arms) if (a.phone) list.push([`On the phone · ${a.id}`, a.phone]);
+  for (const a of arms) if (a.prereq) list.push([`Before you run · ${a.id}`, a.prereq]);
+  list.push(["Judged", /^Daily/.test(s.timing || "") && !c.inWindow ? `By CII on ${localStr(c.judge, { weekday: "short", day: "numeric", month: "short" })} ${c.tz} (11:41Z).`
+    : [s.target, s.timing].filter(Boolean).join(" · ")]);
+  openModal(`Trigger: ${s.title}`, steps(list),
+    [h("button", { class: "btn", onclick: closeModal, text: "Cancel" }),
+     h("button", { class: "btn btn-danger", onclick: () => { closeModal(); launch({ type: "scenario", id: s.id, mode: "live" }, options, s.title); }, text: "Send it" })]);
+}
+
+function pageBatch(b) {
+  if (!b) return null;
+  const opts = {}, c = clock();
+  const acts = Object.entries(b.actions).map(([key, a]) => h("button", {
+    class: "btn " + ({ live: "btn-danger", dry: "btn-warning", read: "btn-secondary" }[a.kind] || ""), title: a.help || "", disabled: !!state.active || null,
+    onclick: () => confirmRun({ type: "action", batch: b.id, action: key }, a.kind, `${b.id} · ${a.label}`, a.help, b, null, Object.assign({}, opts), a.options || []) }, a.label));
+  const mint = b.options && b.options.allow_mint ? h("label", { class: "toggle-wrap" }, h("span", { class: "toggle" },
+    h("input", { type: "checkbox", onchange: e => { opts.allow_mint = e.target.checked; } }), h("span", { class: "toggle-slider" })), "Verify may mint one CII token") : null;
+  const cards = b.arms.map(a => armCard(b, a));
+  return h("div", { class: "page active" },
+    header(`${b.id} · ${b.title.replace(/^[^:]*:\s*/, "")}`, b.file, pill(b.status === "active" ? "ok" : "", b.status, true), ...(b.registered ? acts : [])),
+    c.inWindow && b.status === "active" ? h("div", { class: "banner", text: "CII is collecting and judging now (10:45–11:50Z). A live run started now could be judged tonight or tomorrow; the confirmation adds --allow-window." }) : null,
+    h("div", { class: "card" }, h("div", { class: "card-title", text: "About this batch" }),
+      h("p", { text: b.summary || (b.registered ? "" : "Not in registry.json yet: add an entry for this file to run it from here.") }),
+      b.error ? h("p", { style: "color:var(--danger);margin-top:8px", text: "Could not read this script's arms: " + b.error }) : null,
+      mint ? h("div", { style: "margin-top:12px" }, mint) : null),
+    h("div", { class: "grid-3" }, cards));
+}
+function section(label, value, cls) { return value ? h("div", { class: "ioc-section" }, h("div", { class: "ioc-label", text: label }), h("div", { class: cls || "ioc-value", text: value })) : null; }
+function armCard(b, a, inScenario) {
+  const run = a.enabled && b.registered ? h("button", { class: "btn btn-danger", disabled: !!state.active || null,
+    onclick: () => confirmRun({ type: "arm", batch: b.id, arm: a.id }, "live", `${b.id} ${a.id} · ${a.label || a.question}`, a.question, b, a, {}, b.arm_options) }, a.last ? "Run Again" : "Run Now") : null;
+  const last = a.last ? `Last run ${fmtWhen(a.last.at)}${a.last.ok === true ? " · ok" : a.last.ok === false ? (a.last.stopped ? " · stopped" : " · not valid") : ""}` : "Never run";
+  const sc = inScenario ? null : scenarioOf(b, a);
+  return h("div", { class: "campaign-card" + (a.enabled ? "" : " off") },
+    h("div", { class: "campaign-header" }, h("span", { class: "campaign-name" }, h("span", { class: "arm-id", text: inScenario ? `${b.id} ${a.id}` : a.id, title: inScenario ? `${b.title} (${b.status})` : null }), a.label || a.question), confPill(a.confidence)),
+    a.why ? h("div", { class: "campaign-desc", text: a.why }) : null,
+    h("div", { class: "mitre-tags" }, (a.expect || []).map(e => h("span", { class: "mitre-tag", text: e })), a.optional ? h("span", { class: "mitre-tag warn", text: "optional arm" }) : null),
+    section("Persona", a.user, "ioc-text"),
+    section("Source address", `${a.ip}${a.host ? "  ·  " + a.host : ""}${a.home_ip ? "\nhome " + a.home_ip : ""}`),
+    section("On the phone", a.phone, "ioc-text phone"), section("Before you run", a.prereq, "ioc-text"),
+    section("Result", a.verdict, "ioc-text"), section("Disabled", a.disabled, "ioc-text muted"),
+    h("div", { class: "spacer" }),
+    h("div", { class: "campaign-actions" }, run, h("button", { class: "btn btn-secondary", onclick: () => armDetails(b, a), text: "Details" }),
+      sc ? h("a", { class: "scen-link", href: "#scenario-" + sc.id, title: sc.title, text: `${sc.short || sc.title} →` }) : null),
+    h("div", { class: "last-run", text: last }));
+}
+function armDetails(b, a) {
+  const steps = [["What it tests", a.question], ["Why", a.why], ["Persona", a.user], ["Source address", `${a.ip} · ${a.host || ""}`],
+    ["Expected checks", (a.expect || []).join(", ")], ["Confidence", a.confidence], ["On the phone", a.phone], ["Before you run", a.prereq],
+    ["Runs after", a.after ? `${a.after[0]}, ${Math.round(a.after[1] / 60)} min later (whole-batch run only)` : null],
+    ["Result", a.verdict], ["Disabled", a.disabled], ["Last run", a.last ? `${fmtWhen(a.last.at)} · ${a.last.file}` : "never"]];
+  openModal(`${b.id} ${a.id} · ${a.label || a.question}`, h("ul", { class: "hunt-steps" }, steps.filter(s => s[1]).map(([t, d]) =>
+    h("li", { class: "hunt-step" }, h("div", { class: "hunt-step-title", text: t }), h("div", { class: "hunt-step-detail", text: d })))),
+    [h("button", { class: "btn", onclick: closeModal, text: "Close" })]);
+}
+function toolCard(c) {
+  const opts = {};
+  const toggles = Object.keys(c.options || {}).map(k => h("label", { class: "toggle-wrap" }, h("span", { class: "toggle" },
+    h("input", { type: "checkbox", onchange: e => { opts[k] = e.target.checked; } }), h("span", { class: "toggle-slider" })), k));
+  return h("div", { class: "campaign-card" + (c.enabled ? "" : " off") },
+    h("div", { class: "campaign-header" }, h("span", { class: "campaign-name", text: c.title }), kindPill(c.kind)),
+    c.help ? h("div", { class: "campaign-desc", text: c.help }) : null,
+    h("div", { class: "mitre-tags" }, h("span", { class: "mitre-tag", text: c.argv.join(" ") })),
+    section("Disabled", c.disabled, "ioc-text muted"), toggles.length ? h("div", { class: "ioc-section" }, toggles) : null, h("div", { class: "spacer" }),
+    h("div", { class: "campaign-actions" }, c.enabled ? h("button", { class: "btn " + (c.kind === "live" ? "btn-danger" : "btn-secondary"), disabled: !!state.active || null,
+      onclick: () => confirmRun({ type: "command", id: c.id }, c.kind, c.title, c.help, null, null, Object.assign({}, opts), Object.keys(c.options || {})) }, "Run") : null));
+}
+function pageTools() {
+  return h("div", { class: "page active" }, header("Persona Tools", "persona_activity.py in the lab5-identity worktree"), h("div", { class: "grid-3" }, state.commands.map(toolCard)));
+}
+/* Passcodes: the next HOTP code for a Duo prompt sign-in you type yourself. Each click reserves the persona's
+   counter (next_passcode.py), like the terminal script. The code comes back only in this request's response and
+   is shown here; the server never writes it to a run log. Trusted personas are refused. */
+async function getPasscode(user) {
+  try {
+    const r = await api("/api/trust-console/passcode", { user });
+    issued[user] = { code: r.code, counter: r.counter, at: Date.now() };
+    toast(`Passcode for ${r.name || user}: counter ${r.counter}`, "info");
+    if (page() === "passcodes") renderPage();
+  } catch (e) { toast(e.message, "err", 8000); }
+}
+async function copyPasscode(code, btn) {
+  try { await navigator.clipboard.writeText(code); btn.textContent = "Copied"; }
+  catch (_) { btn.textContent = "Copy failed"; }
+  setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+}
+/* Workshop code: one Duo bypass code (workshop_code.py) that every attendee reuses to sign in as the identities it
+   covers, so nobody needs this console. Duo checks it at /login/duo's prompt and refuses it once it expires or is
+   revoked. The code is shown only on Show code (or right after Set), held in memory, and never logged. */
+let wcShown = null;   // {code}: the code on screen, memory only
+const WC_PHASE = { active: ["ok", "active"], partial: ["warn", "partly set"], expired: ["", "expired"], revoked: ["", "revoked"],
+                   none: ["", "not set"], failed: ["bad", "set failed"], revoke_failed: ["bad", "revoke failed"] };
+function wcInfo() { return (state && state.workshop_code) || null; }
+function wcLive(cur) { return !!cur && ["active", "partial"].includes(cur.phase); }
+function wcCovers(user) {
+  const w = wcInfo(), cur = w && w.current, e = cur && cur.users && cur.users[user];
+  return !!e && (wcLive(cur) ? e.ok : ["revoke_failed", "failed"].includes(cur.phase) && (e.code_ids || []).length > 0);
+}
+const fmtEpoch = t => t ? localStr(new Date(t * 1000), { weekday: "short", day: "numeric", month: "short" }) : "";
+function fmtLeft(t) {
+  let s = Math.round(t - Date.now() / 1000); const past = s < 0; s = Math.abs(s);
+  if (s < 60) return "just now";
+  const d = Math.floor(s / 86400), hh = Math.floor(s / 3600) % 24, mm = Math.floor(s / 60) % 60;
+  const txt = d ? `${d} d ${hh} h` : hh ? `${hh} h ${mm} m` : `${mm} m`;
+  return past ? `${txt} ago` : `in ${txt}`;
+}
+const toLocalInput = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function wcWeak(c) {
+  if (new Set(c).size === 1) return true;
+  const steps = new Set();
+  for (let i = 1; i < c.length; i++) steps.add((+c[i] - +c[i - 1] + 10) % 10);
+  return steps.size === 1 && (steps.has(1) || steps.has(9));
+}
+function wcGenerate() {
+  const digit = () => { const a = new Uint32Array(1); do { crypto.getRandomValues(a); } while (a[0] >= 4294967290); return a[0] % 10; };
+  let c;
+  do { c = Array.from({ length: 9 }, digit).join(""); } while (wcWeak(c));
+  return c;
+}
+function workshopCodeCard() {
+  const w = wcInfo(), title = h("div", { class: "card-title", text: "Workshop code" });
+  if (!w) return h("div", { class: "card wc-card" }, title,
+    h("div", { class: "banner", text: "The app answered without the workshop code. Restart PseudoCo Assistant to turn it on." }));
+  if (!w.available) return h("div", { class: "card wc-card problem" }, title, h("div", { class: "banner", text: "Workshop code unavailable: " + (w.error || "unknown error") }));
+  const cur = w.current, ph = cur ? cur.phase : "none", [pc, pt] = WC_PHASE[ph] || ["", ph], live = wcLive(cur);
+  if (wcShown && (!cur || wcShown.set_at !== cur.set_at)) wcShown = null;   // set again elsewhere: never show a stale code
+  const byName = Object.fromEntries((w.eligible || []).map(p => [p.username, p]));
+  const who = u => byName[u] ? `${u} (${byName[u].role_label || byName[u].role})` : u;
+  const users = cur ? Object.keys(cur.users || {}) : [], okUsers = users.filter(u => cur.users[u].ok), bad = users.filter(u => !cur.users[u].ok);
+  const rows = [];
+  if (live) {
+    rows.push(["Covers", okUsers.map(who).join("\n")]);
+    if (bad.length) rows.push(["Not set for", bad.map(u => `${u}: ${cur.users[u].error || "failed"}`).join("\n")]);
+    rows.push(["Expires", `${fmtEpoch(cur.expires_at)} (${fmtLeft(cur.expires_at)})`]);
+    rows.push(["Sign-ins", "Unlimited, from any number of browsers, until it expires or you revoke it"]);
+    rows.push(["Sign in", "/login/duo on the PseudoCo Assistant: the username, then this code in Duo's passcode box. Works on every box that signs in through the Duo app PseudoCo Lab: Sign-in."]);
+  } else if (ph === "expired") {
+    rows.push(["Expired", `${fmtEpoch(cur.expires_at)} (${fmtLeft(cur.expires_at)}): Duo refuses it now`]);
+    rows.push(["Covered", okUsers.map(who).join("\n")]);
+  } else if (ph === "revoked") {
+    rows.push(["Revoked", `${fmtEpoch(cur.revoked_at)} (${fmtLeft(cur.revoked_at)})`]);
+  } else if (cur && (ph === "failed" || ph === "revoke_failed")) {
+    rows.push(["Problem", cur.error || bad.map(u => `${u}: ${cur.users[u].error || "failed"}`).join("\n") || "see Check in Duo"]);
+    const stray = users.filter(u => (cur.users[u].code_ids || []).length);
+    if (stray.length) rows.push(["May still work for", stray.join(", ") + ` until ${fmtEpoch(cur.expires_at)}: Revoke deletes it`]);
+  }
+  const intro = live ? "Every attendee can type this code at Duo's prompt to sign in as an identity it covers, as often as they need, so nobody needs this console. The single-use passcodes below keep working."
+    : "One Duo bypass code that every attendee can reuse to sign in as a lab identity, so nobody needs this console. Duo checks it, and refuses it once it expires or you revoke it. The single-use passcodes below keep working.";
+  const shown = live && wcShown ? h("div", {},
+    h("div", { class: "passcode-box" }, h("span", { class: "passcode-code", text: wcShown.code }),
+      h("span", { class: "passcode-meta", text: "reusable · " + okUsers.join(", ") }),
+      h("button", { class: "btn btn-sm btn-secondary", onclick: e => copyPasscode(wcShown.code, e.currentTarget), text: "Copy" }),
+      h("button", { class: "btn btn-sm", onclick: () => { wcShown = null; renderPage(); }, text: "Hide" })),
+    h("div", { class: "passcode-note", text: "Shown in this browser only; the console never logs it. Hide it before you share your screen." })) : null;
+  const canRevoke = cur && !["none", "revoked"].includes(ph);
+  return h("div", { class: "card wc-card" + (live ? " live" : ["failed", "revoke_failed"].includes(ph) ? " problem" : "") },
+    h("div", { class: "wc-head" }, title, pill(pc, ph === "active" || ph === "partial" ? `${pt} · expires ${fmtLeft(cur.expires_at)}` : pt, true)),
+    h("p", { text: intro }),
+    rows.length ? h("dl", { class: "wc-grid" }, rows.flatMap(([k, v]) => [h("dt", { text: k }), h("dd", { text: v })])) : null,
+    shown,
+    h("div", { class: "wc-actions" },
+      (live && !wcShown) || ph === "revoke_failed" ? h("button", { class: "btn btn-secondary", onclick: wcShow, text: "Show code" }) : null,
+      h("button", { class: "btn btn-warning", onclick: wcSetModal, text: live ? "Set a new code…" : "Set a code…" }),
+      h("button", { class: "btn", onclick: e => wcCheck(e.currentTarget), text: "Check in Duo" }),
+      canRevoke ? h("button", { class: "btn btn-danger", onclick: wcRevokeModal, text: "Revoke" }) : null));
+}
+async function wcShow() {
+  try { const r = await api("/api/trust-console/workshop-code/show", {}); wcShown = { code: r.code, set_at: (r.current || {}).set_at }; renderPage(); }
+  catch (e) { toast(e.message, "err", 8000); }
+}
+function wcSetModal() {
+  const w = wcInfo();
+  if (!w || !w.available) return;
+  const cur = w.current, live = wcLive(cur), lim = w.limits || {}, maxDays = lim.max_days || 30, defH = lim.default_hours || 72;
+  const err = h("div", { class: "wc-error", role: "alert" });
+  const code = h("input", { class: "form-input wc-code-input", id: "wc-code", inputmode: "numeric", autocomplete: "off", spellcheck: "false",
+                            maxlength: "9", placeholder: "9 digits", "aria-label": "Workshop code, 9 digits" });
+  code.addEventListener("input", () => { code.value = code.value.replace(/\D/g, "").slice(0, 9); err.textContent = ""; });
+  const was = live ? Object.keys(cur.users || {}).filter(u => cur.users[u].ok) : null;
+  const ids = (w.eligible || []).map(p => {
+    const cb = h("input", { type: "checkbox", value: p.username });
+    cb.checked = was ? was.includes(p.username) : !!p.default;
+    cb.addEventListener("change", () => { err.textContent = ""; });
+    return h("label", { class: "wc-id" }, cb, h("span", {}, h("strong", { text: p.name }), " ", h("span", { class: "mono", text: p.username })),
+      h("span", { class: "wc-id-role", text: p.role_label || p.role }), p.note ? h("span", { class: "wc-id-note", text: p.note }) : null);
+  });
+  const until = h("input", { class: "form-input", type: "datetime-local", id: "wc-until", "aria-label": "Expires at" });
+  until.addEventListener("input", () => { err.textContent = ""; });
+  const setIn = hours => { until.value = toLocalInput(new Date(Date.now() + hours * 3600000)); err.textContent = ""; };
+  setIn(defH);
+  const presets = [[24, "1 day"], [72, "3 days"], [168, "7 days"], [336, "14 days"], [720, "30 days"]].filter(([hh]) => hh <= maxDays * 24)
+    .map(([hh, t]) => h("button", { class: "btn btn-sm", type: "button", onclick: () => setIn(hh), text: t }));
+  const body = h("div", { class: "wc-form" },
+    h("div", { class: "hunt-hypothesis warn", text: "Anyone with this code can sign in as every ticked identity, on every PseudoCo box that signs in through the Duo app PseudoCo Lab: Sign-in, as often as they like, until it expires or you revoke it." + (live ? " Setting a new code deletes the current one in Duo first." : "") + " Several wrong codes in a row lock that identity in Duo for everyone for a while, so share it exactly." }),
+    h("div", {}, h("div", { class: "wc-field-label", text: "Code" }),
+      h("div", { class: "wc-row" }, code, h("button", { class: "btn btn-secondary", type: "button", onclick: () => { code.value = wcGenerate(); err.textContent = ""; }, text: "Generate" })),
+      h("div", { class: "wc-hint", text: "9 digits, typed in Duo's passcode box: Duo's bypass-code format. Not one digit repeated or a run like 123456789." })),
+    h("div", {}, h("div", { class: "wc-field-label", text: "Identities" }), h("div", { class: "wc-ids" }, ids),
+      h("div", { class: "wc-hint", text: "Tick only the identities attendees sign in as. Your own Duo account is never offered." })),
+    h("div", {}, h("div", { class: "wc-field-label", text: "Expires" }), h("div", { class: "wc-row" }, until, ...presets),
+      h("div", { class: "wc-hint", text: `At least 1 hour, at most ${maxDays} days from now. Duo refuses the code after this time.` })),
+    err);
+  const submit = h("button", { class: "btn btn-warning", text: live ? "Set new code" : "Set code" });
+  submit.addEventListener("click", () => wcSubmit(code, ids, until, err, submit));
+  openModal(live ? "Set a new workshop code" : "Set the workshop code", body, [h("button", { class: "btn", onclick: closeModal, text: "Cancel" }), submit]);
+}
+async function wcSubmit(code, ids, until, err, btn) {
+  const c = code.value.trim(), users = ids.map(l => l.querySelector("input")).filter(i => i.checked).map(i => i.value);
+  const t = until.value ? new Date(until.value).getTime() / 1000 : NaN, now = Date.now() / 1000, maxDays = (wcInfo().limits || {}).max_days || 30;
+  const fail = msg => { err.textContent = msg; };
+  if (!/^\d{9}$/.test(c)) return fail("Type 9 digits, or click Generate.");
+  if (wcWeak(c)) return fail("That code is too easy to guess. Pick another, or click Generate.");
+  if (!users.length) return fail("Tick at least one identity.");
+  if (!(t >= now + 3600 - 60)) return fail("Pick an expiry at least 1 hour from now.");
+  if (t > now + maxDays * 86400 + 60) return fail(`Pick an expiry at most ${maxDays} days from now.`);
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Setting in Duo…";
+  try {
+    const r = await api("/api/trust-console/workshop-code/set", { users, code: c, until: Math.floor(t) });
+    closeModal();
+    const set = r.set || [], failed = Object.keys(r.failed || {});
+    wcShown = set.length ? { code: c, set_at: (r.current || {}).set_at } : null;
+    if (failed.length) toast(`Workshop code set for ${set.join(", ") || "nobody"}; not for ${failed.join(", ")}. See the card.`, "warn", 10000);
+    else toast(`Workshop code set for ${set.join(", ")} until ${fmtEpoch(r.current.expires_at)}`, "ok", 7000);
+    await refresh();
+    if (page() === "passcodes") renderPage();
+  } catch (e) { fail(e.message); btn.disabled = false; btn.textContent = label; }
+}
+function wcRevokeModal() {
+  const cur = (wcInfo() || {}).current;
+  if (!cur) return;
+  const users = Object.keys(cur.users || {});
+  const step = (t, d) => h("li", { class: "hunt-step" }, h("div", { class: "hunt-step-title", text: t }), h("div", { class: "hunt-step-detail", text: d }));
+  const go = h("button", { class: "btn btn-danger", text: "Revoke" });
+  go.addEventListener("click", async () => {
+    go.disabled = true; go.textContent = "Revoking in Duo…";
+    try { await api("/api/trust-console/workshop-code/revoke", {}); closeModal(); wcShown = null; toast("Workshop code revoked: Duo deleted it", "ok", 7000); await refresh(); if (page() === "passcodes") renderPage(); }
+    catch (e) { closeModal(); toast(e.message, "err", 12000); await refresh(); }
+  });
+  openModal("Revoke the workshop code", h("ul", { class: "hunt-steps" },
+    step("What happens", `Duo deletes the code for ${users.join(", ") || "every identity it covered"} now, so nobody can sign in with it again.`),
+    step("Who stays signed in", "Attendees already signed in keep their PseudoCo session (up to 12 hours). Revoke does not sign them out."),
+    step("What keeps working", "The single-use passcodes on this page.")),
+    [h("button", { class: "btn", onclick: closeModal, text: "Cancel" }), go]);
+}
+async function wcCheck(btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Asking Duo…";
+  try {
+    const r = await api("/api/trust-console/workshop-code/check", {});
+    const rows = (r.duo || []).map(x => h("tr", {},
+      h("td", { class: "mono", text: x.username }),
+      h("td", {}, x.error ? pill("bad", "error", true) : pill(x.duo_status === "active" ? "ok" : "bad", x.duo_status || "?", true)),
+      h("td", {}, x.error ? h("span", { class: "wc-hint", text: x.error }) : x.code_present ? pill("ok", "present") : pill("", "absent")),
+      h("td", { class: "mono", text: x.code_present ? fmtEpoch(x.expiration) : "" }),
+      h("td", { class: "mono", text: x.code_present ? (x.reuse_count == null ? "unlimited" : String(x.reuse_count)) : "" }),
+      h("td", { class: "mono", text: x.error ? "" : String(x.other_codes) })));
+    openModal("Workshop code in Duo", h("div", {},
+      h("div", { class: "table-wrap" }, h("table", { class: "data-table" },
+        h("thead", {}, h("tr", {}, ["Identity", "Duo status", "Code", "Expires", "Sign-ins", "Other codes"].map(t => h("th", { text: t })))), h("tbody", {}, rows))),
+      h("p", { class: "wc-hint", text: "Duo status \"locked out\" means too many wrong codes in a row: Duo unlocks it on its own after its lockout time (about 15 minutes in this tenant), or unlock it in the Duo Admin Panel. Other codes are bypass codes this console did not make." })),
+      [h("button", { class: "btn", onclick: closeModal, text: "Close" })]);
+  } catch (e) { toast(e.message, "err", 8000); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+function passcodeCard(p) {
+  const trusted = p.role === "trusted", got = issued[p.username], wc = wcCovers(p.username);
+  const roleCls = { victim: "ok", spike: "warn", trusted: "", estate_owner: "warn", linux_patch_operator: "ok",
+                    windows_patch_operator: "info", change_approver: "purple", patch_viewer: "" }[p.role] || "";
+  return h("div", { class: "campaign-card" },
+    h("div", { class: "campaign-header" }, h("span", { class: "campaign-name", text: p.name }), pill(roleCls, (p.role || "").replace(/_/g, " "))),
+    h("div", { class: "mitre-tags" }, h("span", { class: "mitre-tag", text: p.username }),
+      wc ? h("span", { class: "mitre-tag warn", title: "The workshop code at the top of this page signs in as this identity", text: "workshop code" }) : null),
+    trusted ? section("Trusted control", "A code here is a real sign-in: it lands in this persona's Duo and CII history.", "ioc-text muted") : null,
+    p.sign_in ? section("Sign in", `${p.sign_in}: enter ${p.username}, then this passcode${wc ? " or the workshop code" : ""} in the Duo prompt.`, "ioc-text muted") : null,
+    got ? h("div", {},
+      h("div", { class: "passcode-box" }, h("span", { class: "passcode-code", text: got.code }),
+        h("span", { class: "passcode-meta", text: "counter " + got.counter }),
+        h("button", { class: "btn btn-sm btn-secondary", onclick: e => copyPasscode(got.code, e.currentTarget), text: "Copy" })),
+      h("div", { class: "passcode-note", text: "Reserved from the shared HOTP counter. Type it once in Duo; a code you skip just advances the counter." })) : null,
+    h("div", { class: "spacer" }),
+    h("div", { class: "campaign-actions" },
+      h("button", { class: "btn btn-secondary", onclick: () => getPasscode(p.username), text: got ? "Get next passcode" : "Get passcode" })));
+}
+/* Role groups: one collapsible section per (lab, role), Lab 5 first (victims, spike, trusted), then every
+   other lab's roles in roster order. Every group starts collapsed; the ones you open are remembered per
+   browser in localStorage (a convenience only: without storage they all start collapsed). */
+const PASSCODE_EXPANDED_KEY = "aitc.passcodes.expanded";
+function expandedGroups() {
+  try { return new Set(JSON.parse(localStorage.getItem(PASSCODE_EXPANDED_KEY) || "[]")); } catch (_) { return new Set(); }
+}
+function saveExpandedGroups(set) {
+  try { localStorage.setItem(PASSCODE_EXPANDED_KEY, JSON.stringify([...set])); } catch (_) { /* storage unavailable */ }
+}
+function passcodeGroups(roster) {
+  const lab5 = "Lab 5 · Identity", order = { victim: 0, spike: 1, trusted: 2 }, groups = new Map();
+  for (const p of roster) {
+    const lab = p.lab || lab5, key = lab + "|" + p.role;
+    if (!groups.has(key)) groups.set(key, { key, lab, title: p.role_label || p.role, people: [],
+                                            rank: lab === lab5 ? (order[p.role] ?? 3) : 10 + groups.size });
+    groups.get(key).people.push(p);
+  }
+  return [...groups.values()].sort((a, b) => a.rank - b.rank);
+}
+/* A search opens every group with a match (searching is set: toggling then never touches the saved state). */
+function roleGroup(g, expanded, searching, total) {
+  const bodyId = "rg-" + g.key.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  const wrap = h("section", { class: "role-group" + (expanded ? "" : " collapsed") });
+  const head = h("button", { class: "role-group-head", type: "button", "aria-expanded": expanded ? "true" : "false", "aria-controls": bodyId,
+    onclick: () => {
+      const open = wrap.classList.contains("collapsed");
+      wrap.classList.toggle("collapsed", !open);
+      head.setAttribute("aria-expanded", open ? "true" : "false");
+      if (searching) return;
+      const set = expandedGroups();
+      if (open) set.add(g.key); else set.delete(g.key);
+      saveExpandedGroups(set);
+    } },
+    h("span", { class: "role-group-arrow", "aria-hidden": "true", text: "▾" }),
+    h("span", { text: g.title }),
+    h("span", { class: "role-group-lab", text: g.lab }),
+    h("span", { class: "role-group-count", text: (searching ? g.people.length + " of " + total : g.people.length) + (total === 1 ? " identity" : " identities") }));
+  wrap.append(head, h("div", { class: "role-group-body", id: bodyId }, h("div", { class: "grid-3" }, g.people.map(passcodeCard))));
+  return wrap;
+}
+/* Search: every word must appear in the persona's name, username, role, lab or sign-in text. The query lives in
+   memory only, so it survives a re-render (a passcode click, the 20 s refresh) but not a reload. */
+let passcodeQuery = "";
+const passcodeTerms = () => passcodeQuery.toLowerCase().split(/\s+/).filter(Boolean);
+function passcodeMatches(p, terms) {
+  const hay = [p.name, p.username, p.role, (p.role || "").replace(/_/g, " "), p.role_label, p.lab, p.sign_in].filter(Boolean).join(" ").toLowerCase();
+  return terms.every(t => hay.includes(t));
+}
+function passcodeResults(roster) {
+  const terms = passcodeTerms(), searching = terms.length > 0, expanded = expandedGroups();
+  const groups = passcodeGroups(roster).map(g => ({ g, total: g.people.length,
+    shown: searching ? Object.assign({}, g, { people: g.people.filter(p => passcodeMatches(p, terms)) }) : g }))
+    .filter(x => x.shown.people.length);
+  const hits = groups.reduce((n, x) => n + x.shown.people.length, 0);
+  const count = $("passcode-search-count");
+  if (count) count.textContent = searching ? `${hits} of ${roster.length}` : "";
+  if (!groups.length) return [h("div", { class: "card" }, h("div", { class: "hunt-empty", text: `No identities match “${passcodeQuery.trim()}”.` }))];
+  return groups.map(x => roleGroup(x.shown, searching || expanded.has(x.g.key), searching, x.total));
+}
+function pagePasscodes() {
+  const info = state.personas || {}, roster = info.personas || [];
+  const results = h("div", { id: "passcode-results" });
+  const input = h("input", { class: "form-input", id: "passcode-search", type: "search", placeholder: "Search by name, username, role or lab…",
+    "aria-label": "Search identities", autocomplete: "off", spellcheck: "false",
+    oninput: e => { passcodeQuery = e.target.value; results.replaceChildren(...passcodeResults(roster)); },
+    onkeydown: e => { if (e.key === "Escape" && e.target.value) { e.preventDefault(); e.target.value = ""; passcodeQuery = ""; results.replaceChildren(...passcodeResults(roster)); } } });
+  input.value = passcodeQuery;
+  const bar = roster.length ? h("div", { class: "passcode-search" }, h("span", { class: "passcode-search-icon", "aria-hidden": "true", text: "⌕" }), input,
+    h("span", { class: "passcode-search-count", id: "passcode-search-count", "aria-live": "polite" })) : null;
+  const el = h("div", { class: "page active" },
+    header("Passcodes", "A workshop code every attendee can reuse, and the next single-use HOTP passcode for each identity. Codes are shown here and never logged."),
+    workshopCodeCard(),
+    info.error ? h("div", { class: "banner", text: "Could not read the persona roster: " + info.error }) : null,
+    bar,
+    roster.length ? results : h("div", { class: "card" }, h("div", { class: "hunt-empty", text: "No personas found." })));
+  if (roster.length) queueMicrotask(() => results.replaceChildren(...passcodeResults(roster)));   // after mount, so the count element exists
+  return el;
+}
+/* "/" focuses the search on the Passcodes page (unless you are already typing somewhere). */
+document.addEventListener("keydown", e => {
+  if (e.key !== "/" || page() !== "passcodes" || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+  const s = $("passcode-search");
+  if (s) { e.preventDefault(); s.focus(); s.select(); }
+});
+function pageHistory() {
+  const rows = (state.runs || []).map(r => h("tr", {}, h("td", {}, statusPill(r.status)), h("td", {}, r.kind ? kindPill(r.kind) : null),
+    h("td", {}, h("a", { href: "#console", onclick: e => { e.preventDefault(); openRun(r.id, true); }, text: r.title })),
+    h("td", { class: "mono", text: fmtWhen(r.started) }), h("td", { class: "mono", text: r.rc == null ? "" : String(r.rc) })));
+  return h("div", { class: "page active" }, header("Run History", "Logs live in ~/.pseudoco-lab5/console/runs/."),
+    h("div", { class: "card" }, rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "data-table" },
+      h("thead", {}, h("tr", {}, ["Status", "Kind", "Run", "Started", "Exit"].map(t => h("th", { text: t })))), h("tbody", {}, rows))) : h("div", { class: "hunt-empty", text: "No runs yet." })));
+}
+/* Modal */
+let lastFocus = null;
+function openModal(title, body, buttons) {
+  lastFocus = document.activeElement;
+  $("modal-title").textContent = title;
+  $("modal-body").replaceChildren(body);
+  $("modal-footer").replaceChildren(...buttons);
+  $("modal").classList.add("open");
+  (buttons[0] || $("modal-close")).focus();            // Cancel/Close first: Enter never sends by accident
+}
+function closeModal() { $("modal").classList.remove("open"); if (lastFocus && lastFocus.focus) lastFocus.focus(); }
+$("modal-close").addEventListener("click", closeModal);
+$("modal").addEventListener("click", e => { if (e.target === $("modal")) closeModal(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("modal").classList.contains("open")) closeModal(); });
+
+function confirmRun(target, kind, title, help, batch, arm, opts, allowed) {
+  const options = Object.assign({}, opts), steps = [], c = clock();
+  if (kind !== "live") return launch(target, options, title);
+  if (batch && allowed.includes("again")) {
+    const ran = arm ? (arm.last ? [arm.id] : []) : batch.arms.filter(a => a.last && a.enabled).map(a => a.id);
+    if (ran.length) { options.again = true; steps.push(["Already run", `${ran.join(", ")} ran before. This repeats ${ran.length > 1 ? "them" : "it"} (adds --again).`]); }
+  }
+  if (c.inWindow && allowed.includes("allow_window")) { options.allow_window = true; steps.push(["Collection window", "CII is collecting now, so these events may be judged tonight or tomorrow (adds --allow-window)."]); }
+  steps.unshift(["What is sent", arm ? `Real Duo sign-ins for ${arm.user} from ${arm.ip} (${arm.host}).` : (help || "Real Duo Auth API sign-ins and pushes for every arm in this batch.")]);
+  if (arm && arm.phone) steps.push(["On the phone", arm.phone]);
+  if (arm && arm.prereq) steps.push(["Before you run", arm.prereq]);
+  if (!c.inWindow) steps.push(["CII judges it", `${localStr(c.judge, { weekday: "short", day: "numeric", month: "short" })} ${c.tz} (11:41Z).`]);
+  openModal(title, h("ul", { class: "hunt-steps" }, steps.map(([t, d]) => h("li", { class: "hunt-step" },
+      h("div", { class: "hunt-step-title", text: t }), h("div", { class: "hunt-step-detail", text: d })))),
+    [h("button", { class: "btn", onclick: closeModal, text: "Cancel" }),
+     h("button", { class: "btn btn-danger", onclick: () => { closeModal(); launch(target, options, title); }, text: "Send it" })]);
+}
+async function launch(target, options, title) {
+  try {
+    const r = await api("/api/trust-console/run", { target, options });
+    toast(`Started: ${title}`, "info");
+    openRun(r.run.id, true);
+    await refresh();
+  } catch (e) { toast(e.message, "err", 8000); }
+}
+
+/* Run console */
+function classify(line) {
+  if (/^\$ /.test(line)) return "cmd";
+  if (/^== /.test(line)) return "sec";
+  if (/ON THE PHONE|APPROVE NOW|>>>|push \d\/5: DENY|Press Enter|Type yes/i.test(line)) return "phone";
+  if (/^\s*(OK|SENT)\b|looks valid|FIRED|CONFIRMED|exited with code 0|: OK\b/.test(line)) return "ok";
+  if (/FAIL|STOPPED|NOT a valid|refused|Traceback|Error|error:|did not fire|exited with code -?[1-9]|MISMATCH|MISSING/.test(line)) return "bad";
+  if (/^\s*(DRY|PLAN|--)\b|\[console/.test(line)) return "dim";
+  return "";
+}
+function paint() {
+  const log = $("log"), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const lines = view.text.replace(/\n$/, "").split("\n");
+  log.replaceChildren(...lines.map(l => h("div", { class: "log-line " + classify(l), text: l })));
+  if (atBottom) log.scrollTop = log.scrollHeight;
+  const live = view.status === "running";
+  const phone = lines.filter(l => /ON THE PHONE|APPROVE NOW|NOW APPROVE|DENY, then|Press Enter|Type yes/i.test(l));
+  const lastL = phone.length ? phone[phone.length - 1].trim() : "";
+  $("phone-callout").className = "phone-callout" + (live && lastL ? " on" + (/APPROVE NOW|NOW APPROVE/i.test(lastL) ? " big" : "") : "");
+  $("phone-callout").textContent = lastL;
+}
+function openRun(id, show) {
+  if (show) { go("console"); showRunPanel(false); }
+  if (view.id === id && pollT) return;
+  view = { id, offset: 0, text: "", status: null, waiting: false, title: "", scenario: null };
+  pollGen += 1; clearTimeout(pollT); pollT = null;
+  poll(pollGen);
+}
+async function poll(gen) {
+  if (gen !== pollGen || !view.id) return;
+  let r;
+  try { r = await api(`/api/trust-console/runs/${view.id}?offset=${view.offset}`); } catch (e) { toast(e.message, "err"); return; }
+  if (gen !== pollGen) return;
+  const was = view.status;
+  if (r.reset) view.text = "";
+  Object.assign(view, { text: view.text + (r.text || ""), offset: r.offset, status: r.status, waiting: !!r.waiting, title: r.title || r.id, scenario: r.scenario || null });
+  $("run-label").textContent = r.status === "running" || r.status === "stopping" ? "Live run" : "Last run";
+  $("run-title").textContent = view.title;
+  $("run-sub").textContent = r.started ? `Started ${fmtWhen(r.started)}${r.ended ? " · ended " + fmtWhen(r.ended) : ""}` : "";
+  $("run-pills").replaceChildren(statusPill(view.waiting ? "waiting" : r.status), r.kind ? kindPill(r.kind) : "", $("btn-stop"));
+  $("run-cmd").textContent = r.argv || ""; $("run-cmd-wrap").hidden = !r.argv;
+  const live = r.status === "running";
+  $("answer-bar").classList.toggle("waiting", view.waiting);
+  $("answer-wait").textContent = view.waiting ? "The script is waiting for an answer: " + (r.prompt || "").trim() : "";
+  for (const id of ["btn-enter", "btn-yes", "btn-send", "answer-text", "btn-stop"]) $(id).disabled = !live;
+  if (view.waiting && !prevWaiting && page() !== "console") toast("The script is waiting for an answer. Open the Run Console.", "warn", 8000);
+  prevWaiting = view.waiting;
+  paint(); setEngine(); paintTileResult();
+  if (live || r.status === "stopping") pollT = setTimeout(() => poll(gen), 600);
+  else {
+    pollT = null;
+    if (was === "running" || was === "stopping") {
+      toast(`${view.title}: ${r.status}`, r.status === "ok" ? "ok" : "err", 7000);
+      refresh();
+    }
+  }
+}
+async function sendInput(text) {
+  if (!view.id) return;
+  try { await api(`/api/trust-console/runs/${view.id}/input`, { text }); $("answer-text").value = ""; } catch (e) { toast(e.message, "err"); }
+}
+$("btn-enter").onclick = () => sendInput("");
+$("btn-yes").onclick = () => sendInput("yes");
+$("btn-send").onclick = () => sendInput($("answer-text").value);
+$("answer-text").addEventListener("keydown", e => { if (e.key === "Enter") sendInput(e.target.value); });
+$("btn-stop").onclick = async () => { if (!view.id) return; try { await api(`/api/trust-console/runs/${view.id}/stop`, {}); toast("Stop sent: Ctrl-C, then terminate after 5 s", "warn"); } catch (e) { toast(e.message, "err"); } };
+$("run-copy").onclick = async () => {
+  const b = $("run-copy");
+  try { await navigator.clipboard.writeText($("run-cmd").textContent); b.textContent = "Copied"; b.classList.add("copied"); }
+  catch (_) { const r = document.createRange(); r.selectNodeContents($("run-cmd")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = "Selected"; }
+  setTimeout(() => { b.textContent = "Copy"; b.classList.remove("copied"); }, 1500);
+};
+
+let lastSig = "";
+async function refresh() {
+  let next;
+  try { next = await api("/api/trust-console/state"); } catch (e) { toast(e.message, "err", 8000); return; }
+  const sig = JSON.stringify(Object.assign({}, next, { now: null }));
+  state = next;
+  if (sig !== lastSig) {                             // re-render only on a real change, so a click never lands on a replaced node
+    lastSig = sig;
+    renderNav();
+    if (page() === "console") renderTiles(); else renderPage();
+  }
+  if (state.active && view.id !== state.active.id) openRun(state.active.id, false);
+  else if (!view.id && state.runs && state.runs[0]) openRun(state.runs[0].id, false);
+  setEngine();
+}
+route(); tick(); setInterval(tick, 15000);
+refresh(); setInterval(() => { if (!document.hidden) refresh(); }, 20000);
+</script>
+</body>
+</html>
