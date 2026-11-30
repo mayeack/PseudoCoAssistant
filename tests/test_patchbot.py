@@ -11,8 +11,9 @@ Standalone (no pytest required):
     venv/bin/python tests/test_patchbot.py
 
 Side-effect-safe: temp SQLite file, local controls mode, no HEC, no Agent
-Observability, and the model is never called (the chat and advisory paths are
-covered by tests/manual/probe_patchbot.py against a live Ollama).
+Observability, the access-key gate off, and the model is never called (the
+chat and advisory paths are covered by tests/manual/probe_patchbot.py against
+a live Ollama).
 """
 import json
 import os
@@ -36,6 +37,11 @@ settings.patchbot_controls_mode = "local"
 settings.patchbot_hec_url = ""
 settings.patchbot_hec_token = ""
 settings.duo_enabled = False
+# The room access-key gate off (backend/middleware/access_key.py reads it per
+# request): on a box whose .env sets ACCESS_KEY, every TestClient call below
+# would get the gate's 401 "Access key required" instead of PatchBot's answer.
+# The gate has its own checks (tests/test_api.py); the 401s here are PatchBot's.
+settings.access_key = ""
 os.chdir(_tmpdir)   # logs/patchbot.jsonl lands in the temp dir
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,6 +69,15 @@ def check(name, cond, detail=""):
     else:
         print(f"  FAIL {name} {detail}")
         _failures.append(name)
+
+
+def refused(resp, detail):
+    """PatchBot's own 401 with this detail: the access-key gate's 401 never passes."""
+    return resp.status_code == 401 and resp.json().get("detail") == detail
+
+
+NO_PERSONA = "Pick who you are on the PatchBot page first."
+BAD_TOKEN = "Missing or wrong PatchBot automation token."
 
 
 def events(kind=None, event_type=None):
@@ -215,7 +230,7 @@ sam = TestClient(main.app)
 jo = TestClient(main.app)
 ravi = TestClient(main.app)
 H = {"x-patchbot-session": "testsession01"}
-check("no persona: 401", dana.get("/api/patchbot/workspace", headers=H).status_code == 401)
+check("no persona: 401", refused(dana.get("/api/patchbot/workspace", headers=H), NO_PERSONA))
 for client, name in ((dana, "dana.lee"), (sam, "sam.ortiz"), (jo, "jo.kim"), (ravi, "ravi.patel")):
     client.post("/api/patchbot/persona", json={"username": name})
 ws = dana.get("/api/patchbot/workspace", headers=H).json()
@@ -370,9 +385,9 @@ soar = TestClient(main.app)
 settings.patchbot_automation_token = ""
 check("automation off: 503", soar.get("/api/patchbot/automation/health").status_code == 503)
 settings.patchbot_automation_token = "test-automation-token"
-check("automation: 401 without the token", soar.get("/api/patchbot/automation/health").status_code == 401)
+check("automation: 401 without the token", refused(soar.get("/api/patchbot/automation/health"), BAD_TOKEN))
 check("automation: 401 with a wrong token",
-      soar.get("/api/patchbot/automation/health", headers={AUTO: "nope"}).status_code == 401)
+      refused(soar.get("/api/patchbot/automation/health", headers={AUTO: "nope"}), BAD_TOKEN))
 T = {AUTO: "test-automation-token"}
 h = soar.get("/api/patchbot/automation/health", headers=T).json()
 check("automation health names the shared estate", h.get("ok") and h.get("estate_owner") == "pseudoco", h)
@@ -402,8 +417,8 @@ def remediate(operator, **kw):
 check("remediate: unknown operator 403", remediate("nobody.here").status_code == 403)
 check("remediate: unknown CVE 404", soar.post("/api/patchbot/automation/remediate", headers=T, json={
     "cve": "CVE-1999-0001", "operator": "dana.lee"}).status_code == 404)
-check("remediate: 401 without the token", soar.post("/api/patchbot/automation/remediate", json={
-    "cve": "CVE-2021-41773", "operator": "dana.lee"}).status_code == 401)
+check("remediate: 401 without the token", refused(soar.post("/api/patchbot/automation/remediate", json={
+    "cve": "CVE-2021-41773", "operator": "dana.lee"}), BAD_TOKEN))
 ES = {"investigation_id": "inv-test-1", "finding_id": "fnd-test-1", "requested_by": "es.analyst"}
 
 r = remediate("ravi.patel", **ES)
@@ -544,6 +559,16 @@ check("switch is green when On, like the chat page's Demo Controls",
 _js = (_front / "js" / "patchbot.js").read_text()
 _handler = _js.split("$('vendorPoison').addEventListener('change'", 1)[1].split("\n    });", 1)[0]
 check("a refused switch flips back", "sw.checked = !sw.checked" in _handler)
+
+print("Sign in with Duo links")
+from backend.middleware.identity import LOGIN_PATH
+import re as _re
+from backend.routers.identity_auth import SIGNED_IN_RETURNS
+for _name, _page in (("patchbot.js", "/patchbot-ui"), ("changeboard.js", "/change-board-ui")):
+    _src = (_front / "js" / _name).read_text()
+    _links = _re.findall(r"href: '([^']*)'[^\n]*?text: 'Sign in with Duo'", _src)
+    check(f"{_name}: Sign in with Duo goes to the sign-in route and comes back to {_page}",
+          _links == [f"{LOGIN_PATH}?next={_page}"] and _page in SIGNED_IN_RETURNS, str(_links))
 
 if _failures:
     print(f"\n{len(_failures)} FAILED: {_failures}")

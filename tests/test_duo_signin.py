@@ -738,6 +738,68 @@ def test_callback_success() -> None:
           c.get("/api/identity/me", headers=H).json().get("username") == "avery.kim")
 
 
+def test_signin_return() -> None:
+    print("sign-in return: /login/duo?next= goes back to the PatchBot page that asked, and nowhere else")
+    NEXT = identity_auth.NEXT_COOKIE
+    check("the return allowlist is the two PatchBot pages",
+          identity_auth.SIGNED_IN_RETURNS == ("/patchbot-ui", "/change-board-ui"))
+    for path in identity_auth.SIGNED_IN_RETURNS:
+        signin.reset()
+        _wipe_sessions()
+        c = client()
+        page = c.get(f"/login/duo?next={path}", headers=H).text
+        check(f"{path}: the sign-in form carries it", f'<input type="hidden" name="next" value="{path}">' in page)
+        r = c.post("/auth/duo/start", data={"username": "nina.osei", "next": path}, headers=H,
+                   follow_redirects=False)
+        nc = cookie_header(r, NEXT)
+        check(f"{path}: start remembers it beside the state cookie (Secure, HttpOnly, Path=/auth/duo/)",
+              nc.startswith(f"{NEXT}={path[1:]};") and "secure" in attrs(nc) and "httponly" in attrs(nc)
+              and "path=/auth/duo/" in nc.lower(), nc)
+        r = callback(c, FakeDuo.issued[-1]["state"], code="CODE-RET-0001")
+        check(f"{path}: the callback lands on {path}?signin=ok and forgets it",
+              r.status_code == 303 and location(r) == f"{path}?signin=ok"
+              and 'max-age=0' in cookie_header(r, NEXT).lower(), location(r))
+    for bad in ("https://evil.example/", "//evil.example", "/patchbot-ui/../app", "/patchbot-ui?x=1",
+                "/admin", "/PatchBot-UI", ""):
+        signin.reset()
+        _wipe_sessions()
+        c = client()
+        page = c.get("/login/duo", params={"next": bad}, headers=H).text
+        r = c.post("/auth/duo/start", data={"username": "nina.osei", "next": bad}, headers=H,
+                   follow_redirects=False)
+        stored = cookie_header(r, NEXT)
+        r2 = callback(c, FakeDuo.issued[-1]["state"], code="CODE-RET-0002")
+        check(f"next={bad!r} is ignored: empty form field, nothing remembered, lands on /app?signin=ok",
+              '<input type="hidden" name="next" value="">' in page
+              and (not stored or "max-age=0" in stored.lower())
+              and location(r2) == "/app?signin=ok", f"{stored} {location(r2)}")
+    signin.reset()
+    _wipe_sessions()
+    c = client()
+    c.cookies.set(NEXT, "https://evil.example/", domain="testserver", path="/auth/duo/")
+    r = c.post("/auth/duo/start", data={"username": "nina.osei"}, headers=H, follow_redirects=False)
+    r = c.get(f"/auth/duo/callback?duo_code=CODE-RET-0003&state={FakeDuo.issued[-1]['state']}",
+              headers={**H, "Cookie": f"{STATE_COOKIE}={FakeDuo.issued[-1]['state']}; {NEXT}=https://evil.example/"},
+              follow_redirects=False)
+    _CODES_SENT.add("CODE-RET-0003")
+    check("a forged next cookie sends the browser nowhere but /app?signin=ok", location(r) == "/app?signin=ok",
+          location(r))
+    signin.reset()
+    c = client()
+    r = c.post("/auth/duo/start", data={"username": "not a name!", "next": "/patchbot-ui"}, headers=H,
+               follow_redirects=False)
+    check("a refused start keeps the return path on the sign-in page",
+          location(r) == "/login/duo?error=invalid_username&next=%2Fpatchbot-ui", location(r))
+    other = client("https://198.51.100.20:8001")
+    r = other.get("/login/duo?next=/change-board-ui&junk=1", headers=H, follow_redirects=False)
+    check("the canonical-host redirect carries an allowed next only",
+          location(r) == "https://testserver/login/duo?next=%2Fchange-board-ui", location(r))
+    nav = (ROOT / "frontend" / "js" / "pb-nav.js").read_text()
+    check("the PatchBot pages drop the browser's earlier chat sessions on ?signin=ok, like chat.js",
+          "params.get('signin') !== 'ok'" in nav and "removeItem('medadvice_session_id')" in nav
+          and "removeItem('medadvice_recent_sessions')" in nav)
+
+
 def test_callback_refusals() -> None:
     print("GET /auth/duo/callback: every refusal is a fixed code, never a session")
     signin.reset()
@@ -2446,6 +2508,7 @@ def main() -> int:
         test_disabled_persona_refused()
         test_rate_limit()
         test_callback_success()
+        test_signin_return()
         test_callback_refusals()
         test_routes_off_event_loop()
         test_sign_out()
