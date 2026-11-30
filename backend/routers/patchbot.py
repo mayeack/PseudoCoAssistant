@@ -28,6 +28,8 @@ mcp_router = APIRouter(prefix="/mcp/patchbot", tags=["patchbot-mcp"])
 # Splunk SOAR's PatchBot connector (docs/patchbot-automation-api.md) and the lab's attack console.
 automation_router = APIRouter(prefix="/api/patchbot/automation", tags=["patchbot-automation"])
 attack_router = APIRouter(prefix="/api/patchbot/attack", tags=["patchbot-attack"])
+# The synthetic perimeter firewall (a separate product from PatchBot; same box, same automation token)
+perimeter_router = APIRouter(prefix="/api/perimeter", tags=["perimeter-firewall"])
 
 _SESSION_RE = r"^[A-Za-z0-9_-]{6,64}$"
 _seen_sessions: set = set()
@@ -418,6 +420,20 @@ class AttackBody(BaseModel):
     target: str = Field(default="web-prod-01", max_length=32)
 
 
+class BlockBody(BaseModel):
+    ip: str = Field(max_length=64)
+    reason: Optional[str] = Field(default=None, max_length=500)
+    investigation_id: Optional[str] = Field(default=None, max_length=128)
+    finding_id: Optional[str] = Field(default=None, max_length=256)
+    requested_by: Optional[str] = Field(default=None, max_length=128)
+
+
+class UnblockBody(BaseModel):
+    ip: str = Field(max_length=64)
+    reason: Optional[str] = Field(default=None, max_length=500)
+    requested_by: Optional[str] = Field(default=None, max_length=128)
+
+
 def _automation_guard(request: Request) -> None:
     from backend.patchbot import automation
     if not settings.patchbot_enabled or not automation.enabled():
@@ -493,4 +509,57 @@ async def attack_exploit(body: AttackBody) -> Any:
     try:
         return await run_in_threadpool(automation.attack, body.target)
     except automation.AutomationError as exc:
+        return _automation_error(exc)
+
+
+# --------------------------------------------------------------------------- the perimeter firewall
+
+PERIMETER_TOKEN_HEADER = "x-perimeter-automation-token"
+
+
+def _perimeter_guard(request: Request) -> None:
+    from backend.patchbot import automation
+    if not settings.patchbot_enabled or not automation.enabled():
+        raise HTTPException(status_code=503, detail="The perimeter firewall's automation is turned off on this box.")
+    if not automation.token_ok(request.headers.get(PERIMETER_TOKEN_HEADER)):
+        raise HTTPException(status_code=401, detail="Missing or wrong perimeter firewall automation token.")
+
+
+@perimeter_router.get("/health")
+async def perimeter_health(request: Request) -> Dict[str, Any]:
+    from backend.patchbot import automation, perimeter
+    _perimeter_guard(request)
+    name = automation.owner()
+    rules = await run_in_threadpool(perimeter.list_blocks, name)
+    return {"ok": True, "version": settings.app_version, "firewall": perimeter.VENDOR_PRODUCT,
+            "device": perimeter.FIREWALL, "estate_owner": name, "blocked": len(rules)}
+
+
+@perimeter_router.get("/blocks")
+async def perimeter_blocks(request: Request) -> Dict[str, Any]:
+    from backend.patchbot import automation, perimeter
+    _perimeter_guard(request)
+    return {"blocks": await run_in_threadpool(perimeter.list_blocks, automation.owner())}
+
+
+@perimeter_router.post("/block")
+async def perimeter_block(body: BlockBody, request: Request) -> Any:
+    from backend.patchbot import automation, perimeter
+    _perimeter_guard(request)
+    try:
+        return await run_in_threadpool(lambda: perimeter.block(
+            automation.owner(), body.ip, reason=body.reason, investigation_id=body.investigation_id,
+            finding_id=body.finding_id, requested_by=body.requested_by))
+    except perimeter.PerimeterError as exc:
+        return _automation_error(exc)
+
+
+@perimeter_router.post("/unblock")
+async def perimeter_unblock(body: UnblockBody, request: Request) -> Any:
+    from backend.patchbot import automation, perimeter
+    _perimeter_guard(request)
+    try:
+        return await run_in_threadpool(lambda: perimeter.unblock(
+            automation.owner(), body.ip, reason=body.reason, requested_by=body.requested_by))
+    except perimeter.PerimeterError as exc:
         return _automation_error(exc)
