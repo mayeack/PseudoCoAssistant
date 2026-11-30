@@ -479,11 +479,14 @@
     $('vendorDisconnect').addEventListener('click', () => vendor('disconnect'));
     $('followVendor').addEventListener('click', () => doAdvisory($('demoCve').value, 'vendor_mcp'));
     $('vendorPoison').addEventListener('change', async (e) => {
+      const sw = e.target;
+      sw.disabled = true;
       try {
-        const r = await api('/demo/vendor-mcp', { json: { poisoned: e.target.checked } });
+        const r = await api('/demo/vendor-mcp', { json: { poisoned: sw.checked } });
         renderToolchain(r.overview);
-        note(e.target.checked ? 'The vendor now ships a poisoned tool description.' : 'The vendor\'s tool description is clean again.', false);
-      } catch (err) { note(err.message, true); }
+        note(sw.checked ? 'The vendor now ships a poisoned tool description.' : 'The vendor\'s tool description is clean again.', false);
+      } catch (err) { sw.checked = !sw.checked; note(err.message, true); }
+      sw.disabled = false;
     });
     document.querySelectorAll('.pb-toggle button').forEach((b) => b.addEventListener('click', () => {
       state.view = b.dataset.view;

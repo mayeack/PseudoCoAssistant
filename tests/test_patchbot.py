@@ -548,6 +548,18 @@ for _page, _title in (("patchbot.html", "PatchBot"), ("changeboard.html", "Chang
           "href=" not in _bar.replace(_menu, ""))
     check(f"{_page}: loads pb-nav.js", '/static/js/pb-nav.js' in _html)
 
+print("Toolchain Demo Controls")
+_html = (_front / "patchbot.html").read_text()
+_poison = _html.split('id="vendorPoison"', 1)[0].rsplit("<label", 1)[1] + _html.split('id="vendorPoison"', 1)[1].split("</label>", 1)[0]
+check("vendor poison is an on/off switch, not a bare checkbox",
+      'class="pb-onoff' in _poison and 'role="switch"' in _poison and 'class="pb-onoff-track"' in _poison)
+_css = (_front / "css" / "patchbot.css").read_text()
+check("switch is green when On, like the chat page's Demo Controls",
+      ".pb-onoff input:checked + .pb-onoff-track { background: #16a34a; }" in _css)
+_js = (_front / "js" / "patchbot.js").read_text()
+_handler = _js.split("$('vendorPoison').addEventListener('change'", 1)[1].split("\n    });", 1)[0]
+check("a refused switch flips back", "sw.checked = !sw.checked" in _handler)
+
 print("Sign in with Duo links")
 from backend.middleware.identity import LOGIN_PATH
 import re as _re
