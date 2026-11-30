@@ -644,6 +644,13 @@ class Settings(BaseSettings):
     # Splunk SOAR → PatchBot (docs/patchbot-automation-api.md). No token = automation off.
     patchbot_automation_token: str = ""
     patchbot_automation_owner: str = "pseudoco"
+    # What a Change Board approval does to a normal change that Splunk SOAR opened:
+    #   True (default) — the approval itself runs the change's production patches.
+    #   False — the approval is only recorded. Splunk SOAR's "apply change" action
+    #       (POST /api/patchbot/automation/changes/{change_id}/apply) then tells
+    #       PatchBot to run them, so the hand-off goes Change Board -> Splunk
+    #       Enterprise Security / SOAR -> PatchBot and the two can be separate apps.
+    patchbot_apply_on_approval: bool = True
 
     # --- AI Trust Console (docs/trust-console.md): the facilitator's page at
     # /trust-console-ui for the synthetic Duo sign-in scenarios, the lab

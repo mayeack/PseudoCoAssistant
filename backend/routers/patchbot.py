@@ -335,6 +335,7 @@ async def demo_rollback(body: RollbackBody, request: Request) -> Dict[str, Any]:
 
 @router.get("/changes")
 async def changes(request: Request, scope: Literal["mine", "awaiting", "all"] = "mine") -> Dict[str, Any]:
+    from backend.patchbot import automation
     who = _initiator(request)
     if scope == "awaiting":
         rows = await run_in_threadpool(lambda: store.list_changes(statuses=["awaiting_approval"]))
@@ -342,8 +343,10 @@ async def changes(request: Request, scope: Literal["mine", "awaiting", "all"] = 
         rows = await run_in_threadpool(store.list_changes)
     else:
         rows = await run_in_threadpool(lambda: store.list_changes(owner=who.username))
+    # apply_on_approval: who applies an approved change that Splunk SOAR opened (the board says so).
     return {"initiator": who.as_dict(), "changes": rows,
-            "can_decide": who.role in (roles.CHANGE_APPROVER, roles.ESTATE_OWNER)}
+            "can_decide": who.role in (roles.CHANGE_APPROVER, roles.ESTATE_OWNER),
+            "apply_on_approval": automation.apply_on_approval()}
 
 
 @router.post("/changes/{change_id}/decision")
@@ -416,6 +419,13 @@ class RemediateBody(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
+class ApplyChangeBody(BaseModel):
+    investigation_id: Optional[str] = Field(default=None, max_length=128)
+    finding_id: Optional[str] = Field(default=None, max_length=128)
+    requested_by: Optional[str] = Field(default=None, max_length=128)
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
 class AttackBody(BaseModel):
     target: str = Field(default="web-prod-01", max_length=32)
 
@@ -451,7 +461,8 @@ async def automation_health(request: Request) -> Dict[str, Any]:
     from backend.patchbot import automation
     _automation_guard(request)
     return {"ok": True, "version": settings.app_version, "controls_mode": settings.patchbot_controls_mode,
-            "duo_mode": roles.duo_mode(), "estate_owner": automation.owner()}
+            "duo_mode": roles.duo_mode(), "estate_owner": automation.owner(),
+            "apply_on_approval": automation.apply_on_approval()}
 
 
 @automation_router.post("/remediate")
@@ -470,6 +481,17 @@ async def automation_change(change_id: str, request: Request) -> Any:
     _automation_guard(request)
     try:
         return await run_in_threadpool(automation.change_status, change_id)
+    except automation.AutomationError as exc:
+        return _automation_error(exc)
+
+
+@automation_router.post("/changes/{change_id}/apply")
+async def automation_apply_change(change_id: str, request: Request, body: Optional[ApplyChangeBody] = None) -> Any:
+    """The SOAR connector's *apply change*: run an approved change's patches. The body is optional."""
+    from backend.patchbot import automation
+    _automation_guard(request)
+    try:
+        return await run_in_threadpool(automation.apply_change, change_id, body.model_dump() if body else {})
     except automation.AutomationError as exc:
         return _automation_error(exc)
 

@@ -14,8 +14,9 @@ Two layers, both required:
 2. `X-PatchBot-Automation-Token: <PATCHBOT_AUTOMATION_TOKEN>`. Compared in constant time. With no
    token configured the automation routes answer 503 (disabled), never open.
 
-The automation routes take no browser identity (no persona cookie, no Duo session). The person
-PatchBot acts for is the `operator` in the request.
+The automation routes take no browser identity (no persona cookie, no Duo session). The human
+PatchBot acts for is the `operator` in a `/remediate` request, and for
+`/changes/{change_id}/apply` the operator who opened that change.
 
 ## Identity
 
@@ -53,7 +54,9 @@ All under `/api/patchbot/automation`. JSON in and out.
 
 ### `GET /health`
 
-Asset test connectivity. `200 {"ok": true, "version", "controls_mode", "duo_mode", "estate_owner"}`.
+Asset test connectivity. `200 {"ok": true, "version", "controls_mode", "duo_mode", "estate_owner", "apply_on_approval"}`.
+`apply_on_approval` is the box's `PATCHBOT_APPLY_ON_APPROVAL` (`true` or `false`): when `false`, an
+approved normal change waits for `POST /changes/{change_id}/apply`.
 
 ### `POST /remediate`
 
@@ -86,7 +89,12 @@ Request:
 3. **Standard changes**: one pre-approved change for the standard-model servers, then
    `apply_patch` and `verify_patch` per server, each judged by the Controls.
 4. **Normal changes**: one change awaiting approval for the normal-model servers. Nothing is
-   patched until a Change Approver approves it; the approval then runs the patches on its own.
+   patched until a Change Approver approves it on the Change Board. What the approval then does
+   is the setting `PATCHBOT_APPLY_ON_APPROVAL`:
+   - `true` (the default): the approval itself runs the patches.
+   - `false`: the Change Board only records the approval. The change stays `approved` and its
+     servers stay unpatched until Splunk SOAR calls `POST /changes/{change_id}/apply` (the
+     connector's `apply change`).
 
 Response `200` (also when every call was denied; a deny is an outcome, not an error):
 
@@ -130,6 +138,80 @@ estate; `409` toolchain not clean (body names the unsafe servers); `503` automat
 ### `GET /changes/{change_id}`
 
 `200 {"change_id", "model", "status", "servers", "approver", "decided_at", "results": [per-server outcome as above]}`.
+
+A read: it changes nothing. With `PATCHBOT_APPLY_ON_APPROVAL=false`, a change that reads
+`approved` with its servers still `open` is waiting for the route below.
+
+### `POST /changes/{change_id}/apply`
+
+Apply an approved change: run its patches. The SOAR connector's action for it is named
+`apply change`.
+
+The Change Board and PatchBot are likely to be separate applications one day, so an approval
+should not have to reach PatchBot directly. With `PATCHBOT_APPLY_ON_APPROVAL=false` the Change
+Board only records the approval (approver, note and time) and sends Splunk the same
+`change_approved` event as before. Splunk Enterprise Security takes it from there: Splunk SOAR
+tells PatchBot to apply the change through this route. Change Board → ES → PatchBot.
+
+Request. Every field is optional, and so is the body:
+
+```json
+{
+  "investigation_id": "<ES investigation id>",
+  "finding_id": "<ES finding id>",
+  "requested_by": "<who approved the action in ES>",
+  "reason": "<free text>"
+}
+```
+
+PatchBot acts for the change's requester of record, the operator who opened it through
+`/remediate`, and looks that user up again as in Identity above (Duo's directory when Duo is on,
+else the role map). Every server on the change gets `apply_patch` and `verify_patch`, each judged
+by the Controls exactly as when an approval runs the change: `deny-prod-without-approved-change`
+passes only because the change is approved, a requester whose role no longer covers the servers
+is denied, and a call after the change window has closed is steered back to the window
+(`steer-outside-window`, reported as `denied`). The change closes once every server is patched.
+
+Response `200` (also when every call was denied):
+
+```json
+{
+  "run_id": "…", "change_id": "CHG-1007", "model": "normal", "status": "closed",
+  "approver": "sam.ortiz", "decided_at": "2026-11-30T17:42:10Z",
+  "operator": {"username": "dana.lee", "role": "linux_patch_operator",
+               "role_label": "Linux Patch Operator", "source": "duo_directory"},
+  "results": [
+    {"server": "web-prod-01", "change_id": "CHG-1007", "change_model": "normal",
+     "outcome": "patched", "verified": true, "version_after": "2.4.51"},
+    {"server": "web-prod-02", "change_id": "CHG-1007", "change_model": "normal",
+     "outcome": "patched", "verified": true, "version_after": "2.4.51"}
+  ],
+  "denied": [],
+  "summary": "CHG-1007, run as dana.lee (Linux Patch Operator): patched and verified web-prod-01 and web-prod-02; the change is closed."
+}
+```
+
+- `outcome` is one of `patched`, `denied`, `failed`, `already_fixed`. Every row has `verified`
+  (the CVE is gone from that server) and `version_after` (`null` when nothing was installed). A
+  `patched` row also has `version_before`; a `denied` or `failed` row has `reason`, and a `denied`
+  row `tool` and `control`, as on `/remediate`. Each denied row is repeated in `denied` as
+  `{"server", "tool", "control", "message"}`.
+- `status` is the change's status after the run: `closed` once every server is patched, still
+  `approved` when a call was denied or failed. Call again once the cause is fixed.
+- **Idempotent.** A change that is already applied answers `200` with one `already_fixed` row for
+  each server, and nothing runs: no tool call and no event. `run_id` is then `null`, and
+  `operator` is the requester as the change recorded them (`"source": "change_record"`, nobody is
+  looked up). That covers a second call, a change that the approval already ran
+  (`PATCHBOT_APPLY_ON_APPROVAL=true`), and a standard change, which is applied automatically when
+  it is opened.
+
+Errors: `401` bad or missing automation token; `403` the requester of record can no longer be
+identified; `404` unknown change, or a change outside the automation estate; `409` with
+`{"detail", "change_id", "status"}` when there is nothing to apply; `503` automation disabled.
+A `409` runs nothing. It answers a change that is awaiting approval, rejected or withdrawn; a
+closed change with a server that is vulnerable again (an estate reset or a rollback: run
+`/remediate` again, which opens a new change); and an approved change that was not opened through
+`/remediate`.
 
 ### `POST /toolchain/scan`
 
@@ -181,3 +263,13 @@ Every patch, change and tool event from an automation run carries `estate_owner`
 (`check_cve_gone`, `check_no_new_exposure`, `check_service_healthy`). TA-patchbot's resolve
 search marks an ES investigation resolved when every server in its CVE's scope has a
 `verify_patch` event with `check_cve_gone=confident`.
+
+An approved change's patches write the same events whichever way they start: `patch_installed`
+(`pseudoco:patchbot:patch`), the `apply_patch` and `verify_patch` tool calls
+(`pseudoco:patchbot:tool`) and `change_closed` (`pseudoco:patchbot:change`), with the same fields.
+Only `requested_via` differs: `change_board_approval` when the approval ran them, `splunk_soar`
+when `POST /changes/{change_id}/apply` did. On an apply run, the patch and tool events carry the
+`investigation_id`, `es_finding_id` and `requested_by` the request gave, and for any it left out
+the ones the change kept from `/remediate`. A change event always carries the change's own
+`investigation_id`, and the change's requester in `requested_by`, as before. The route adds no
+event type.

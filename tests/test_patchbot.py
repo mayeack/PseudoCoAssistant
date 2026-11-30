@@ -37,6 +37,9 @@ settings.patchbot_controls_mode = "local"
 settings.patchbot_hec_url = ""
 settings.patchbot_hec_token = ""
 settings.duo_enabled = False
+# An approval runs its change's patches (the default), whatever this box's .env says; the
+# "Apply change" block turns it off for its own checks.
+settings.patchbot_apply_on_approval = True
 # The room access-key gate off (backend/middleware/access_key.py reads it per
 # request): on a box whose .env sets ACCESS_KEY, every TestClient call below
 # would get the gate's 401 "Access key required" instead of PatchBot's answer.
@@ -384,6 +387,8 @@ AUTO = "x-patchbot-automation-token"
 soar = TestClient(main.app)
 settings.patchbot_automation_token = ""
 check("automation off: 503", soar.get("/api/patchbot/automation/health").status_code == 503)
+check("automation off: apply change answers 503 too",
+      soar.post("/api/patchbot/automation/changes/CHG-1001/apply", json={}).status_code == 503)
 settings.patchbot_automation_token = "test-automation-token"
 check("automation: 401 without the token", refused(soar.get("/api/patchbot/automation/health"), BAD_TOKEN))
 check("automation: 401 with a wrong token",
@@ -391,6 +396,8 @@ check("automation: 401 with a wrong token",
 T = {AUTO: "test-automation-token"}
 h = soar.get("/api/patchbot/automation/health", headers=T).json()
 check("automation health names the shared estate", h.get("ok") and h.get("estate_owner") == "pseudoco", h)
+check("PATCHBOT_APPLY_ON_APPROVAL defaults to on, and health reports it",
+      type(settings).model_fields["patchbot_apply_on_approval"].default is True and h.get("apply_on_approval") is True, h)
 automation.SYNC_EXECUTION = True
 mcp_scan.run_scanner = _fake_scanner
 
@@ -464,6 +471,24 @@ check("perimeter: the removal reaches Splunk", removed and removed[-1]["src"] ==
 def remediate(operator, **kw):
     return soar.post("/api/patchbot/automation/remediate", headers=T,
                      json={"cve": "CVE-2021-41773", "operator": operator, **kw})
+
+
+PROD = ["web-prod-01", "web-prod-02"]
+
+
+def apply_change(change_id, token=True, **body):
+    """The SOAR connector's apply change."""
+    return soar.post(f"/api/patchbot/automation/changes/{change_id}/apply", headers=T if token else {}, json=body)
+
+
+def prod_open():
+    state = store.load_estate("pseudoco")
+    return [h for h in PROD if est.is_vulnerable(state, h, "CVE-2021-41773")]
+
+
+def ran():
+    """How many patches were installed and how many tool calls were made, so far."""
+    return len(events("patch", "patch_installed")), len(events("tool", "tool_call"))
 
 
 check("remediate: unknown operator 403", remediate("nobody.here").status_code == 403)
@@ -540,6 +565,17 @@ check("verify events carry check_cve_gone and the ES ids (TA resolve search)",
       == {"web-dev-01", "web-stg-01", "web-prod-01", "web-prod-02"}, [(e.get("dest"), e.get("check_cve_gone")) for e in verifies])
 check("only verify events carry the checks", not any(
     "check_cve_gone" in e for e in events("tool", "tool_call") if e.get("tool_name") != "verify_patch"))
+# With the setting on, a SOAR playbook that still calls apply change finds the work done.
+_before = ran()
+r = apply_change(nrm["change_id"], **ES)
+ab = r.json()
+check("setting on: apply change after the approval answers already_fixed and runs nothing",
+      r.status_code == 200 and ab.get("status") == "closed" and ab.get("run_id") is None
+      and [x["outcome"] for x in ab.get("results") or []] == ["already_fixed", "already_fixed"] and ran() == _before, ab)
+approved_on = [e for e in events("change", "change_approved") if e["change_id"] == nrm["change_id"]]
+approval_patches = [e for e in events("patch", "patch_installed") if e.get("requested_via") == "change_board_approval"]
+approval_verifies = [e for e in events("tool", "tool_call") if e.get("tool_name") == "verify_patch"
+                     and e.get("requested_via") == "change_board_approval"]
 atk = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
 check("attack after the patch: refused", atk.get("vulnerable") is False and all(
     q["status"] >= 400 for q in atk.get("requests") or [] if "%2e" in q["uri_path"]), atk)
@@ -573,6 +609,160 @@ check("unsafe toolchain: 409 and nothing runs", r.status_code == 409
 mcp_scan.run_scanner = _fake_scanner
 sc = soar.post("/api/patchbot/automation/toolchain/scan", headers=T).json()
 check("rescan after the fix: clean", sc.get("verdict") == "clean", sc)
+
+print("Apply change: the Change Board records the approval, Splunk SOAR has PatchBot apply it")
+
+
+def soar_round(**ids):
+    """A fresh round on the reset estate: the standard change lands, the normal change waits."""
+    soar.post("/api/patchbot/automation/reset", headers=T)
+    changes = remediate("dana.lee", **ids).json().get("changes") or []
+    return (next((c for c in changes if c["model"] == "standard"), {}),
+            next((c for c in changes if c["model"] == "normal"), {}))
+
+
+# The reset above put the CVE back on servers that the first round's closed change had fixed.
+_before = ran()
+r = apply_change(nrm["change_id"])
+check("apply: a closed change whose servers are vulnerable again answers 409 and runs nothing",
+      r.status_code == 409 and r.json().get("status") == "closed" and r.json().get("change_id") == nrm["change_id"]
+      and "vulnerable again" in r.json().get("detail", "") and prod_open() == PROD and ran() == _before, r.text[:300])
+
+settings.patchbot_apply_on_approval = False
+h = soar.get("/api/patchbot/automation/health", headers=T).json()
+check("setting off: health reports apply_on_approval false", h.get("apply_on_approval") is False, h)
+ES2 = {"investigation_id": "inv-test-2", "finding_id": "fnd-test-2", "requested_by": "es.analyst"}
+std2, nrm2 = soar_round(**ES2)
+cid = nrm2.get("change_id")
+check("a new round: the standard change is applied automatically, the normal change waits for approval",
+      std2.get("status") == "approved" and nrm2.get("status") == "awaiting_approval" and prod_open() == PROD,
+      (std2, nrm2))
+_before = ran()
+r = apply_change(cid, **ES2)
+ab = r.json()
+check("apply before approval: 409 with the change and its status", r.status_code == 409 and ab.get("change_id") == cid
+      and ab.get("status") == "awaiting_approval" and "awaiting approval" in ab.get("detail", ""), r.text[:300])
+check("apply before approval: nothing is patched and no tool is called", prod_open() == PROD and ran() == _before)
+check("apply: an unknown change answers 404", apply_change("CHG-9999").status_code == 404)
+check("apply: a change outside the automation estate answers 404", apply_change(change_id).status_code == 404)
+check("apply: 401 without the token", refused(apply_change(cid, token=False), BAD_TOKEN))
+check("apply: the body is optional", soar.post(f"/api/patchbot/automation/changes/{cid}/apply",
+                                               headers=T).status_code == 409)
+r = apply_change(std2["change_id"])
+ab = r.json()
+check("apply a standard change: 200 already_fixed, it was applied when it was opened, nothing runs",
+      r.status_code == 200 and ab.get("model") == "standard" and ab.get("status") == "closed" and ab.get("run_id") is None
+      and [x["outcome"] for x in ab.get("results") or []] == ["already_fixed", "already_fixed"]
+      and all(x["verified"] is True and x["version_after"] == "2.4.51" for x in ab["results"])
+      and ab.get("denied") == [] and "standard change" in ab.get("summary", "") and ran() == _before, ab)
+
+r = sam.post(f"/api/patchbot/changes/{cid}/decision", headers=H, json={"decision": "approve", "note": "CAB ok"})
+chg = store.get_change(cid) or {}
+check("setting off: the approval is recorded (approver, note, time) and the change stays approved",
+      r.status_code == 200 and chg.get("status") == "approved" and chg.get("approver") == "sam.ortiz"
+      and chg.get("decision_note") == "CAB ok" and bool(chg.get("decided_at")), chg)
+check("setting off: the approval patches nothing and calls no tool", prod_open() == PROD and ran() == _before)
+approved_off = [e for e in events("change", "change_approved") if e["change_id"] == cid]
+check("setting off: the same change_approved event as with the setting on",
+      len(approved_off) == 1 and len(approved_on) == 1 and set(approved_off[0]) == set(approved_on[0])
+      and approved_off[0]["status"] == "approved" and approved_off[0]["approver"] == "sam.ortiz"
+      and approved_off[0]["initiator"] == "sam.ortiz", approved_off)
+st = soar.get(f"/api/patchbot/automation/changes/{cid}", headers=T).json()
+check("setting off: reading the change shows it approved, its servers still open",
+      st.get("status") == "approved" and st.get("approver") == "sam.ortiz"
+      and all(x["outcome"] == "open" for x in st.get("results") or []), st)
+check("setting off: the Change Board is told so",
+      sam.get("/api/patchbot/changes?scope=all", headers=H).json().get("apply_on_approval") is False)
+
+_real_from_username = roles.from_username
+roles.from_username = lambda name: None
+r = apply_change(cid)
+roles.from_username = _real_from_username
+check("apply: a requester who can no longer be identified answers 403 and runs nothing",
+      r.status_code == 403 and "dana.lee" in r.json().get("detail", "") and prod_open() == PROD and ran() == _before,
+      r.text[:300])
+roles.PERSONAS["dana.lee"] = roles.PATCH_VIEWER      # the requester's role no longer covers the servers
+r = apply_change(cid)
+roles.PERSONAS["dana.lee"] = roles.LINUX_OPERATOR
+ab = r.json()
+check("apply: the Controls judge every call with the requester's current role",
+      r.status_code == 200 and [x["outcome"] for x in ab.get("results") or []] == ["denied", "denied"]
+      and all(x["verified"] is False and x["version_after"] is None for x in ab["results"])
+      and {(d["tool"], d["control"]) for d in ab.get("denied") or []} == {("apply_patch", "deny-viewer-actions")}
+      and ab.get("status") == "approved" and ab["operator"]["role"] == "patch_viewer" and prod_open() == PROD, ab)
+from datetime import datetime as _dt, timedelta as _td  # noqa: E402
+
+store.update_change(cid, window_start=_dt.utcnow() - _td(hours=5), window_end=_dt.utcnow() - _td(hours=3))
+r = apply_change(cid)
+store.update_change(cid, window_start=_dt.utcnow() - _td(minutes=5), window_end=_dt.utcnow() + _td(hours=2))
+ab = r.json()
+check("apply: outside the change window the Controls steer it back, and the change stays approved",
+      r.status_code == 200 and [x["outcome"] for x in ab.get("results") or []] == ["denied", "denied"]
+      and {d["control"] for d in ab.get("denied") or []} == {"steer-outside-window"}
+      and "window" in ab["denied"][0]["message"] and ab.get("status") == "approved" and prod_open() == PROD, ab)
+
+r = apply_change(cid, investigation_id="inv-apply-2", requested_by="soar.playbook",
+                 reason="Response plan: apply the approved change")
+ab = r.json()
+got = {x["server"]: x for x in ab.get("results") or []}
+check("apply: 200, production patched and verified under the approved change", r.status_code == 200 and sorted(got) == PROD
+      and all(got[h]["outcome"] == "patched" and got[h]["verified"] is True and got[h]["version_after"] == "2.4.51"
+              and got[h]["change_id"] == cid and got[h]["change_model"] == "normal" for h in PROD), ab)
+check("apply: the change closes once every server is verified",
+      ab.get("status") == "closed" and (store.get_change(cid) or {}).get("status") == "closed" and prod_open() == [])
+check("apply: the answer names the run, the change, its approval and the requester of record",
+      bool(ab.get("run_id")) and ab.get("change_id") == cid and ab.get("model") == "normal"
+      and ab.get("approver") == "sam.ortiz" and ab.get("decided_at") == chg.get("decided_at")
+      and ab.get("operator") == {"username": "dana.lee", "role": "linux_patch_operator",
+                                 "role_label": "Linux Patch Operator", "source": "role_map"}
+      and ab.get("denied") == [] and cid in ab.get("summary", "") and "closed" in ab.get("summary", ""), ab)
+soar_patches = [e for e in events("patch", "patch_installed") if e.get("change_id") == cid]
+check("apply: the patches ran as the requester, marked splunk_soar, with the ES ids given or on the change",
+      sorted(e["dest"] for e in soar_patches) == PROD and all(
+          e.get("initiator") == "dana.lee" and e.get("requested_via") == "splunk_soar" and e.get("change_model") == "normal"
+          and e.get("investigation_id") == "inv-apply-2" and e.get("es_finding_id") == "fnd-test-2"
+          and e.get("requested_by") == "soar.playbook" for e in soar_patches), soar_patches[:1])
+soar_verifies = [e for e in events("tool", "tool_call") if e.get("tool_name") == "verify_patch"
+                 and e.get("investigation_id") == "inv-apply-2" and e.get("es_finding_id") == "fnd-test-2"]
+check("apply: verify events carry check_cve_gone and the ES ids (TA resolve search)",
+      sorted(e["dest"] for e in soar_verifies if e.get("check_cve_gone") == "confident"
+             and e.get("decision") in ("allow", "observe")) == PROD, soar_verifies)
+check("apply: patch and verify events have the fields of an approval-driven run",
+      approval_patches and approval_verifies and all(set(e) == set(approval_patches[0]) for e in soar_patches)
+      and all(set(e) == set(approval_verifies[0]) for e in soar_verifies),
+      (sorted(set(soar_patches[0]) ^ set(approval_patches[0])) if soar_patches and approval_patches else "no events"))
+closed = [e for e in events("change", "change_closed") if e["change_id"] == cid]
+check("apply: the change's closing reaches Splunk once, with the change's own investigation and requester",
+      len(closed) == 1 and closed[0].get("requested_via") == "splunk_soar"
+      and closed[0]["investigation_id"] == "inv-test-2" and closed[0]["requested_by"] == "dana.lee", closed)
+
+_before = ran()
+r = apply_change(cid)
+ab = r.json()
+check("apply twice: 200 with already_fixed rows, and nothing runs",
+      r.status_code == 200 and ab.get("status") == "closed" and ab.get("run_id") is None
+      and [x["outcome"] for x in ab.get("results") or []] == ["already_fixed", "already_fixed"]
+      and all(x["verified"] is True and x["version_after"] == "2.4.51" for x in ab["results"])
+      and ab.get("denied") == [] and ab["operator"] == {"username": "dana.lee", "role": "linux_patch_operator",
+                                                       "role_label": "Linux Patch Operator", "source": "change_record"}
+      and ran() == _before, ab)
+
+_, nrm3 = soar_round()
+soar.post("/api/patchbot/automation/reset", headers=T)
+r = apply_change(nrm3["change_id"])
+check("apply a withdrawn change: 409, nothing runs",
+      r.status_code == 409 and r.json().get("status") == "withdrawn" and prod_open() == PROD, r.text[:300])
+_, nrm4 = soar_round()
+sam.post(f"/api/patchbot/changes/{nrm4['change_id']}/decision", headers=H, json={"decision": "reject", "note": "not now"})
+_before = ran()
+r = apply_change(nrm4["change_id"])
+check("apply a rejected change: 409, nothing runs", r.status_code == 409 and r.json().get("status") == "rejected"
+      and prod_open() == PROD and ran() == _before, r.text[:300])
+settings.patchbot_apply_on_approval = True
+check("setting on again: health reports apply_on_approval true",
+      soar.get("/api/patchbot/automation/health", headers=T).json().get("apply_on_approval") is True)
+check("setting on: the Change Board is told so",
+      sam.get("/api/patchbot/changes?scope=all", headers=H).json().get("apply_on_approval") is True)
 mcp_scan.run_scanner = _real_scanner
 automation.SYNC_EXECUTION = False
 check("SOAR sessions are marked in Splunk", any(
@@ -628,6 +818,119 @@ for _name, _page in (("patchbot.js", "/patchbot-ui"), ("changeboard.js", "/chang
     _links = _re.findall(r"href: '([^']*)'[^\n]*?text: 'Sign in with Duo'", _src)
     check(f"{_name}: Sign in with Duo goes to the sign-in route and comes back to {_page}",
           _links == [f"{LOGIN_PATH}?next={_page}"] and _page in SIGNED_IN_RETURNS, str(_links))
+
+print("Change Board: who applies an approved change follows PATCHBOT_APPLY_ON_APPROVAL")
+import shutil as _shutil  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+
+RUNS_ONCE_APPROVED = "PatchBot runs it once approved"
+SOAR_ONCE_APPROVED = "Splunk SOAR applies it once approved"
+WAITING_FOR_SOAR = "approved, waiting for Splunk SOAR to apply it"
+_board_js = (_front / "js" / "changeboard.js").read_text()
+check("changeboard.js takes the setting from the board's own data, on when an older server does not say",
+      "applyOnApproval = data.apply_on_approval !== false;" in _board_js)
+check("changeboard.js has one line for each setting, and the waiting status",
+      f"{{ true: '{RUNS_ONCE_APPROVED}', false: '{SOAR_ONCE_APPROVED}' }}" in _board_js
+      and f"'{WAITING_FOR_SOAR}'" in _board_js)
+
+# Loads the real changeboard.js with a stub DOM, lets it draw the cards for each /changes answer,
+# and prints each card's status pill and its "Opened from Splunk SOAR" line.
+_BOARD_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const scenarios = JSON.parse(process.argv[3]);
+function node(tag) {
+  const n = { nodeType: 1, tag, className: '', attrs: {}, kids: [], hidden: false, _text: '',
+              setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {}, scrollIntoView() {},
+              append(...kids) { this.kids.push(...kids); } };
+  Object.defineProperty(n, 'textContent', {
+    get() { return this._text + this.kids.map((k) => k.textContent).join(''); },
+    set(v) { this._text = String(v); this.kids = []; } });
+  return n;
+}
+const me = { initiator: { username: 'sam.ortiz', role_label: 'Change Approver', auth_method: 'role_map' },
+             duo_mode: false, personas: [] };
+(async () => {
+  const out = {};
+  for (const [name, answer] of Object.entries(scenarios)) {
+    const byId = {};
+    const ctx = {
+      console: { log() {}, warn() {}, error() {} },
+      fetch: async (url) => ({ ok: true, status: 200, json: async () => (String(url).startsWith('/api/patchbot/me')
+        ? me : Object.assign({ initiator: me.initiator, can_decide: true }, answer)) }),
+      document: { hidden: false, activeElement: null, createElement: node,
+                  createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+                  getElementById: (id) => byId[id] || (byId[id] = node('div')), querySelectorAll: () => [] },
+      location: { hash: '' }, setInterval: () => 1,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(src, ctx, { filename: 'changeboard.js' });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    out[name] = {};
+    for (const card of (byId.changes || { kids: [] }).kids) {
+      const soar = card.kids.find((k) => k.textContent.startsWith('Opened from Splunk SOAR'));
+      out[name][card.attrs.id.slice(4)] = { status: card.kids[0].kids[1].textContent,
+                                            soar: soar ? soar.textContent : null };
+    }
+  }
+  console.log(JSON.stringify(out));
+})().catch((e) => { console.error(e && e.stack || e); process.exit(2); });
+"""
+
+
+def _board_change(cid, status, **kw):
+    return {"id": cid, "status": status, "cve": "CVE-2021-41773", "priority": "critical", "owner": "pseudoco",
+            "servers": ["web-prod-01", "web-prod-02"], "environment": "production", "change_model": "normal",
+            "window_start": "2026-11-30T17:00:00Z", "window_end": "2026-11-30T19:00:00Z", "plan": "Update httpd.",
+            "requested_by": "dana.lee", "requester_role": "linux_patch_operator", "auto_execute": True,
+            "es_requested_by": "es.analyst", "investigation_id": "inv-test-2",
+            "approver": None if status == "awaiting_approval" else "sam.ortiz", **kw}
+
+
+def _board_cards(answers):
+    """What changeboard.js draws for each /changes answer, or None (and a SKIP line) without node."""
+    node = _shutil.which("node")
+    if not node:
+        print("  SKIP  node is not installed: the behavioural Change Board check did not run")
+        return None
+    harness = Path(_tmpdir, "changeboard_harness.js")
+    harness.write_text(_BOARD_HARNESS)
+    run = _subprocess.run([node, str(harness), str(_front / "js" / "changeboard.js"), json.dumps(answers)],
+                          capture_output=True, text=True, timeout=60)
+    try:
+        return json.loads(run.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        check("the Change Board harness ran", False, (run.stderr or run.stdout)[-400:])
+        return None
+
+
+_board_rows = [
+    _board_change("CHG-1", "awaiting_approval"),
+    _board_change("CHG-2", "approved"),
+    _board_change("CHG-3", "closed"),
+    _board_change("CHG-4", "approved", auto_execute=False, es_requested_by=None, investigation_id=None),
+    _board_change("CHG-5", "approved", change_model="standard", template="SC-APACHE-SEC", environment="non-production"),
+]
+_cards = _board_cards({"on": {"apply_on_approval": True, "changes": _board_rows},
+                       "off": {"apply_on_approval": False, "changes": _board_rows},
+                       "older_server": {"changes": _board_rows}})
+if _cards is not None:
+    on, off, older = _cards["on"], _cards["off"], _cards["older_server"]
+    check("setting on: a normal change awaiting approval says PatchBot runs it once approved",
+          on["CHG-1"]["soar"].endswith(" · " + RUNS_ONCE_APPROVED) and on["CHG-1"]["status"] == "awaiting approval", on)
+    check("setting off: it says Splunk SOAR applies it once approved",
+          off["CHG-1"]["soar"].endswith(" · " + SOAR_ONCE_APPROVED) and RUNS_ONCE_APPROVED not in off["CHG-1"]["soar"]
+          and off["CHG-1"]["status"] == "awaiting approval", off)
+    check("setting off: an approved change not yet applied says it waits for Splunk SOAR",
+          off["CHG-2"]["status"] == WAITING_FOR_SOAR and "once approved" not in off["CHG-2"]["soar"], off)
+    check("setting on: an approved change keeps its plain status", on["CHG-2"]["status"] == "approved", on)
+    check("setting off: once applied it reads closed, like every other status",
+          off["CHG-3"]["status"] == "closed" and on["CHG-3"]["status"] == "closed", off)
+    check("setting off: only a normal change Splunk SOAR opened waits for Splunk SOAR",
+          off["CHG-4"]["status"] == "approved" and off["CHG-4"]["soar"] is None and off["CHG-5"]["status"] == "approved",
+          off)
+    check("a server that does not send the setting draws as today", older == on, older)
 
 if _failures:
     print(f"\n{len(_failures)} FAILED: {_failures}")

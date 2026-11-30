@@ -11,7 +11,10 @@ calls :func:`remediate`. PatchBot then:
 3. opens a pre-approved standard change for the non-production servers and patches and
    verifies them, every call judged by the Controls with the operator's role from Duo;
 4. opens a normal change for the production servers, which waits for the Change Board.
-   An approval runs the queued patches on its own (:func:`execute_change`).
+   Once a Change Approver approves it, :func:`execute_change` runs its patches: on the
+   approval itself (``PATCHBOT_APPLY_ON_APPROVAL``, the default), or, with that setting
+   off, when Splunk SOAR's *apply change* asks for them (:func:`apply_change`). The second
+   way keeps the hand-off in Enterprise Security: Change Board -> ES/SOAR -> PatchBot.
 
 The attack console (:func:`attack`) replays the exploitation as web events for the detection.
 """
@@ -60,6 +63,13 @@ def token_ok(given: Any) -> bool:
 def owner() -> str:
     value = str(getattr(settings, "patchbot_automation_owner", "") or "pseudoco").strip()
     return value if est.valid_owner(value) else "pseudoco"
+
+
+def apply_on_approval() -> bool:
+    """``PATCHBOT_APPLY_ON_APPROVAL``. True (the default): approving a normal change that Splunk
+    SOAR opened runs its patches. False: the approval is only recorded, and the patches wait for
+    Splunk SOAR's *apply change* (:func:`apply_change`)."""
+    return bool(getattr(settings, "patchbot_apply_on_approval", True))
 
 
 def _finish(run: Run) -> None:
@@ -303,33 +313,49 @@ def change_status(change_id: str) -> Dict[str, Any]:
     return {**_change_view(change), "decided_at": change.get("decided_at"), "results": results}
 
 
-# --------------------------------------------------------------------------- an approved change runs itself
+# --------------------------------------------------------------------------- an approved change is applied
 
-def execute_change(change_id: str) -> Dict[str, Any]:
-    """Run an approved change's patches, as the person who requested it (the Controls judge
-    each call with that person's current role). Only changes opened from Splunk SOAR."""
-    change = store.get_change(change_id)
-    if not change or change["status"] != "approved" or not change.get("auto_execute"):
-        return {"ran": False}
-    who = roles.from_username(change["requested_by"])
-    if who is None:
-        store.add_activity(change["owner"], "change", f"{change_id} approved but not run: "
-                           f"{change['requested_by']} can no longer be identified", actor="PatchBot",
-                           actor_type="agent", finding_id=change.get("finding_id"))
-        return {"ran": False}
-    run = Run(initiator=who, owner=change["owner"], kind="change_execution",
-              session_id=f"chg-{change_id.lower()}", request_text=f"Run approved change {change_id}")
-    run.investigation_id = change.get("investigation_id")
-    run.finding_id = change.get("finding_id")
-    run.extra = {"es_finding_id": change.get("es_finding_id") or "", "requested_by": change.get("es_requested_by") or "",
-                 "requested_via": "change_board_approval", "operator": who.username}
-    try:
-        results = [_patch_and_verify(run, h, change["cve"], change_id, change.get("change_model") or "normal")
-                   for h in change.get("servers") or []]
-        run.output_text = _summary(who, results, [_change_view(store.get_change(change_id) or change)])
-        return {"ran": True, "results": results}
-    finally:
-        _finish(run)
+_EXECUTION = threading.Lock()      # one approved change runs at a time: a second caller finds it done
+
+
+def execute_change(change_id: str, *, via: str = "change_board_approval", es: Optional[Dict[str, Any]] = None,
+                   reason: str = "") -> Dict[str, Any]:
+    """Run an approved change's patches, as the human who requested it (the Controls judge
+    each call with that human's current role). Only changes opened from Splunk SOAR.
+
+    The one patch loop for an approved change. Two callers: the Change Board approval
+    (``PATCHBOT_APPLY_ON_APPROVAL`` on) and Splunk SOAR's *apply change* (:func:`apply_change`,
+    ``via="splunk_soar"``), which may name the ES investigation, the ES finding and who asked
+    in ``es``. What it leaves out comes from the change record, as on an approval-driven run."""
+    es = es or {}
+    with _EXECUTION:
+        change = store.get_change(change_id)
+        if not change or change["status"] != "approved" or not change.get("auto_execute"):
+            return {"ran": False}
+        who = roles.from_username(change["requested_by"])
+        if who is None:
+            store.add_activity(change["owner"], "change", f"{change_id} approved but not run: "
+                               f"{change['requested_by']} can no longer be identified", actor="PatchBot",
+                               actor_type="agent", finding_id=change.get("finding_id"))
+            return {"ran": False, "requester_unknown": True}
+        text = f"Run approved change {change_id}"
+        if via == "splunk_soar":
+            text = (f"Splunk SOAR: apply approved change {change_id} as {who.username}"
+                    + (f" ({reason[:200]})" if reason else ""))
+        run = Run(initiator=who, owner=change["owner"], kind="change_execution",
+                  session_id=f"chg-{change_id.lower()}", request_text=text)
+        run.investigation_id = es.get("investigation_id") or change.get("investigation_id")
+        run.finding_id = change.get("finding_id")
+        run.extra = {"es_finding_id": es.get("es_finding_id") or change.get("es_finding_id") or "",
+                     "requested_by": es.get("requested_by") or change.get("es_requested_by") or "",
+                     "requested_via": via, "operator": who.username}
+        try:
+            results = [_patch_and_verify(run, h, change["cve"], change_id, change.get("change_model") or "normal")
+                       for h in change.get("servers") or []]
+            run.output_text = _summary(who, results, [_change_view(store.get_change(change_id) or change)])
+            return {"ran": True, "results": results, "run_id": run.run_id, "operator": who}
+        finally:
+            _finish(run)
 
 
 def execute_change_async(change_id: str) -> None:
@@ -337,6 +363,143 @@ def execute_change_async(change_id: str) -> None:
         execute_change(change_id)
         return
     threading.Thread(target=execute_change, args=(change_id,), name=f"patchbot-{change_id}", daemon=True).start()
+
+
+# --------------------------------------------------------------------------- Splunk SOAR's apply change
+
+# Statuses with nothing for Splunk SOAR to apply, and how the 409 says so.
+_NOT_APPLICABLE = {
+    "draft": "is still a draft",
+    "awaiting_approval": "is awaiting approval: a Change Approver approves it on the Change Board first",
+    "rejected": "was rejected on the Change Board",
+    "withdrawn": "was withdrawn",
+}
+
+
+def _and(names: List[str]) -> str:
+    if len(names) < 2:
+        return "".join(names) or "no server"
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _open_servers(change: Dict[str, Any]) -> List[str]:
+    state = store.load_estate(change["owner"])
+    return [h for h in change.get("servers") or [] if est.is_vulnerable(state, h, change["cve"])]
+
+
+def _why_not(change: Dict[str, Any]) -> Optional[str]:
+    """Why *apply change* runs nothing for this change (the 409's detail). None when the change
+    is already applied (every server fixed): that is an answer, not a refusal."""
+    cid, status = change["id"], change["status"]
+    if status in _NOT_APPLICABLE:
+        return f"{cid} {_NOT_APPLICABLE[status]}. Nothing was run."
+    still_open = _open_servers(change)
+    if not still_open:
+        return None
+    if status == "closed":
+        return (f"{cid} is closed, but {_and(still_open)} {'is' if len(still_open) == 1 else 'are'} vulnerable "
+                "again. Nothing was run: have PatchBot patch the CVE again, which opens a new change.")
+    if not change.get("auto_execute"):
+        return f"{cid} was not opened from Splunk SOAR, so its requester applies it in PatchBot. Nothing was run."
+    return f"{cid} could not be run just now. Nothing was run: ask again."
+
+
+def _apply_rows(change: Dict[str, Any], rows: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """The per-server rows of an *apply change* answer. Every row carries ``verified`` (the CVE is
+    gone from the server now) and ``version_after`` (what the run installed, or what was already
+    there). ``rows`` is None when nothing ran: every server is then ``already_fixed``."""
+    state = store.load_estate(change["owner"])
+    package = (catalog.cve(change["cve"]) or {}).get("package")
+    if rows is None:
+        rows = [{"server": h, "change_id": change["id"], "change_model": change.get("change_model"),
+                 "outcome": "already_fixed"} for h in change.get("servers") or []]
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        if row["outcome"] == "already_fixed":
+            host = (state.get("hosts") or {}).get(row["server"]) or {}
+            row = {**row, "verified": not est.is_vulnerable(state, row["server"], change["cve"]),
+                   "version_after": (host.get("packages") or {}).get(package)}
+        elif row["outcome"] != "patched":       # denied or failed: nothing was installed
+            row = {**row, "verified": False, "version_after": None}
+        out.append(row)
+    return out
+
+
+def _apply_summary(change: Dict[str, Any], rows: List[Dict[str, Any]], who: Optional[roles.Initiator]) -> str:
+    """One sentence for the SOAR action's result. ``who`` is None when nothing ran."""
+    cid = change["id"]
+
+    def servers(*outcomes: str, verified: Optional[bool] = None) -> List[str]:
+        return [r["server"] for r in rows if r["outcome"] in outcomes
+                and (verified is None or bool(r.get("verified")) is verified)]
+
+    if who is None:
+        fixed = servers("already_fixed")
+        lead = (f"{cid} is a standard change, applied automatically when it was opened"
+                if change.get("change_model") == "standard" else f"{cid} is already applied")
+        return f"{lead}: {_and(fixed)} {'is' if len(fixed) == 1 else 'are'} fixed, and nothing was run."
+    parts: List[str] = []
+    if servers("patched", verified=True):
+        parts.append(f"patched and verified {_and(servers('patched', verified=True))}")
+    if servers("patched", verified=False):
+        parts.append(f"patched {_and(servers('patched', verified=False))}, not yet verified")
+    if servers("already_fixed"):
+        already = servers("already_fixed")
+        parts.append(f"{_and(already)} {'was' if len(already) == 1 else 'were'} already fixed")
+    if servers("denied"):
+        controls = sorted({str(r.get("control")) for r in rows if r["outcome"] == "denied" and r.get("control")})
+        parts.append(f"the Controls refused {_and(servers('denied'))}" + (f" ({', '.join(controls)})" if controls else ""))
+    if servers("failed"):
+        parts.append(f"{_and(servers('failed'))} failed")
+    parts.append("the change is closed" if change["status"] == "closed"
+                 else f"the change stays {change['status'].replace('_', ' ')}")
+    return f"{cid}, run as {who.username} ({who.role_label}): {'; '.join(parts)}."
+
+
+def apply_change(change_id: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Splunk SOAR's *apply change* (docs/patchbot-automation-api.md): run the patches of an
+    approved change in the automation estate, as its requester of record.
+
+    With ``PATCHBOT_APPLY_ON_APPROVAL`` off the Change Board only records an approval; Enterprise
+    Security then has Splunk SOAR ask PatchBot here, so the hand-off never goes from the Change
+    Board straight to PatchBot. The patches run through :func:`execute_change`, the loop an
+    approval runs when the setting is on, so every call is judged by the Controls with the
+    requester's current role. Idempotent: a change that is already applied answers
+    ``already_fixed`` rows and runs nothing."""
+    body = body or {}
+    cid = str(change_id or "").strip().upper()
+    change = store.get_change(cid)
+    if change is None or change["owner"] != owner():
+        raise AutomationError(404, "Unknown change.")
+    ran: Dict[str, Any] = {}
+    if change["status"] == "approved" and change.get("auto_execute") and _open_servers(change):
+        ran = execute_change(cid, via="splunk_soar", reason=str(body.get("reason") or "").strip(), es={
+            "investigation_id": str(body.get("investigation_id") or "").strip()[:128],
+            "es_finding_id": str(body.get("finding_id") or "").strip()[:128],
+            "requested_by": str(body.get("requested_by") or "").strip()[:128]})
+        if ran.get("requester_unknown"):
+            raise AutomationError(403, f"{cid} was requested by {str(change['requested_by'])[:64]!r}, who can no "
+                                       "longer be identified: PatchBot acts only for a user it can identify.")
+        change = store.get_change(cid) or change
+    who: Optional[roles.Initiator] = ran.get("operator") if ran.get("ran") else None
+    if who is None:
+        detail = _why_not(change)
+        if detail:
+            raise AutomationError(409, detail, {"change_id": cid, "status": change["status"]})
+    rows = _apply_rows(change, ran.get("results") if who else None)
+    if who:
+        operator = {"username": who.username, "role": who.role, "role_label": who.role_label,
+                    "source": who.auth_method}
+    else:       # nothing ran, so nobody was looked up: the requester as the change recorded them
+        role = change.get("requester_role")
+        operator = {"username": change["requested_by"], "role": role,
+                    "role_label": roles.ROLE_LABELS.get(role, role), "source": "change_record"}
+    return {"run_id": ran.get("run_id") if who else None, "change_id": cid, "model": change.get("change_model"),
+            "status": change["status"], "approver": change.get("approver"), "decided_at": change.get("decided_at"),
+            "operator": operator, "results": rows,
+            "denied": [{"server": r["server"], "tool": r.get("tool"), "control": r.get("control"),
+                        "message": r.get("reason")} for r in rows if r["outcome"] == "denied"],
+            "summary": _apply_summary(change, rows, who)}
 
 
 # --------------------------------------------------------------------------- the attack console
