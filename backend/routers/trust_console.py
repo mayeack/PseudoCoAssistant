@@ -1,7 +1,8 @@
 """AI Trust Console API (docs/trust-console.md): ``/api/trust-console/*``.
 
-Every route is behind ``guard.require_api``: this computer's own browser only,
-with the page's per-launch token. Anything else gets a 404.
+Every route is behind ``guard.require_api``: a host with a console (else 404),
+a browser that unlocked Settings (else 403), the page's per-launch token and
+its own Origin.
 
 The handlers are plain ``def`` on purpose. Each one waits on a subprocess (a
 registry read, a passcode, a Duo call), so FastAPI runs it on its thread pool

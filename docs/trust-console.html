@@ -23,13 +23,14 @@
 <body>
 <h1>AI Trust Console</h1>
 <p>The AI Trust Console is the facilitator's page for the identity labs. It triggers the synthetic Duo sign-in scenarios, issues single-use passcodes for the lab identities, and sets the workshop code. Since 4.25.0 it is a page of PseudoCo Assistant, at <code>/trust-console-ui</code>. Before that it was a separate server on port 8766.</p>
-<p>It runs <strong>the same terminal commands</strong> the facilitator would type, shows their output live, and answers their prompts (&quot;Press Enter&quot;, &quot;Type yes&quot;) with buttons. It adds no sign-in logic of its own, so the page and the terminal always behave the same.</p>
+<p>It runs <strong>the same terminal commands</strong> the facilitator would type, shows their output live, and answers their prompts ("Press Enter", "Type yes") with buttons. It adds no sign-in logic of its own, so the page and the terminal always behave the same.</p>
 <h2>Open it</h2>
-<p>On the computer that runs the app, open:</p>
-<pre><code>http://localhost:8001/trust-console-ui
+<p>In the app, open <strong>Settings</strong> (unlock it with the Settings code), then click <strong>AI Trust Console</strong> in the header, next to <strong>Lock Settings</strong>. Or go straight to:</p>
+<pre><code>https://pseudocoassistant.com/trust-console-ui
+http://localhost:8001/trust-console-ui
 </code></pre>
-<p>The chat page's Application Theme picker also lists it, under <strong>Facilitator</strong>, when you opened the chat page at <code>http://localhost:8001/app</code>.</p>
-<p>It does <strong>not</strong> open through the public URL, from another computer, or on a workshop box. Those requests get a 404, and the picker shows no Facilitator group there. See &quot;Who can open it&quot; for why.</p>
+<p>A browser that has not unlocked Settings is sent to the Settings login first, then on to the console. The chat page's Application Theme picker also lists the console, under <strong>Facilitator</strong>, once this browser has unlocked Settings.</p>
+<p>Since 4.26.0 the console is part of the live app: it opens through the public URL and from any computer, behind the Settings code. Up to 4.25.0 it opened only in the browser of the computer running the app. See "Who can open it".</p>
 <h2>What it needs</h2>
 <p>The console's tools, registry and state stay <strong>outside the repository</strong>, in <code>TRUST_CONSOLE_HOME</code> (default <code>~/.pseudoco-lab5</code>):</p>
 <table>
@@ -94,20 +95,29 @@
 </table>
 <p>For a test copy, the variables the standalone server read still repoint single paths: <code>LAB5_CONSOLE_REGISTRY</code>, <code>LAB5_CONSOLE_SCRIPTS</code>, <code>LAB5_CONSOLE_RUNS</code>, <code>LAB5_CONSOLE_PYTHON</code>, <code>LAB5_CONSOLE_WT</code> and <code>WORKSHOP_CODE_STATE</code>.</p>
 <h2>Who can open it</h2>
-<p>The console issues real Duo passcodes and starts real sign-ins. The room access key is not enough to protect that: every attendee holds it, and the app is also served through a public tunnel.</p>
-<p>The standalone console had its own listener on <code>127.0.0.1</code>. Inside the app it shares the listener the tunnel forwards to, so each request has to prove it did not come through a proxy (<code>backend/trust_console/guard.py</code>). All three must hold:</p>
-<ol>
-<li>The peer address is loopback.</li>
-<li>The <code>Host</code> header is <code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code> on the port this process listens on. A tunnel sends its public name, and a DNS-rebinding page sends the attacker's.</li>
-<li>No forwarding header is present (<code>X-Forwarded-For</code>, <code>Forwarded</code>, <code>Via</code>, <code>Cf-Connecting-Ip</code>, <code>Cf-Ray</code>, <code>Cdn-Loop</code> and the rest of <code>PROXY_HEADERS</code>). cloudflared adds several to every request, and a client behind it cannot remove them.</li>
-</ol>
-<p>A request that fails gets the same 404 an unknown path gets, so the console is not advertised to the room. <code>GET /api/server-info</code> answers <code>trust_console: false</code> to those browsers, which is what hides the picker entry.</p>
-<p>A local request then also needs:</p>
+<p>The console issues real Duo passcodes, starts real sign-ins and sets the workshop code. The room access key is not enough to protect that: every attendee holds it. So the console sits behind the <strong>Settings code</strong>, the second gate the Settings page already had (<code>backend/middleware/settings_gate.py</code>).</p>
+<h3>The Settings code</h3>
 <ul>
-<li>the room access key, as on every page (the access-key gate stays the outer gate);</li>
-<li>the per-launch token the page carries, on every API call (<code>X-Console-Token</code>). Another site cannot read it. After the app restarts, reload the page;</li>
-<li>a local <code>Origin</code>, when the browser sends one.</li>
+<li>It comes only from <code>SETTINGS_ACCESS_CODE</code> in <code>.env</code>. There is no built-in code: the repository is public, and the code it used to carry (up to 4.25.0) no longer unlocks anything.</li>
+<li><code>scripts/settings_code.py</code> makes one. It generates a random code (five groups of four characters, about 99 bits), writes it to <code>.env</code> (after a 0600 backup), prints it once, and with <code>--restart</code> restarts the app. The app reads <code>.env</code> at start, so the new code works after the restart.</li>
 </ul>
+<p><code>bash
+  venv/bin/python scripts/settings_code.py --restart</code></p>
+<ul>
+<li>Running it again <strong>rotates</strong> the code. The Settings cookie is derived from the code, so every browser that unlocked Settings or the console with the old one is locked out at once.</li>
+<li><code>--status</code> says whether a code is set, and never prints it.</li>
+<li>A host without a code (or with one under 12 characters) keeps Settings and the console locked: the login page says so and accepts nothing.</li>
+<li>The code is on the log-redaction list, like <code>ACCESS_KEY</code>.</li>
+</ul>
+<h3>What every request needs</h3>
+<p><code>backend/trust_console/guard.py</code> checks, in order:</p>
+<ol>
+<li><strong>A console on this host.</strong> The switch is on and the tools folder is there. Otherwise the page and every route answer the 404 an unknown path gets.</li>
+<li><strong>The Settings unlock</strong>: the <code>md_settings</code> cookie for this host's current code. Without it the page redirects to <code>/settings-login?next=/trust-console-ui</code>, and the API answers 403 ("Settings is locked"). <strong>Lock Settings</strong> locks the console too.</li>
+<li>For the API, <strong>the per-launch token</strong> the page carries (<code>X-Console-Token</code>). Another site cannot read it. After the app restarts, reload the page.</li>
+<li>For the API, <strong>the page's own <code>Origin</code></strong> when the browser sends one: the scheme and host serving the page (<code>https://pseudocoassistant.com</code> through the tunnel, <code>http://localhost:8001</code> on the Mac). Anything else is refused.</li>
+</ol>
+<p>The room access key stays the outer gate in front of all of it. <code>GET /api/server-info</code> answers <code>trust_console: true</code> only to a browser that passed 1 and 2, which is what shows the picker entry and the Settings link.</p>
 <p>The page is <code>backend/trust_console/page.html</code>, not a file in <code>frontend/</code>, so the <code>/static</code> mount never serves it.</p>
 <h2>What the page shows</h2>
 <ul>
@@ -147,7 +157,7 @@
 </tr>
 <tr>
 <td><code>backend/trust_console/guard.py</code></td>
-<td>The local-only rule, the token and the Origin check</td>
+<td>The Settings-code rule, the token and the Origin check</td>
 </tr>
 <tr>
 <td><code>backend/trust_console/page.html</code></td>
@@ -161,10 +171,18 @@
 <td><code>tests/test_trust_console.py</code></td>
 <td>The regression suite, over a fake home (<code>tests/trust_console_fakes.py</code>)</td>
 </tr>
+<tr>
+<td><code>backend/middleware/settings_gate.py</code></td>
+<td>The Settings code and its cookie</td>
+</tr>
+<tr>
+<td><code>scripts/settings_code.py</code></td>
+<td>Generates (or rotates) the Settings code in <code>.env</code></td>
+</tr>
 </tbody>
 </table>
 <h2>API</h2>
-<p>Every route is under <code>/api/trust-console</code>, local only, with the token.</p>
+<p>Every route is under <code>/api/trust-console</code>, behind the Settings unlock, with the token.</p>
 <table>
 <thead>
 <tr>
@@ -179,7 +197,7 @@
 </tr>
 <tr>
 <td><code>POST /run</code></td>
-<td>Starts a registry target: <code>{target: {type: action|arm|command|scenario, ...}, options: {...}}</code></td>
+<td>Starts a registry target: <code>{target: {type: action\|arm\|command\|scenario, ...}, options: {...}}</code></td>
 </tr>
 <tr>
 <td><code>GET /runs/{id}?offset=N</code></td>
@@ -198,12 +216,12 @@
 <td><code>{user}</code>: the identity's next passcode, in this response only</td>
 </tr>
 <tr>
-<td><code>POST /workshop-code/{set|show|revoke|check}</code></td>
+<td><code>POST /workshop-code/{set\|show\|revoke\|check}</code></td>
 <td>The workshop code in Duo</td>
 </tr>
 </tbody>
 </table>
-<p>A refusal from the engine is a 409 with <code>{&quot;error&quot;: &quot;...&quot;}</code> in its own words.</p>
+<p>A refusal from the engine is a 409 with <code>{"error": "..."}</code> in its own words.</p>
 <h2>Testing without sending anything</h2>
 <pre><code class="language-bash">venv/bin/python tests/test_trust_console.py
 </code></pre>

@@ -22,7 +22,13 @@
                 <a href="/admin-ui" class="text-violet-600 hover:underline">Admin Dashboard</a> |
                 <a href="/governance-ui" class="text-violet-600 hover:underline">Governance Logs</a> |
                 <a href="/settings-logout" class="text-violet-600 hover:underline"
-                   title="Re-lock Settings behind its access code (leaves you signed in to the app)">Lock Settings</a>
+                   title="Re-lock Settings behind its access code (leaves you signed in to the app)">Lock Settings</a><!--
+                AI Trust Console (docs/trust-console.md): behind this same Settings code. settings.js
+                renderTrustConsoleLink shows it from GET /api/server-info trust_console, greyed with
+                the reason on a host that has no console. -->
+                <span id="trustConsoleNav" hidden> |
+                <a id="trustConsoleLink" href="/trust-console-ui" class="text-violet-600 hover:underline"
+                   title="The facilitator's console: synthetic Duo sign-ins, lab passcodes and the workshop code">AI Trust Console</a></span>
             </div>
             <!-- What this box can run (GET /api/server-info). Drives the greyed-out
                  options on /app. Neutral chips; an unavailable option's reason is
@@ -217,6 +223,6 @@
         </p>
     </div>
 
-    <script src="/static/js/settings.js?v=12"></script>
+    <script src="/static/js/settings.js?v=13"></script>
 </body>
 </html>

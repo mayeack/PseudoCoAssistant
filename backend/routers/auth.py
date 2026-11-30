@@ -89,17 +89,22 @@ async def logout(request: Request):
 
 
 # ---------------------------------------------------------------------------
-# Settings gate — a SECOND code, in front of /settings-ui only. Stacked on top
-# of the app gate above (a visitor still needs the app's ACCESS_KEY to get
-# here), so unlocking the app never unlocks Settings. See
-# backend/middleware/settings_gate.py for why the code is hardcoded.
+# Settings gate — a SECOND code, in front of /settings-ui and the AI Trust
+# Console. Stacked on top of the app gate above (a visitor still needs the
+# app's ACCESS_KEY to get here), so unlocking the app never unlocks Settings.
+# The code is SETTINGS_ACCESS_CODE in .env (scripts/settings_code.py); a host
+# without one stays locked. See backend/middleware/settings_gate.py.
 # ---------------------------------------------------------------------------
 
 @router.get("/settings-login", response_class=HTMLResponse)
 async def settings_login_page():
-    if _SETTINGS_LOGIN_HTML.exists():
-        return _SETTINGS_LOGIN_HTML.read_text()
-    return "<h1>Settings login page not found</h1>"
+    if not _SETTINGS_LOGIN_HTML.exists():
+        return "<h1>Settings login page not found</h1>"
+    page = _SETTINGS_LOGIN_HTML.read_text()
+    if not settings_gate.is_configured():
+        # The page shows "no settings code on this host" and disables the form.
+        page = page.replace("<body>", '<body data-unset="1">', 1)
+    return page
 
 
 @router.post("/settings-login")
@@ -108,6 +113,10 @@ async def settings_login_submit(
     next_path: str = Form("/settings-ui", alias="next"),
 ):
     target = _safe_next(next_path, default="/settings-ui")
+    if not settings_gate.is_configured():
+        return RedirectResponse(
+            url=f"/settings-login?error=unset&next={quote(target, safe='')}", status_code=303
+        )
     if settings_gate.code_is_valid(access_code):
         response = RedirectResponse(url=target, status_code=303)
         response.set_cookie(
