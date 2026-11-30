@@ -173,7 +173,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.24.0"
+    app_version: str = "4.25.0"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
@@ -644,6 +644,15 @@ class Settings(BaseSettings):
     # Splunk SOAR → PatchBot (docs/patchbot-automation-api.md). No token = automation off.
     patchbot_automation_token: str = ""
     patchbot_automation_owner: str = "pseudoco"
+
+    # --- AI Trust Console (docs/trust-console.md): the facilitator's page at
+    # /trust-console-ui for the synthetic Duo sign-in scenarios, the lab
+    # passcodes and the workshop code. Its tools, registry and state live in
+    # this folder, outside the repository. A host without the folder has no
+    # console (every route answers 404), and so does every request that did
+    # not come straight from this computer's own browser.
+    trust_console_enabled: bool = True
+    trust_console_home: str = "~/.pseudoco-lab5"
 
     model_config = SettingsConfigDict(
         env_file=".env",

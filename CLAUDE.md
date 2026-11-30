@@ -360,6 +360,45 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   re-run `tests/manual/probe_patchbot.py` against a live model after any
   prompt or tool change.
 
+## AI Trust Console
+
+`docs/trust-console.md` is the design. The facilitator's page at
+`/trust-console-ui` (since 4.25.0) for the synthetic Duo sign-in scenarios, the
+lab passcodes and the workshop code: `backend/trust_console/` plus
+`routers/trust_console.py`. The rules that keep it safe:
+
+- **This computer's own browser only.** `guard.is_local` needs a loopback peer,
+  a `localhost` / `127.0.0.1` Host on the listening port, and no forwarding
+  header; anything else gets the 404 an unknown path gets. The room access key
+  never opens it: every attendee holds that key, and the app is also served
+  through the tunnel. Never relax the guard to a shared secret (the Settings
+  code included), and never serve the page from `frontend/` (`/static` would
+  hand it out).
+- **Not a Demo Control and not a PatchBot page.** No drawer card, no
+  `ChatRequest` field, no entry in the PatchBot page menus. The chat picker's
+  **Facilitator** group is shown only from `GET /api/server-info`
+  `trust_console`, which is per request and false for every browser that
+  would get the 404.
+- **argv comes from the registry.** The page names a registry id and ticks
+  listed options; `engine.build` makes the argv from `registry.json` and the
+  batch scripts' own `ARMS`. Never pass page text into an argv.
+- **A passcode or the workshop code is never logged.** `issue_passcode` and
+  `workshop_code_action` stay separate from `start_run`: the value is in that
+  one response and in no run log, index row or log record. The workshop code
+  goes to its tool on stdin. Never route either through the run machinery, and
+  never log a request or response body on these routes.
+- **The tools, `registry.json` and their state stay outside the repository**
+  (`TRUST_CONSOLE_HOME`, `~/.pseudoco-lab5`): they carry third-party addresses
+  and read Keychain secrets. A host without the folder has no console.
+- **The tools get `engine._child_env`**, never the app's environment.
+- **One run at a time**, and no request spans (`run.sh` excludes
+  `trust-console`).
+- The standalone server (`~/.pseudoco-lab5/console/start.sh`, port 8766) is
+  frozen. New console work goes into `backend/trust_console/`.
+- Extend `tests/test_trust_console.py` in the same PR as any console change. It
+  runs over a fake home (`tests/trust_console_fakes.py`) and must never read
+  `~/.pseudoco-lab5` or reach Duo.
+
 ## Product naming
 
 The product is **PseudoCo Assistant** (since 4.10.0). Its identifier forms are

@@ -648,6 +648,13 @@
                                     <option value="page:patchbot" data-href="/patchbot-ui">Agentic Patch Ops</option>
                                     <option value="page:attack-console" data-href="/attack-ui">Attack Console</option>
                                 </optgroup>
+                                <!-- The facilitator's AI Trust Console (docs/trust-console.md), a page
+                                     like the PatchBot ones. Shown only when server-info says this
+                                     browser may open it (chat.js applyFacilitatorPages): on the
+                                     facilitator's own computer, never through the tunnel. -->
+                                <optgroup id="themeFacilitator" label="Facilitator" hidden disabled>
+                                    <option value="page:trust-console" data-href="/trust-console-ui">AI Trust Console</option>
+                                </optgroup>
                             </select>
                         </h1>
                         <label for="themeSelect" class="text-xs font-semibold uppercase tracking-wide text-gray-400 cursor-pointer">Application Theme</label>
@@ -835,6 +842,6 @@
         </div>
     </div>
 
-    <script src="/static/js/chat.js?v=42"></script>
+    <script src="/static/js/chat.js?v=43"></script>
 </body>
 </html>

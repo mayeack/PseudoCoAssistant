@@ -464,6 +464,16 @@ function applyPatchbotPages(enabled) {
     group.disabled = !enabled;
 }
 
+// Show the facilitator's AI Trust Console in the theme picker only when this
+// browser may open it (GET /api/server-info trust_console): the server says
+// true to the facilitator's own computer and false to everyone else.
+function applyFacilitatorPages(enabled) {
+    const group = document.getElementById('themeFacilitator');
+    if (!group) return;
+    group.hidden = !enabled;
+    group.disabled = !enabled;
+}
+
 // ---- Light / Dark color scheme (separate from the vertical "Application Theme") ----
 // Toggled by the Light/Dark control at the bottom of the Settings drawer; the dark
 // styling lives in index.html under `html.dark`. Persisted across reloads.
@@ -670,6 +680,7 @@ async function refreshServerInfo() {
         _attachmentConfig = data.attachments || null;
         applyAttachmentGate();
         applyPatchbotPages(data.patchbot_enabled === true);
+        applyFacilitatorPages(data.trust_console === true);
         // Every poll, not only when /api/identity/me is asked: once the gate
         // closes nothing asks it any more, and the link must still go.
         renderSigninLink();

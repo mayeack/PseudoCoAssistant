@@ -58,6 +58,7 @@ SUITES=(
   tests/test_identity_gate.py
   tests/test_agent_identity.py
   tests/test_themes.py
+  tests/test_trust_console.py
   tests/test_token_cache_split.py
   tests/test_recommendation_formatting.py
   tests/test_agent_observability.py

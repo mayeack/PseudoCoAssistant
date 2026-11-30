@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -17,6 +17,8 @@ from backend.middleware.identity import IdentityMiddleware
 from backend.middleware.settings_gate import has_settings_access
 from backend.routers import chat, admin, auth, settings as settings_routes, incident, spray, toolguard, analytics, appointments, attachments, identity_auth
 from backend.routers import patchbot as patchbot_routes
+from backend.routers import trust_console as trust_console_routes
+from backend.trust_console import guard as trust_console_guard
 from backend.telemetry import otel, tracestate_guard
 
 # Cap inbound W3C tracestate before OpenTelemetry parses it (CVE-2026-114603).
@@ -102,6 +104,7 @@ app.include_router(patchbot_routes.mcp_router)
 app.include_router(patchbot_routes.automation_router)
 app.include_router(patchbot_routes.attack_router)
 app.include_router(patchbot_routes.perimeter_router)
+app.include_router(trust_console_routes.router)
 
 def _prewarm_llm_stack() -> None:
     """Absorb the first-turn cold start off the request path.
@@ -242,6 +245,13 @@ async def shutdown_event():
     except Exception:
         logger.debug("Duo agent token refresher shutdown error", exc_info=True)
     try:
+        # A sign-in scenario still running gets the same Stop the page sends.
+        from backend.trust_console import engine as trust_console_engine
+        if trust_console_guard.installed():
+            trust_console_engine.get().shutdown()
+    except Exception:
+        logger.debug("AI Trust Console shutdown error", exc_info=True)
+    try:
         from backend.hec.runtime import hec_runtime
         await hec_runtime.stop()
     except Exception:
@@ -351,6 +361,25 @@ try:
             if settings.patchbot_enabled and page.exists():
                 return page.read_text()
             return "<h1>PatchBot is not enabled</h1>"
+
+        # AI Trust Console (docs/trust-console.md). The page is not in frontend/,
+        # so the /static mount never serves it, and the guard answers 404 to any
+        # request that is not this computer's own browser.
+        _trust_console_page = Path(__file__).parent / "trust_console" / "page.html"
+
+        @app.get("/trust-console-ui", response_class=HTMLResponse,
+                 dependencies=[Depends(trust_console_guard.require_page)])
+        async def serve_trust_console():
+            page = _trust_console_page.read_text(encoding="utf-8")
+            return HTMLResponse(
+                page.replace("__CONSOLE_TOKEN__", trust_console_guard.token()),
+                headers={
+                    "Cache-Control": "no-store",
+                    "Content-Security-Policy": (
+                        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"),
+                },
+            )
 except Exception as e:
     logger.warning(f"Could not mount frontend: {e}")
 

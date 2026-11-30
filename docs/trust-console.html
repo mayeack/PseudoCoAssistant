@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Trust Console — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>AI Trust Console</h1>
+<p>The AI Trust Console is the facilitator's page for the identity labs. It triggers the synthetic Duo sign-in scenarios, issues single-use passcodes for the lab identities, and sets the workshop code. Since 4.25.0 it is a page of PseudoCo Assistant, at <code>/trust-console-ui</code>. Before that it was a separate server on port 8766.</p>
+<p>It runs <strong>the same terminal commands</strong> the facilitator would type, shows their output live, and answers their prompts (&quot;Press Enter&quot;, &quot;Type yes&quot;) with buttons. It adds no sign-in logic of its own, so the page and the terminal always behave the same.</p>
+<h2>Open it</h2>
+<p>On the computer that runs the app, open:</p>
+<pre><code>http://localhost:8001/trust-console-ui
+</code></pre>
+<p>The chat page's Application Theme picker also lists it, under <strong>Facilitator</strong>, when you opened the chat page at <code>http://localhost:8001/app</code>.</p>
+<p>It does <strong>not</strong> open through the public URL, from another computer, or on a workshop box. Those requests get a 404, and the picker shows no Facilitator group there. See &quot;Who can open it&quot; for why.</p>
+<h2>What it needs</h2>
+<p>The console's tools, registry and state stay <strong>outside the repository</strong>, in <code>TRUST_CONSOLE_HOME</code> (default <code>~/.pseudoco-lab5</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>console/registry.json</code></td>
+<td>Scenarios, batch titles, the fixed argv of every action, notes and commands</td>
+</tr>
+<tr>
+<td><code>scripts/spike_batch*.py</code></td>
+<td>The batch runners. Each one's <code>ARMS</code> is read on the fly</td>
+</tr>
+<tr>
+<td><code>scripts/next_passcode.py</code></td>
+<td>The roster, and the next HOTP passcode for one identity</td>
+</tr>
+<tr>
+<td><code>scripts/workshop_code.py</code></td>
+<td>Sets, shows, checks and revokes the workshop code in Duo</td>
+</tr>
+<tr>
+<td><code>venv/bin/python</code></td>
+<td>The interpreter the tools run in</td>
+</tr>
+<tr>
+<td><code>console/runs/</code></td>
+<td>One log per run, plus <code>index.jsonl</code> (mode 600)</td>
+</tr>
+<tr>
+<td><code>console/workshop-code.json</code></td>
+<td>The workshop code's state. It holds no secret</td>
+</tr>
+</tbody>
+</table>
+<p>They stay out of the repository because the batch scripts and the registry carry third-party addresses, and the secrets the tools read live in the macOS Keychain. A host without that folder has no console: the page and every route answer 404. Nothing needs to be set on a workshop box.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TRUST_CONSOLE_ENABLED</code></td>
+<td><code>true</code></td>
+<td><code>false</code> turns the page and the API off</td>
+</tr>
+<tr>
+<td><code>TRUST_CONSOLE_HOME</code></td>
+<td><code>~/.pseudoco-lab5</code></td>
+<td>Where the tools, the registry and the state are</td>
+</tr>
+</tbody>
+</table>
+<p>For a test copy, the variables the standalone server read still repoint single paths: <code>LAB5_CONSOLE_REGISTRY</code>, <code>LAB5_CONSOLE_SCRIPTS</code>, <code>LAB5_CONSOLE_RUNS</code>, <code>LAB5_CONSOLE_PYTHON</code>, <code>LAB5_CONSOLE_WT</code> and <code>WORKSHOP_CODE_STATE</code>.</p>
+<h2>Who can open it</h2>
+<p>The console issues real Duo passcodes and starts real sign-ins. The room access key is not enough to protect that: every attendee holds it, and the app is also served through a public tunnel.</p>
+<p>The standalone console had its own listener on <code>127.0.0.1</code>. Inside the app it shares the listener the tunnel forwards to, so each request has to prove it did not come through a proxy (<code>backend/trust_console/guard.py</code>). All three must hold:</p>
+<ol>
+<li>The peer address is loopback.</li>
+<li>The <code>Host</code> header is <code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code> on the port this process listens on. A tunnel sends its public name, and a DNS-rebinding page sends the attacker's.</li>
+<li>No forwarding header is present (<code>X-Forwarded-For</code>, <code>Forwarded</code>, <code>Via</code>, <code>Cf-Connecting-Ip</code>, <code>Cf-Ray</code>, <code>Cdn-Loop</code> and the rest of <code>PROXY_HEADERS</code>). cloudflared adds several to every request, and a client behind it cannot remove them.</li>
+</ol>
+<p>A request that fails gets the same 404 an unknown path gets, so the console is not advertised to the room. <code>GET /api/server-info</code> answers <code>trust_console: false</code> to those browsers, which is what hides the picker entry.</p>
+<p>A local request then also needs:</p>
+<ul>
+<li>the room access key, as on every page (the access-key gate stays the outer gate);</li>
+<li>the per-launch token the page carries, on every API call (<code>X-Console-Token</code>). Another site cannot read it. After the app restarts, reload the page;</li>
+<li>a local <code>Origin</code>, when the browser sends one.</li>
+</ul>
+<p>The page is <code>backend/trust_console/page.html</code>, not a file in <code>frontend/</code>, so the <code>/static</code> mount never serves it.</p>
+<h2>What the page shows</h2>
+<ul>
+<li><strong>Dashboard.</strong> The next CII judging, the cut-off countdown, runnable arms, the last run, and a table of login scenarios.</li>
+<li><strong>Run Console.</strong> One tile per login scenario. <strong>Trigger Now</strong> sends every runnable arm of the scenario in one <code>run --only A,B</code> of its batch, after a confirmation. <strong>Dry run</strong> walks the same arms and sends nothing. <strong>How it's judged</strong> opens the details. The run's output, its prompts and Stop sit under the tiles.</li>
+<li><strong>Run History.</strong> Every run, with its log.</li>
+<li><strong>Batch pages.</strong> Plan, Dry run, Run and Verify for a whole batch, and one card per arm.</li>
+<li><strong>Persona Tools.</strong> The registry's other commands.</li>
+<li><strong>Passcodes.</strong> The workshop code card, and one card per lab identity with <strong>Get passcode</strong>.</li>
+<li><strong>Chat.</strong> Back to the chat page.</li>
+</ul>
+<h2>Rules the code keeps</h2>
+<ul>
+<li><strong>argv comes from the registry.</strong> The browser names a registry id (a batch action, an arm, a scenario tile or a command) and ticks options that entry lists. <code>engine.build</code> makes the argv from <code>registry.json</code> and the scripts' own <code>ARMS</code>, never from text the page sent. A free-text answer to a prompt is one short line without control characters.</li>
+<li><strong>One run at a time.</strong> The HOTP counters and the Duo pushes must not interleave. A second run is refused while one is running or stopping.</li>
+<li><strong>A passcode or the workshop code is never logged.</strong> <code>issue_passcode</code> and <code>workshop_code_action</code> are separate paths from <code>start_run</code>. They return the value in that one response and write no run log, no index row and no log record. The workshop code reaches its tool on stdin, never in argv. The routes log no body.</li>
+<li><strong>The tools get a small environment</strong> (<code>engine._child_env</code>): home, path, locale, proxy and CA settings. The app's environment holds provider and Splunk credentials the tools have no use for.</li>
+<li><strong>No request spans.</strong> <code>run.sh</code> adds <code>trust-console</code> to the excluded URLs, so the page and its API never appear in APM.</li>
+<li><strong>The registry, the scripts and their state never enter the repository.</strong></li>
+</ul>
+<h2>Keeping scenarios in sync</h2>
+<p>Nothing changed here. The batch scripts are discovered automatically, and <code>registry.json</code> holds everything else. When a sign-in scenario is added, changed, confirmed, refuted or retired, update <code>registry.json</code> (and the batch script) in the same change. The page picks it up on its next refresh.</p>
+<h2>The standalone server</h2>
+<p><code>~/.pseudoco-lab5/console/start.sh</code> still starts the old server on port 8766, from its own copies of the page and the engine. Those copies are frozen: new work goes into <code>backend/trust_console/</code>. The two share the registry, the scripts and the run history, and each allows one run at a time on its own, so use one of them at a time.</p>
+<h2>Files</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>backend/trust_console/engine.py</code></td>
+<td>Registry loader, argv builder and run manager. No FastAPI</td>
+</tr>
+<tr>
+<td><code>backend/trust_console/guard.py</code></td>
+<td>The local-only rule, the token and the Origin check</td>
+</tr>
+<tr>
+<td><code>backend/trust_console/page.html</code></td>
+<td>The page (inline CSS and JS, no external assets, dark only)</td>
+</tr>
+<tr>
+<td><code>backend/routers/trust_console.py</code></td>
+<td><code>/api/trust-console/*</code></td>
+</tr>
+<tr>
+<td><code>tests/test_trust_console.py</code></td>
+<td>The regression suite, over a fake home (<code>tests/trust_console_fakes.py</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2>API</h2>
+<p>Every route is under <code>/api/trust-console</code>, local only, with the token.</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /state</code></td>
+<td>Everything the page draws: batches, scenarios, commands, roster, workshop-code status, history, the live run</td>
+</tr>
+<tr>
+<td><code>POST /run</code></td>
+<td>Starts a registry target: <code>{target: {type: action|arm|command|scenario, ...}, options: {...}}</code></td>
+</tr>
+<tr>
+<td><code>GET /runs/{id}?offset=N</code></td>
+<td>A run's output from <code>offset</code>, its status, and whether it waits for an answer</td>
+</tr>
+<tr>
+<td><code>POST /runs/{id}/input</code></td>
+<td>Answers a prompt: <code>{text}</code></td>
+</tr>
+<tr>
+<td><code>POST /runs/{id}/stop</code></td>
+<td>Ctrl-C, then terminate after 5 s</td>
+</tr>
+<tr>
+<td><code>POST /passcode</code></td>
+<td><code>{user}</code>: the identity's next passcode, in this response only</td>
+</tr>
+<tr>
+<td><code>POST /workshop-code/{set|show|revoke|check}</code></td>
+<td>The workshop code in Duo</td>
+</tr>
+</tbody>
+</table>
+<p>A refusal from the engine is a 409 with <code>{&quot;error&quot;: &quot;...&quot;}</code> in its own words.</p>
+<h2>Testing without sending anything</h2>
+<pre><code class="language-bash">venv/bin/python tests/test_trust_console.py
+</code></pre>
+<p>The suite runs the console over a temp folder with fake tools. It never reads <code>~/.pseudoco-lab5</code> and sends nothing to Duo. Against the real tools, a tile's <strong>Dry run</strong> is the end-to-end check: it walks the arms and sends nothing.</p>
+</body>
+</html>
