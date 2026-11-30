@@ -541,8 +541,11 @@ for _page, _title in (("patchbot.html", "PatchBot"), ("changeboard.html", "Chang
     _menu = _bar.split('<nav class="pb-menu"', 1)[1].split("</nav>", 1)[0] if 'class="pb-menu"' in _bar else ""
     check(f"{_page}: title is the page switcher",
           '<details class="pb-switch">' in _bar and f"<summary title=\"Switch page\"><b>{_title}</b>" in _bar)
-    check(f"{_page}: switcher lists PatchBot, Change Board and Chat",
-          all(f'href="{h}"' in _menu for h in ("/patchbot-ui", "/change-board-ui", "/app")))
+    check(f"{_page}: switcher lists PatchBot, Change Board, Attack Console and Chat",
+          all(f'href="{h}"' in _menu for h in ("/patchbot-ui", "/change-board-ui", "/attack-ui", "/app")))
+    check(f"{_page}: Attack Console sits between Change Board and Chat",
+          '<a href="/attack-ui">Attack Console</a>' in _menu
+          and _menu.index('href="/change-board-ui"') < _menu.index('href="/attack-ui"') < _menu.index('href="/app"'))
     check(f"{_page}: current page marked", f'aria-current="page">{_title}</a>' in _menu)
     check(f"{_page}: no page links on the right",
           "href=" not in _bar.replace(_menu, ""))
