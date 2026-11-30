@@ -139,6 +139,17 @@ button.pb-chip:hover, button.pb-chip:focus-visible { border-color: var(--accent)
 .pb-ctx { padding-left: 18px; } .pb-ctx li { margin: 4px 0; }
 .pb-demo { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
 .pb-demo select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); font: inherit; }
+/* On/off switch: the chat page's Demo Controls switch (w-11 h-6, green-600 when On). */
+.pb-onoff { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-right: 4px; }
+.pb-onoff input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+.pb-onoff-track { position: relative; flex: none; width: 44px; height: 24px; border-radius: 999px; background: #e5e7eb; }
+.pb-onoff-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; border: 1px solid #d1d5db; box-sizing: border-box; }
+.pb-onoff input:checked + .pb-onoff-track { background: #16a34a; }
+.pb-onoff input:checked + .pb-onoff-track::after { transform: translateX(20px); border-color: #fff; }
+.pb-onoff input:focus-visible + .pb-onoff-track { box-shadow: 0 0 0 4px #86efac; }
+.pb-onoff input:disabled + .pb-onoff-track { opacity: .55; cursor: progress; }
+html.dark .pb-onoff-track { background: var(--line); }
+@media (prefers-reduced-motion: no-preference) { .pb-onoff-track, .pb-onoff-track::after { transition: background-color .15s, transform .15s; } }
 .pb-note { display: flex; gap: 6px; margin-top: 8px; } .pb-note input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; }
 .pb-banner { padding: 8px 10px; border-radius: 6px; background: var(--deny-soft); color: var(--deny); font-size: 13px; margin: 8px 0; }
 .pb-banner.ok { background: var(--ok-soft); color: var(--ok); }
