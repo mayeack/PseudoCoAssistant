@@ -466,7 +466,7 @@ function applyPatchbotPages(enabled) {
 
 // Show the facilitator's AI Trust Console in the theme picker only when this
 // browser may open it (GET /api/server-info trust_console): the server says
-// true to the facilitator's own computer and false to everyone else.
+// true only to a browser that unlocked Settings, on a host with a console.
 function applyFacilitatorPages(enabled) {
     const group = document.getElementById('themeFacilitator');
     if (!group) return;

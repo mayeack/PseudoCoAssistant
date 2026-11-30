@@ -591,6 +591,30 @@ function renderHostCaps(d) {
     capChip(`Duo sign-in: ${duoGate.enabled ? 'ready' : 'unavailable'}`, !!duoGate.enabled,
             duoGate.reason),
   ].join('');
+  renderTrustConsoleLink(d);
+}
+
+// The header's AI Trust Console link (GET /api/server-info trust_console). This
+// browser has unlocked Settings to be here, so false means the host has no
+// console: shown greyed with that reason, like any option a host cannot run.
+const TRUST_CONSOLE_TITLE = "The facilitator's console: synthetic Duo sign-ins, lab passcodes and the workshop code";
+function renderTrustConsoleLink(d) {
+  const nav = document.getElementById('trustConsoleNav');
+  const link = document.getElementById('trustConsoleLink');
+  if (!nav || !link) return;
+  nav.hidden = false;
+  if (d.trust_console === true) {
+    link.setAttribute('href', '/trust-console-ui');
+    link.removeAttribute('aria-disabled');
+    link.className = 'text-violet-600 hover:underline';
+    link.title = TRUST_CONSOLE_TITLE;
+  } else {
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled', 'true');
+    link.className = 'text-gray-400 cursor-not-allowed';
+    link.title = 'No AI Trust Console on this host: its tools folder (TRUST_CONSOLE_HOME) is missing, '
+               + 'or TRUST_CONSOLE_ENABLED is off';
+  }
 }
 
 async function loadHostCaps() {

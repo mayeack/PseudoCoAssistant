@@ -418,10 +418,10 @@ def _server_info(request: Optional[Request] = None) -> dict:
         # picker lists its pages (Change Board, Agentic Patch Ops) only when
         # /patchbot-ui and /change-board-ui actually serve them here.
         "patchbot_enabled": bool(settings.patchbot_enabled),
-        # AI Trust Console (docs/trust-console.md): true only for this
-        # computer's own browser on a host that has the console. Per request,
-        # like identity_session: a browser that came through the tunnel is
-        # told false, so the picker never offers it a page that would 404.
+        # AI Trust Console (docs/trust-console.md): true only for a browser
+        # that unlocked Settings, on a host that has the console. Per request,
+        # like identity_session: every other browser is told false, so the
+        # picker and the Settings link never offer it a page it cannot open.
         "trust_console": trust_console_guard.reachable(request),
     }
 

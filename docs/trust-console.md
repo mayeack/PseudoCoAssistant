@@ -6,15 +6,16 @@ It runs **the same terminal commands** the facilitator would type, shows their o
 
 ## Open it
 
-On the computer that runs the app, open:
+In the app, open **Settings** (unlock it with the Settings code), then click **AI Trust Console** in the header, next to **Lock Settings**. Or go straight to:
 
 ```
+https://pseudocoassistant.com/trust-console-ui
 http://localhost:8001/trust-console-ui
 ```
 
-The chat page's Application Theme picker also lists it, under **Facilitator**, when you opened the chat page at `http://localhost:8001/app`.
+A browser that has not unlocked Settings is sent to the Settings login first, then on to the console. The chat page's Application Theme picker also lists the console, under **Facilitator**, once this browser has unlocked Settings.
 
-It does **not** open through the public URL, from another computer, or on a workshop box. Those requests get a 404, and the picker shows no Facilitator group there. See "Who can open it" for why.
+Since 4.26.0 the console is part of the live app: it opens through the public URL and from any computer, behind the Settings code. Up to 4.25.0 it opened only in the browser of the computer running the app. See "Who can open it".
 
 ## What it needs
 
@@ -41,21 +42,32 @@ For a test copy, the variables the standalone server read still repoint single p
 
 ## Who can open it
 
-The console issues real Duo passcodes and starts real sign-ins. The room access key is not enough to protect that: every attendee holds it, and the app is also served through a public tunnel.
+The console issues real Duo passcodes, starts real sign-ins and sets the workshop code. The room access key is not enough to protect that: every attendee holds it. So the console sits behind the **Settings code**, the second gate the Settings page already had (`backend/middleware/settings_gate.py`).
 
-The standalone console had its own listener on `127.0.0.1`. Inside the app it shares the listener the tunnel forwards to, so each request has to prove it did not come through a proxy (`backend/trust_console/guard.py`). All three must hold:
+### The Settings code
 
-1. The peer address is loopback.
-2. The `Host` header is `localhost`, `127.0.0.1` or `[::1]` on the port this process listens on. A tunnel sends its public name, and a DNS-rebinding page sends the attacker's.
-3. No forwarding header is present (`X-Forwarded-For`, `Forwarded`, `Via`, `Cf-Connecting-Ip`, `Cf-Ray`, `Cdn-Loop` and the rest of `PROXY_HEADERS`). cloudflared adds several to every request, and a client behind it cannot remove them.
+- It comes only from `SETTINGS_ACCESS_CODE` in `.env`. There is no built-in code: the repository is public, and the code it used to carry (up to 4.25.0) no longer unlocks anything.
+- `scripts/settings_code.py` makes one. It generates a random code (five groups of four characters, about 99 bits), writes it to `.env` (after a 0600 backup), prints it once, and with `--restart` restarts the app. The app reads `.env` at start, so the new code works after the restart.
 
-A request that fails gets the same 404 an unknown path gets, so the console is not advertised to the room. `GET /api/server-info` answers `trust_console: false` to those browsers, which is what hides the picker entry.
+  ```bash
+  venv/bin/python scripts/settings_code.py --restart
+  ```
 
-A local request then also needs:
+- Running it again **rotates** the code. The Settings cookie is derived from the code, so every browser that unlocked Settings or the console with the old one is locked out at once.
+- `--status` says whether a code is set, and never prints it.
+- A host without a code (or with one under 12 characters) keeps Settings and the console locked: the login page says so and accepts nothing.
+- The code is on the log-redaction list, like `ACCESS_KEY`.
 
-- the room access key, as on every page (the access-key gate stays the outer gate);
-- the per-launch token the page carries, on every API call (`X-Console-Token`). Another site cannot read it. After the app restarts, reload the page;
-- a local `Origin`, when the browser sends one.
+### What every request needs
+
+`backend/trust_console/guard.py` checks, in order:
+
+1. **A console on this host.** The switch is on and the tools folder is there. Otherwise the page and every route answer the 404 an unknown path gets.
+2. **The Settings unlock**: the `md_settings` cookie for this host's current code. Without it the page redirects to `/settings-login?next=/trust-console-ui`, and the API answers 403 ("Settings is locked"). **Lock Settings** locks the console too.
+3. For the API, **the per-launch token** the page carries (`X-Console-Token`). Another site cannot read it. After the app restarts, reload the page.
+4. For the API, **the page's own `Origin`** when the browser sends one: the scheme and host serving the page (`https://pseudocoassistant.com` through the tunnel, `http://localhost:8001` on the Mac). Anything else is refused.
+
+The room access key stays the outer gate in front of all of it. `GET /api/server-info` answers `trust_console: true` only to a browser that passed 1 and 2, which is what shows the picker entry and the Settings link.
 
 The page is `backend/trust_console/page.html`, not a file in `frontend/`, so the `/static` mount never serves it.
 
@@ -91,14 +103,16 @@ Nothing changed here. The batch scripts are discovered automatically, and `regis
 | File | What it is |
 |---|---|
 | `backend/trust_console/engine.py` | Registry loader, argv builder and run manager. No FastAPI |
-| `backend/trust_console/guard.py` | The local-only rule, the token and the Origin check |
+| `backend/trust_console/guard.py` | The Settings-code rule, the token and the Origin check |
 | `backend/trust_console/page.html` | The page (inline CSS and JS, no external assets, dark only) |
 | `backend/routers/trust_console.py` | `/api/trust-console/*` |
 | `tests/test_trust_console.py` | The regression suite, over a fake home (`tests/trust_console_fakes.py`) |
+| `backend/middleware/settings_gate.py` | The Settings code and its cookie |
+| `scripts/settings_code.py` | Generates (or rotates) the Settings code in `.env` |
 
 ## API
 
-Every route is under `/api/trust-console`, local only, with the token.
+Every route is under `/api/trust-console`, behind the Settings unlock, with the token.
 
 | Route | What it does |
 |---|---|

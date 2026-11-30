@@ -363,8 +363,9 @@ try:
             return "<h1>PatchBot is not enabled</h1>"
 
         # AI Trust Console (docs/trust-console.md). The page is not in frontend/,
-        # so the /static mount never serves it, and the guard answers 404 to any
-        # request that is not this computer's own browser.
+        # so the /static mount never serves it. The guard answers 404 on a host
+        # without a console and sends a browser that has not unlocked Settings
+        # to /settings-login.
         _trust_console_page = Path(__file__).parent / "trust_console" / "page.html"
 
         @app.get("/trust-console-ui", response_class=HTMLResponse,

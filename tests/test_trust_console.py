@@ -1,6 +1,6 @@
 """AI Trust Console regression suite (docs/trust-console.md).
 
-Covers the local-only guard, the engine (registry state, argv built only from
+Covers the guard (the Settings code, 4.26.0), the engine (registry state, argv built only from
 the registry, the run lifecycle with prompts and Stop, the passcode and
 workshop-code paths that must never be logged), the API through a TestClient,
 and the picker entry.
@@ -48,6 +48,9 @@ settings.trust_console_enabled = True
 settings.prewarm_llm = False
 settings.duo_enabled = False
 settings.access_key = ""
+# The Settings code is the console's gate. No built-in one: the suite sets its own.
+SETTINGS_CODE = "TEST-SETT-INGS-CODE-0001"
+settings.settings_access_code = SETTINGS_CODE
 
 import identity_isolation  # noqa: E402  (no real Duo / CII, whatever .env holds)
 
@@ -90,24 +93,21 @@ def console():
 
 
 # ------------------------------------------------------------------- the guard
-print("Guard: this computer's own browser, and nothing that came through a proxy")
-LOCAL = {"host": "localhost:8001"}
-check("loopback + localhost:port is local", guard.is_local("127.0.0.1", LOCAL, 8001))
-check("127.0.0.1:port and IPv6 loopback are local",
-      guard.is_local("127.0.0.1", {"host": "127.0.0.1:8001"}, 8001) and guard.is_local("::1", {"host": "[::1]:8001"}, 8001))
-check("the tunnel's public name is not local", not guard.is_local("127.0.0.1", {"host": "pseudocoassistant.com"}, 8001))
-check("a rebinding page's host is not local", not guard.is_local("127.0.0.1", {"host": "evil.example:8001"}, 8001))
-check("another port is not local", not guard.is_local("127.0.0.1", {"host": "localhost:8766"}, 8001))
-check("a LAN peer is not local, whatever Host it sends", not guard.is_local("192.168.1.20", LOCAL, 8001))
-check("no peer address is not local", not guard.is_local(None, LOCAL, 8001))
-for _h in guard.PROXY_HEADERS:
-    check(f"a request carrying {_h} is not local", not guard.is_local("127.0.0.1", {**LOCAL, _h: "x"}, 8001))
-check("cloudflared's headers are all on the list",
-      {"cf-connecting-ip", "cf-ray", "cdn-loop", "x-forwarded-for", "x-forwarded-proto"} <= set(guard.PROXY_HEADERS))
-check("Origin: none, or this host", guard.origin_ok(None, 8001) and guard.origin_ok("http://localhost:8001", 8001))
-check("Origin: another site, https, or another port is refused",
-      not guard.origin_ok("https://evil.example", 8001) and not guard.origin_ok("https://localhost:8001", 8001)
-      and not guard.origin_ok("http://localhost:9000", 8001))
+print("Guard: the page's own Origin only")
+check("Origin: none (a same-origin GET) is fine", guard.origin_ok(None, "localhost:8001") and guard.origin_ok("", "x"))
+check("Origin: the host serving the page, local or public",
+      guard.origin_ok("http://localhost:8001", "localhost:8001")
+      and guard.origin_ok("https://pseudocoassistant.com", "pseudocoassistant.com")
+      and guard.origin_ok("https://PseudoCoAssistant.com", "pseudocoassistant.com"))
+check("Origin: another site, another port, null or no Host is refused",
+      not guard.origin_ok("https://evil.example", "pseudocoassistant.com")
+      and not guard.origin_ok("http://localhost:9000", "localhost:8001")
+      and not guard.origin_ok("https://pseudocoassistant.com.evil.example", "pseudocoassistant.com")
+      and not guard.origin_ok("null", "localhost:8001")
+      and not guard.origin_ok("file://localhost:8001", "localhost:8001")
+      and not guard.origin_ok("http://localhost:8001", None))
+check("no local-only rule is left (4.26.0: the Settings code is the gate)",
+      not any(hasattr(guard, n) for n in ("is_local", "PROXY_HEADERS", "LOOPBACK", "allowed_hosts")))
 check("the token is per process and long", len(guard.token()) >= 24 and guard.token() == guard.token())
 
 # ------------------------------------------------------------------- the engine
@@ -243,7 +243,7 @@ check("workshop code: nothing in the run logs or the index", not in_runs(fakes.W
 check("workshop code: revoke", c.workshop_code_action("revoke", {})["current"]["status"] == "revoked")
 
 # ------------------------------------------------------------------- the API
-print("API: local or 404")
+print("API: behind the Settings code, on this computer and through the public URL alike")
 os.environ["LAB5_CONSOLE_PYTHON"] = sys.executable
 os.environ["LAB5_CONSOLE_WT"] = str(WORKTREE)
 engine.reset()
@@ -252,47 +252,110 @@ from fastapi.testclient import TestClient  # noqa: E402
 from backend.main import app  # noqa: E402
 
 TOKEN = {"X-Console-Token": guard.token()}
-local = TestClient(app, base_url="http://localhost:8001", client=("127.0.0.1", 50123))
-room = TestClient(app)                                                     # an attendee: not this computer
-tunnel = TestClient(app, base_url="https://pseudocoassistant.com", client=("127.0.0.1", 50124))
-lan = TestClient(app, base_url="http://localhost:8001", client=("192.168.1.20", 50125))
 STATE = "/api/trust-console/state"
+LOGIN_NEXT = "/settings-login?next=%2Ftrust-console-ui"
+# What cloudflared adds to every request it forwards.
+TUNNEL_HEADERS = {"Cf-Connecting-Ip": "203.0.113.9", "X-Forwarded-For": "203.0.113.9",
+                  "X-Forwarded-Proto": "https", "Cdn-Loop": "cloudflare"}
 
-for _name, _client, _extra in (("an attendee's browser", room, {}), ("the tunnel's host name", tunnel, {}),
-                               ("a LAN peer claiming localhost", lan, {}),
-                               ("a proxied request on the loopback socket", local, {"Cf-Connecting-Ip": "203.0.113.9"}),
-                               ("a request with X-Forwarded-For", local, {"X-Forwarded-For": "127.0.0.1"})):
-    page_r = _client.get("/trust-console-ui", headers=_extra)
-    api_r = _client.get(STATE, headers={**TOKEN, **_extra})
-    post_r = _client.post("/api/trust-console/passcode", json={"user": "pat.fake"}, headers={**TOKEN, **_extra})
-    check(f"{_name}: the page, the state and a passcode are all 404",
-          (page_r.status_code, api_r.status_code, post_r.status_code) == (404, 404, 404)
-          and fakes.PASSCODE not in post_r.text and page_r.json() == {"detail": "Not Found"},
-          f"{page_r.status_code} {api_r.status_code} {post_r.status_code}")
-    check(f"{_name}: server-info says no console", _client.get("/api/server-info", headers=_extra).json()["trust_console"] is False)
+
+def browser(base_url="http://localhost:8001", peer="127.0.0.1", headers=None):
+    return TestClient(app, base_url=base_url, client=(peer, 50123), headers=headers or {})
+
+
+def unlock(client, code=SETTINGS_CODE):
+    return client.post("/settings-login", data={"access_code": code, "next": "/trust-console-ui"},
+                       follow_redirects=False)
+
+
+def passcode_from(client, extra=None):
+    return client.post("/api/trust-console/passcode", json={"user": "pat.fake"}, headers={**TOKEN, **(extra or {})})
+
+
+for _name, _client in (("this computer's browser, Settings locked", browser()),
+                       ("an attendee's browser", TestClient(app)),
+                       ("the public URL, Settings locked",
+                        browser("https://pseudocoassistant.com", headers=TUNNEL_HEADERS))):
+    page_r = _client.get("/trust-console-ui", follow_redirects=False)
+    api_r = _client.get(STATE, headers=TOKEN)
+    post_r = passcode_from(_client)
+    check(f"{_name}: the page sends it to the Settings login",
+          page_r.status_code == 303 and page_r.headers.get("location") == LOGIN_NEXT,
+          f"{page_r.status_code} {page_r.headers.get('location')}")
+    check(f"{_name}: the state and a passcode are 403, Settings locked",
+          (api_r.status_code, post_r.status_code) == (403, 403) and fakes.PASSCODE not in post_r.text
+          and api_r.json()["detail"] == guard.SETTINGS_LOCKED, f"{api_r.status_code} {post_r.status_code}")
+    check(f"{_name}: server-info says no console", _client.get("/api/server-info").json()["trust_console"] is False)
+
+room = TestClient(app)                                                    # an attendee
+wrong = unlock(room, "WRONG-CODE-0000-0000-0000")
+check("a wrong Settings code unlocks nothing",
+      "md_settings" not in wrong.cookies and room.get(STATE, headers=TOKEN).status_code == 403
+      and "error=1" in wrong.headers.get("location", ""))
+forged = browser(headers={"Cookie": "md_settings=" + "0" * 64})
+check("a made-up Settings cookie unlocks nothing", forged.get(STATE, headers=TOKEN).status_code == 403)
+
+local = browser()                                                         # this computer, Settings unlocked
+tunnel = browser("https://pseudocoassistant.com", headers=TUNNEL_HEADERS)  # the public URL, Settings unlocked
+r = unlock(tunnel)
+check("unlocking Settings on the public URL goes on to the console",
+      r.status_code == 303 and r.headers.get("location") == "/trust-console-ui" and "md_settings" in r.cookies,
+      f"{r.status_code} {r.headers.get('location')}")
+check("the cookie is derived from the code, never the code itself", SETTINGS_CODE not in str(r.cookies.get("md_settings")))
+unlock(local)
+for _name, _client, _origin in (("this computer's browser", local, "http://localhost:8001"),
+                                ("the public URL", tunnel, "https://pseudocoassistant.com")):
+    page = _client.get("/trust-console-ui")
+    check(f"{_name}, Settings unlocked: the page", page.status_code == 200 and "<title>AI Trust Console" in page.text,
+          f"{page.status_code}")
+    check(f"{_name}: server-info offers the console", _client.get("/api/server-info").json()["trust_console"] is True)
+    ok = _client.get(STATE, headers={**TOKEN, "Origin": _origin})
+    check(f"{_name}: the token and the page's own Origin open the state",
+          ok.status_code == 200 and ok.json()["batches"][0]["id"] == "T1" and ok.headers["cache-control"] == "no-store",
+          f"{ok.status_code}")
+    check(f"{_name}: another site's Origin is refused",
+          _client.get(STATE, headers={**TOKEN, "Origin": "https://evil.example"}).status_code == 403)
+check("the public URL's Origin is refused on this computer's host, and the reverse",
+      local.get(STATE, headers={**TOKEN, "Origin": "https://pseudocoassistant.com"}).status_code == 403
+      and tunnel.get(STATE, headers={**TOKEN, "Origin": "http://localhost:8001"}).status_code == 403)
 
 page = local.get("/trust-console-ui")
-check("this computer's browser gets the page", page.status_code == 200 and "<title>AI Trust Console" in page.text)
 check("the page carries the token, not the placeholder", guard.token() in page.text and "__CONSOLE_TOKEN__" not in page.text)
 check("the page is never cached and cannot be framed",
       page.headers["cache-control"] == "no-store" and "frame-ancestors 'none'" in page.headers["content-security-policy"]
       and "connect-src 'self'" in page.headers["content-security-policy"])
-check("server-info tells this browser it has a console", local.get("/api/server-info").json()["trust_console"] is True)
 check("no token: 403, told to reload", local.get(STATE).status_code == 403 and "reload" in local.get(STATE).json()["detail"])
 check("a wrong token: 403", local.get(STATE, headers={"X-Console-Token": "x" * 32}).status_code == 403)
-ok = local.get(STATE, headers=TOKEN)
-check("the token opens the state", ok.status_code == 200 and ok.json()["batches"][0]["id"] == "T1" and ok.headers["cache-control"] == "no-store")
-check("another site's Origin is refused", local.get(STATE, headers={**TOKEN, "Origin": "https://evil.example"}).status_code == 403)
-check("this page's own Origin is accepted", local.get(STATE, headers={**TOKEN, "Origin": "http://localhost:8001"}).status_code == 200)
+
+relock = browser()
+unlock(relock)
+check("Lock Settings closes the console again",
+      relock.get(STATE, headers=TOKEN).status_code == 200
+      and relock.get("/settings-logout", follow_redirects=False).status_code in (302, 303)
+      and relock.get(STATE, headers=TOKEN).status_code == 403
+      and relock.get("/trust-console-ui", follow_redirects=False).status_code == 303)
+settings.settings_access_code = "TEST-SETT-INGS-CODE-0002"
+check("a new Settings code locks out every browser unlocked with the old one",
+      local.get(STATE, headers=TOKEN).status_code == 403 and tunnel.get(STATE, headers=TOKEN).status_code == 403
+      and local.get("/trust-console-ui", follow_redirects=False).status_code == 303
+      and local.get("/api/server-info").json()["trust_console"] is False)
+settings.settings_access_code = ""
+check("no Settings code on the host: the login refuses, and nothing opens the console",
+      "error=unset" in unlock(browser()).headers.get("location", "")
+      and 'data-unset="1"' in browser().get("/settings-login").text
+      and local.get(STATE, headers=TOKEN).status_code == 403)
+settings.settings_access_code = SETTINGS_CODE
+check("...and the code back: the old cookies work again", local.get(STATE, headers=TOKEN).status_code == 200
+      and 'data-unset' not in browser().get("/settings-login").text)
 
 settings.trust_console_enabled = False
-check("the switch off: 404, and server-info says no console",
+check("the switch off: 404 even with Settings unlocked, and server-info says no console",
       local.get("/trust-console-ui").status_code == 404 and local.get(STATE, headers=TOKEN).status_code == 404
       and local.get("/api/server-info").json()["trust_console"] is False)
 settings.trust_console_enabled = True
 settings.trust_console_home = str(_tmp / "nowhere")
 engine.reset()
-check("a host without the folder: 404, and server-info says no console",
+check("a host without the folder: 404 even with Settings unlocked, and server-info says no console",
       local.get("/trust-console-ui").status_code == 404 and local.get(STATE, headers=TOKEN).status_code == 404
       and local.get("/api/server-info").json()["trust_console"] is False)
 settings.trust_console_home = str(HOME)
@@ -302,9 +365,9 @@ settings.access_key = "room-key"
 check("the room access key is still the outer gate",
       local.get("/trust-console-ui").status_code == 401 and local.get(STATE, headers=TOKEN).status_code == 401
       and local.get(STATE, headers={**TOKEN, "X-Access-Key": "room-key"}).status_code == 200)
-check("the room key alone never opens the console from outside",
-      room.get(STATE, headers={**TOKEN, "X-Access-Key": "room-key"}).status_code == 404
-      and room.get("/trust-console-ui", headers={"X-Access-Key": "room-key"}).status_code == 404)
+check("the room key alone never opens the console",
+      room.get(STATE, headers={**TOKEN, "X-Access-Key": "room-key"}).status_code == 403
+      and room.get("/trust-console-ui", headers={"X-Access-Key": "room-key"}, follow_redirects=False).status_code == 303)
 settings.access_key = ""
 
 print("API: runs, prompts and refusals")
@@ -404,6 +467,17 @@ check("the picker lists the console in its own group, hidden until the server al
 check("the group sits after the PatchBot pages", INDEX.index('id="themePages"') < INDEX.index('id="themeFacilitator"'))
 check("the group follows server-info trust_console",
       "applyFacilitatorPages(data.trust_console === true)" in CHAT_JS and "getElementById('themeFacilitator')" in CHAT_JS)
+SETTINGS_HTML = (ROOT / "frontend" / "settings.html").read_text()
+SETTINGS_JS = (ROOT / "frontend" / "js" / "settings.js").read_text()
+_header = SETTINGS_HTML[SETTINGS_HTML.index('href="/settings-logout"'):]
+_header = _header[:_header.index("</div>")]
+check("Settings links to the console right after Lock Settings, hidden until server-info answers",
+      '<span id="trustConsoleNav" hidden> |' in _header
+      and '<a id="trustConsoleLink" href="/trust-console-ui"' in _header
+      and _header.index("Lock Settings") < _header.index("AI Trust Console"))
+check("the Settings link follows server-info trust_console, greyed with the reason on a host without one",
+      "renderTrustConsoleLink(d)" in SETTINGS_JS and "d.trust_console === true" in SETTINGS_JS
+      and "TRUST_CONSOLE_HOME" in SETTINGS_JS and "aria-disabled" in SETTINGS_JS)
 check("no PatchBot page menu lists the console",
       all("trust-console" not in (ROOT / "frontend" / f).read_text() for f in ("patchbot.html", "changeboard.html", "attack.html")))
 

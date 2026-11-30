@@ -224,7 +224,7 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
     cookies, Bearer tokens and JWT-shaped strings;
   - the exact values of the configured secrets (`DUO_CLIENT_SECRET`,
     `DUO_ADMIN_SKEY`, `CII_CLIENT_SECRET`, `CII_ACCESS_TOKEN`,
-    `DUO_AGENT_CLIENT_SECRET`, `ACCESS_KEY`), compiled once at startup and
+    `DUO_AGENT_CLIENT_SECRET`, `ACCESS_KEY`, `SETTINGS_ACCESS_CODE`), compiled once at startup and
     again when the config changes.
 
   Nothing a request sends is ever registered, so no input can blank a username
@@ -360,6 +360,24 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   re-run `tests/manual/probe_patchbot.py` against a live model after any
   prompt or tool change.
 
+## Settings code
+
+The second gate, in front of `/settings-ui` and the AI Trust Console
+(`backend/middleware/settings_gate.py`). The repository is public, so:
+
+- **Never hard-code a Settings code**, not as a default in source, config or
+  a deploy script. It comes only from `SETTINGS_ACCESS_CODE` in `.env`. Unset or
+  under 12 characters = Settings and the console stay locked on that host.
+- **Generate it, don't invent it.** When the user asks for a Settings code (a
+  new one, a rotation, a box that has none), run
+  `venv/bin/python scripts/settings_code.py` (`--restart` to apply it at once)
+  and give them the code it prints. Never type one by hand into `.env`.
+  Rotating locks out every browser that unlocked with the old code: the
+  cookie is derived from the code.
+- It is a configured secret for log redaction (`SETTINGS_ACCESS_CODE` on the
+  list under "Identity sign-in"): never log it, and never put it in a commit,
+  a PR, a doc or a memory file.
+
 ## AI Trust Console
 
 `docs/trust-console.md` is the design. The facilitator's page at
@@ -367,18 +385,20 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
 lab passcodes and the workshop code: `backend/trust_console/` plus
 `routers/trust_console.py`. The rules that keep it safe:
 
-- **This computer's own browser only.** `guard.is_local` needs a loopback peer,
-  a `localhost` / `127.0.0.1` Host on the listening port, and no forwarding
-  header; anything else gets the 404 an unknown path gets. The room access key
-  never opens it: every attendee holds that key, and the app is also served
-  through the tunnel. Never relax the guard to a shared secret (the Settings
-  code included), and never serve the page from `frontend/` (`/static` would
-  hand it out).
+- **Behind the Settings code, in the live app** (since 4.26.0, the user's
+  call; up to 4.25.0 it was this computer's browser only). It opens wherever
+  the app is, the public URL included, for a browser that unlocked Settings:
+  `guard.require_page` / `require_api` check the `md_settings` cookie
+  (`settings_gate.has_settings_access`) on every request, then the page's
+  token and its own Origin. A host without a console answers 404 first. The
+  room access key never opens it (every attendee holds that key). Never serve
+  the page from `frontend/` (`/static` would hand it out).
 - **Not a Demo Control and not a PatchBot page.** No drawer card, no
-  `ChatRequest` field, no entry in the PatchBot page menus. The chat picker's
-  **Facilitator** group is shown only from `GET /api/server-info`
-  `trust_console`, which is per request and false for every browser that
-  would get the 404.
+  `ChatRequest` field, no entry in the PatchBot page menus. Its links are the
+  Settings header (**AI Trust Console**, next to **Lock Settings**) and the
+  chat picker's **Facilitator** group, both shown only from
+  `GET /api/server-info` `trust_console`, which is per request and true only
+  for a browser that unlocked Settings on a host with a console.
 - **argv comes from the registry.** The page names a registry id and ticks
   listed options; `engine.build` makes the argv from `registry.json` and the
   batch scripts' own `ARMS`. Never pass page text into an argv.
