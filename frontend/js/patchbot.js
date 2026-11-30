@@ -70,7 +70,7 @@
     list.textContent = '';
     if (me && me.duo_mode) {
       $('whoHelp').textContent = 'PatchBot acts with the role your Duo groups give you. Sign in with Duo first.';
-      list.append(el('a', { href: '/login-duo?next=/patchbot-ui', class: 'pb-btn pb-btn-primary', text: 'Sign in with Duo' }));
+      list.append(el('a', { href: '/login/duo?next=/patchbot-ui', class: 'pb-btn pb-btn-primary', text: 'Sign in with Duo' }));
       return;
     }
     const personas = (me && me.personas) || [];
