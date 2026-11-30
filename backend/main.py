@@ -101,6 +101,7 @@ app.include_router(patchbot_routes.router)
 app.include_router(patchbot_routes.mcp_router)
 app.include_router(patchbot_routes.automation_router)
 app.include_router(patchbot_routes.attack_router)
+app.include_router(patchbot_routes.perimeter_router)
 
 def _prewarm_llm_stack() -> None:
     """Absorb the first-turn cold start off the request path.

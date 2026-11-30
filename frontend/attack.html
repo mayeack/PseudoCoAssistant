@@ -75,6 +75,18 @@
       if (!r.ok) throw new Error((data && data.detail) || ('HTTP ' + r.status));
     } catch (e) { line('error: ' + e.message, 'bad'); btn.disabled = false; return; }
     if (data.inventory && data.inventory.full_read) line('# (the scheduled vulnerability scan ran first, so Splunk has the inventory)', 'dim');
+    const dropped = data.dropped || [];
+    for (const d of dropped) {
+      await sleep(350);
+      line('$ curl -s -X ' + d.http_method + ' http://' + target + d.uri_path + '   # from ' + d.src, 'cmd');
+      line('curl: (28) Connection timed out: the perimeter firewall drops ' + d.src, 'warn');
+    }
+    if (dropped.length && !data.reached_server) {
+      line('\n# Every attacker address is blocked at the perimeter: nothing reached ' + target + '.', 'ok');
+      btn.disabled = false;
+      return;
+    }
+    if (dropped.length) line('# Blocked at the perimeter. The attacker switches to ' + data.attacker + ' and tries again.', 'dim');
     for (const q of data.requests) {
       await sleep(350);
       const flag = q.request_body ? " -d '" + q.request_body + "'" : '';

@@ -143,6 +143,36 @@ address (`203.0.113.66`), answered 200. `POST /api/patchbot/attack/exploit {"tar
 "web-prod-01"}` sends the requests as CIM Web events (`pseudoco:patchbot:web`) to PatchBot's HEC
 destination, after making sure the estate's vulnerability inventory is in Splunk.
 
+The perimeter firewall's blocks apply first. When `203.0.113.66` is blocked, its first connection
+is dropped at the perimeter (a `connection_dropped` firewall event, no web event) and the attacker
+retries the whole script from `203.0.113.99`. When both are blocked, nothing reaches the server.
+The answer adds `dropped` (one row per dropped connection), `reached_server` and, in
+`attacker`, the address the requests came from.
+
+## Perimeter firewall
+
+"PseudoCo Perimeter Firewall" is a synthetic perimeter firewall on the same box. It stands in for a
+real one such as Cisco Secure Firewall, and it is a separate product from PatchBot: its caller is the
+Perimeter Firewall SOAR connector (TA-patchbot `soar_apps/perimeter_firewall`). Routes under
+`/api/perimeter`, JSON in and out. Auth is the room access key (HTTP Basic) plus
+`X-Perimeter-Automation-Token: <PATCHBOT_AUTOMATION_TOKEN>`, compared in constant time; with no token
+configured the routes answer 503.
+
+- `GET /health`: asset test connectivity. `200 {"ok", "version", "firewall", "device", "estate_owner", "blocked"}`.
+- `POST /block {"ip", "reason"?, "investigation_id"?, "finding_id"?, "requested_by"?}`: add a deny rule
+  for one IPv4 or IPv6 address. `200 {"blocked": true, "already_blocked", "rule": {"rule_id", "ip",
+  "blocked_at", "requested_by", "reason", "investigation_id", "finding_id"}, "firewall"}`. Blocking an
+  address again keeps its first rule. A network, a name, or an unspecified, loopback or multicast
+  address answers 400.
+- `POST /unblock {"ip", "reason"?, "requested_by"?}`: remove the rule. `404` when the address is not blocked.
+- `GET /blocks`: `{"blocks": [rule, ...]}`, oldest first.
+
+The blocks live in the shared estate's state: `POST /api/patchbot/automation/reset` clears them.
+Every rule change (`block_rule_added`, `block_rule_removed`) and every dropped connection
+(`connection_dropped`) is a `pseudoco:patchbot:firewall` event to PatchBot's HEC destination, with
+`src`, `rule_id`, `dvc` (`pseudoco-perimeter-fw`), `vendor_product`, `action` and the ES ids.
+Nothing is written to PatchBot's activity feed.
+
 ## Splunk events the TA keys on
 
 Every patch, change and tool event from an automation run carries `estate_owner`, `cve`,

@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 OWN_SERVERS = ("scanner-mcp", "patchops", "splunk-mcp")
 SCANNER_NAME = "Cisco AI Defense MCP Scanner"
 ATTACKER = "203.0.113.66"          # TEST-NET-3: documentation range, never a real host
+ATTACKER_RETRY = "203.0.113.99"    # where the attacker moves once the perimeter blocks ATTACKER
 ATTACK_UA = "curl/7.68.0"
 EXPLOIT_CVE = "CVE-2021-41773"
 SYNC_EXECUTION = False             # tests run an approved change inline
@@ -363,7 +364,12 @@ def _attack_script(target: str, vulnerable: bool) -> List[Dict[str, Any]]:
 
 
 def attack(target: str = "web-prod-01") -> Dict[str, Any]:
-    """Replay a CVE-2021-41773 exploitation against ``target`` as web events in Splunk."""
+    """Replay a CVE-2021-41773 exploitation against ``target`` as web events in Splunk.
+
+    The perimeter firewall's blocks apply first: the first connection from a blocked address is
+    dropped (a firewall event; the server never sees it) and the attacker retries the whole script
+    from ``ATTACKER_RETRY``. Only when that address is blocked too does nothing reach the server."""
+    from backend.patchbot import perimeter
     name = owner()
     state = store.load_estate(name)
     if target not in est.APPLIES.get(EXPLOIT_CVE, []) or not (state.get("hosts") or {}).get(target):
@@ -371,21 +377,37 @@ def attack(target: str = "web-prod-01") -> Dict[str, Any]:
     inventory = ensure_inventory()
     state = store.load_estate(name)
     vulnerable = est.is_vulnerable(state, target, EXPLOIT_CVE)
-    requests = _attack_script(target, vulnerable)
+    script = _attack_script(target, vulnerable)
     base = datetime.utcnow()
+    dropped: List[Dict[str, Any]] = []
+    src: Optional[str] = None
+    for candidate in (ATTACKER, ATTACKER_RETRY):
+        if not perimeter.is_blocked(name, candidate):
+            src = candidate
+            break
+        when = (base + timedelta(milliseconds=350 * len(dropped))).isoformat() + "Z"
+        dropped.append(perimeter.record_drop(name, candidate, target, script[0], when))
+    requests = script if src else []
+    offset = len(dropped)
     for i, r in enumerate(requests):
+        r["src"] = src
         telemetry.emit("web", "http_request", {
-            "estate_owner": name, "src": ATTACKER, "src_ip": ATTACKER, "dest": target, "site": target,
+            "estate_owner": name, "src": src, "src_ip": src, "dest": target, "site": target,
             "http_method": r["http_method"], "uri_path": r["uri_path"], "url": f"http://{target}{r['uri_path']}",
             "status": r["status"], "bytes_out": r["bytes_out"], "http_user_agent": ATTACK_UA,
             "vendor_product": "Apache HTTP Server", "server_version": "2.4.49" if vulnerable else "2.4.51",
-            "request_time": (base + timedelta(milliseconds=350 * i)).isoformat() + "Z",
+            "request_time": (base + timedelta(milliseconds=350 * (offset + i))).isoformat() + "Z",
             "action": "allowed" if r["status"] < 400 else "blocked"})
-    store.add_activity(name, "attack", f"Attack replay from {ATTACKER} against {target}: "
-                       + ("the server answered the traversal requests" if vulnerable else "the server is patched"),
-                       actor=ATTACKER, actor_type="attacker")
-    return {"target": target, "attacker": ATTACKER, "cve": EXPLOIT_CVE, "vulnerable": vulnerable,
-            "inventory": inventory, "requests": requests}
+    if dropped:
+        lead = f"Attack replay against {target}: {', '.join(d['src'] for d in dropped)} dropped at the perimeter"
+        lead += f"; retried from {src}: " if src else "; nothing reached the server"
+    else:
+        lead = f"Attack replay from {src} against {target}: "
+    if src:
+        lead += "the server answered the traversal requests" if vulnerable else "the server is patched"
+    store.add_activity(name, "attack", lead, actor=src or ATTACKER, actor_type="attacker")
+    return {"target": target, "attacker": src or ATTACKER, "cve": EXPLOIT_CVE, "vulnerable": vulnerable,
+            "inventory": inventory, "dropped": dropped, "reached_server": bool(src), "requests": requests}
 
 
 def reset_lab() -> Dict[str, Any]:

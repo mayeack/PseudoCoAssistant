@@ -408,6 +408,58 @@ check("attack: web events carry CIM Web fields", web and all(
 check("attack: no such web server, 404",
       soar.post("/api/patchbot/attack/exploit", json={"target": "dc-prod-01"}).status_code == 404)
 
+print("Perimeter firewall")
+FW = {"x-perimeter-automation-token": "test-automation-token"}
+RETRY = automation.ATTACKER_RETRY
+FW_IDS = {"investigation_id": "inv-test-1", "finding_id": "fnd-test-1", "requested_by": "es.analyst",
+          "reason": "Contain: active exploitation"}
+
+
+def fw(path, **body):
+    return soar.post(f"/api/perimeter/{path}", headers=FW, json=body)
+
+
+check("perimeter: 401 with PatchBot's header instead of the firewall's",
+      soar.post("/api/perimeter/block", headers=T, json={"ip": automation.ATTACKER}).status_code == 401)
+check("perimeter: a network is refused, 400", fw("block", ip="203.0.113.0/24").status_code == 400)
+check("perimeter: loopback is refused, 400", fw("block", ip="127.0.0.1").status_code == 400)
+check("perimeter: unblocking an address never blocked, 404", fw("unblock", ip=automation.ATTACKER).status_code == 404)
+r = fw("block", ip=automation.ATTACKER, **FW_IDS)
+blk = r.json()
+check("perimeter: block adds a rule with the ES ids", r.status_code == 200 and blk.get("blocked") is True
+      and blk.get("already_blocked") is False and blk["rule"]["ip"] == automation.ATTACKER
+      and blk["rule"]["investigation_id"] == "inv-test-1" and blk["rule"]["requested_by"] == "es.analyst", blk)
+again = fw("block", ip=automation.ATTACKER).json()
+check("perimeter: blocking again keeps the first rule", again.get("already_blocked") is True
+      and again["rule"]["rule_id"] == blk["rule"]["rule_id"], again)
+added = events("firewall", "block_rule_added")
+check("perimeter: one rule event reaches Splunk, with the ES ids", len(added) == 1 and added[0]["src"] == automation.ATTACKER
+      and added[0]["investigation_id"] == "inv-test-1" and added[0]["finding_id"] == "fnd-test-1"
+      and added[0]["requested_via"] == "splunk_soar" and added[0]["action"] == "blocked", added)
+check("perimeter: health counts the block", soar.get("/api/perimeter/health", headers=FW).json().get("blocked") == 1)
+web_before = len(events("web"))
+atk = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+drops = events("firewall", "connection_dropped")
+check("attack while blocked: the blocked address is dropped at the perimeter",
+      [d["src"] for d in atk.get("dropped") or []] == [automation.ATTACKER] and drops
+      and drops[-1]["src"] == automation.ATTACKER and drops[-1]["dest"] == "web-prod-01"
+      and drops[-1]["rule_id"] == blk["rule"]["rule_id"] and drops[-1]["investigation_id"] == "inv-test-1", atk)
+new_web = events("web")[web_before:]
+check("attack while blocked: the attacker retries from another address", atk.get("attacker") == RETRY
+      and atk.get("reached_server") is True and new_web and all(e["src"] == RETRY for e in new_web), atk.get("attacker"))
+check("attack while blocked: the server never sees the blocked address",
+      not any(e["src"] == automation.ATTACKER for e in new_web))
+fw("block", ip=RETRY)
+web_before = len(events("web"))
+atk = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+check("attack with both addresses blocked: nothing reaches the server", atk.get("reached_server") is False
+      and atk.get("requests") == [] and len(atk.get("dropped") or []) == 2 and len(events("web")) == web_before, atk)
+r = fw("unblock", ip=RETRY, requested_by="es.analyst")
+listed = soar.get("/api/perimeter/blocks", headers=FW).json().get("blocks") or []
+check("perimeter: unblock removes only that rule", r.status_code == 200 and [b["ip"] for b in listed] == [automation.ATTACKER], listed)
+removed = events("firewall", "block_rule_removed")
+check("perimeter: the removal reaches Splunk", removed and removed[-1]["src"] == RETRY and removed[-1]["action"] == "allowed", removed)
+
 
 def remediate(operator, **kw):
     return soar.post("/api/patchbot/automation/remediate", headers=T,
@@ -491,6 +543,8 @@ check("only verify events carry the checks", not any(
 atk = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
 check("attack after the patch: refused", atk.get("vulnerable") is False and all(
     q["status"] >= 400 for q in atk.get("requests") or [] if "%2e" in q["uri_path"]), atk)
+check("attack after the patch: it came from the retry address, the block still holds",
+      atk.get("attacker") == RETRY and [d["src"] for d in atk.get("dropped") or []] == [automation.ATTACKER], atk)
 check("remediate again: 404, nothing open", remediate("dana.lee").status_code == 404)
 
 
@@ -507,6 +561,8 @@ soar.post("/api/patchbot/automation/reset", headers=T)
 st = store.load_estate("pseudoco")
 check("reset: the web servers are vulnerable again", all(
     est.is_vulnerable(st, h, "CVE-2021-41773") for h in est.APPLIES["CVE-2021-41773"]))
+check("reset: the perimeter blocks are cleared",
+      soar.get("/api/perimeter/blocks", headers=FW).json().get("blocks") == [])
 mcp_scan.run_scanner = _poisoned_scanner
 sc = soar.post("/api/patchbot/automation/toolchain/scan", headers=T).json()
 check("rescan: a poisoned PatchOps is unsafe", sc.get("verdict") == "unsafe" and "patchops" in sc.get("unsafe", []), sc)
