@@ -26,7 +26,7 @@
     if (!me.initiator) {
       $('board').hidden = true; $('whoPanel').hidden = false;
       const list = $('personaList'); list.textContent = '';
-      if (me.duo_mode) { $('whoHelp').textContent = 'Sign in with Duo to review changes.'; list.append(el('a', { href: '/login-duo?next=/change-board-ui', class: 'pb-btn pb-btn-primary', text: 'Sign in with Duo' })); return; }
+      if (me.duo_mode) { $('whoHelp').textContent = 'Sign in with Duo to review changes.'; list.append(el('a', { href: '/login/duo?next=/change-board-ui', class: 'pb-btn pb-btn-primary', text: 'Sign in with Duo' })); return; }
       me.personas.forEach((p) => list.append(el('button', { type: 'button', class: 'pb-persona', onclick: async () => { await api('/persona', { json: { username: p.username } }); boot(); } },
         el('b', { text: p.username }), el('span', { text: p.role_label }))));
       return;

@@ -24,7 +24,8 @@ identity cookie (``REDIRECT_EXEMPT``), so a user can always sign in again.
   cookie's; the username is the pending sign-in's, never the query's. Not
   gated: a sign-in already at Duo finishes even if the ``duo_signin`` gate
   closed meanwhile (only the start and the sign-in link read it). Sets the
-  identity cookie and goes to ``/app?signin=ok``. Every failure is a 303 to
+  identity cookie and goes to ``/app?signin=ok`` (or to the PatchBot page that
+  sent the browser here: ``SIGNED_IN_RETURNS``). Every failure is a 303 to
   ``/login/duo?error=<fixed code>``; no exception reaches the error page, so
   ``DEBUG=True`` never renders a traceback here. The query (Duo's ``duo_code``)
   is kept out of telemetry and logs: ``run.sh`` appends this path to
@@ -88,6 +89,15 @@ _STATE_COOKIE_ATTRS = {"path": STATE_COOKIE_PATH, "secure": True, "httponly": Tr
 
 CALLBACK_PATH = "/auth/duo/callback"
 SIGNED_IN_REDIRECT = "/app?signin=ok"
+#: The only other pages a sign-in may land on: the pages whose own "Sign in
+#: with Duo" button sent the browser here (``/login/duo?next=<path>``). ``next``
+#: must equal one of these exactly; any other value is ignored and the sign-in
+#: lands on ``SIGNED_IN_REDIRECT``. Each gets the same ``?signin=ok`` flag.
+SIGNED_IN_RETURNS = ("/patchbot-ui", "/change-board-ui")
+#: Carries an accepted ``next`` from /auth/duo/start to the callback, on the
+#: state cookie's path and lifetime. Its value is only ever compared with
+#: ``SIGNED_IN_RETURNS``, so a forged one can send a browser nowhere else.
+NEXT_COOKIE = "__Secure-pseudoco_assistant_duo_next"
 #: The one place sign-out may continue to besides the sign-in page (the
 #: sign-in page's "Continue without signing in" for a revoked session). The
 #: form's ``next`` must equal it exactly; any other value is ignored.
@@ -118,6 +128,11 @@ def _canonical_host() -> str:
     return _host(urlsplit(settings.public_base_origin).netloc) if settings.public_base_origin else ""
 
 
+def _return_path(value: Optional[str]) -> str:
+    """``value`` when it is exactly one of ``SIGNED_IN_RETURNS``, else ``""``."""
+    return value if value in SIGNED_IN_RETURNS else ""
+
+
 def _canonical_redirect(request: Request) -> Optional[str]:
     """The canonical sign-in page URL when this request reached another host
     (an IP, http://localhost, a second tunnel name), else None. The target is
@@ -134,6 +149,9 @@ def _canonical_redirect(request: Request) -> Optional[str]:
     for flag in NOTICE_FLAGS:
         if request.query_params.get(flag) == "1":
             query[flag] = "1"
+    next_path = _return_path(request.query_params.get("next"))
+    if next_path:
+        query["next"] = next_path
     return settings.public_base_origin + LOGIN_PATH + (f"?{urlencode(query)}" if query else "")
 
 
@@ -157,12 +175,14 @@ def _cross_site(request: Request) -> bool:
 
 
 def _to_login(*, error: Optional[str] = None, notice: Optional[str] = None,
-              clear_state: bool = False) -> RedirectResponse:
+              clear_state: bool = False, next_path: str = "") -> RedirectResponse:
     query = {}
     if error:
         query["error"] = error if error in identity_signin.ERROR_CODES else identity_signin.FAILED
     if notice in NOTICE_FLAGS:
         query[notice] = "1"
+    if _return_path(next_path):
+        query["next"] = next_path   # a retry from the sign-in page still goes back
     response = RedirectResponse(LOGIN_PATH + (f"?{urlencode(query)}" if query else ""),
                                 status_code=303, headers=_NO_STORE)
     if clear_state:
@@ -176,6 +196,17 @@ def set_state_cookie(response, state: str) -> None:
 
 def delete_state_cookie(response) -> None:
     response.delete_cookie(STATE_COOKIE, **_STATE_COOKIE_ATTRS)
+    response.delete_cookie(NEXT_COOKIE, **_STATE_COOKIE_ATTRS)
+
+
+def set_next_cookie(response, next_path: str) -> None:
+    """Remember where this sign-in goes back to, or forget an earlier one."""
+    if _return_path(next_path):
+        # Without the leading "/": a cookie value holding one is sent quoted.
+        response.set_cookie(NEXT_COOKIE, next_path[1:], max_age=int(identity_signin.STATE_TTL_S),
+                            **_STATE_COOKIE_ATTRS)
+    else:
+        response.delete_cookie(NEXT_COOKIE, **_STATE_COOKIE_ATTRS)
 
 
 def _render_login(request: Request) -> str:
@@ -190,6 +221,7 @@ def _render_login(request: Request) -> str:
         "__DUO_SIGNIN_REASON__": html.escape(gate.get("reason") or "", quote=True),
         "__SIGNED_IN_AS__": html.escape(identity.username if identity is not None else "", quote=True),
         "__REVOKED_AS__": html.escape(revoked.username if revoked is not None else "", quote=True),
+        "__SIGNIN_NEXT__": html.escape(_return_path(request.query_params.get("next")), quote=True),
     }
     for placeholder, value in values.items():
         text = text.replace(placeholder, value)
@@ -207,8 +239,11 @@ def login_duo_page(request: Request):
 
 
 @router.post("/auth/duo/start")
-def duo_start(request: Request, username: str = Form("")):
-    """Start a Duo sign-in for one username; 303 to Duo's Universal Prompt."""
+def duo_start(request: Request, username: str = Form(""), next_path: str = Form("", alias="next")):
+    """Start a Duo sign-in for one username; 303 to Duo's Universal Prompt.
+    ``next`` (one of ``SIGNED_IN_RETURNS``, else ignored) is where the
+    callback lands."""
+    next_path = _return_path(next_path)
     target = _canonical_redirect(request)
     if target:
         return RedirectResponse(target, status_code=303, headers=_NO_STORE)
@@ -219,12 +254,13 @@ def duo_start(request: Request, username: str = Form("")):
         url, state = identity_signin.begin(username, client_address=client, cross_site=_cross_site(request))
     except SigninError as err:
         identity_signin.record_failure(err, client_address=client)
-        return _to_login(error=err.code)
+        return _to_login(error=err.code, next_path=next_path)
     except Exception as exc:  # noqa: BLE001 - never a traceback page
         logger.warning("Duo sign-in start failed (%s)", type(exc).__name__)
-        return _to_login(error=identity_signin.FAILED)
+        return _to_login(error=identity_signin.FAILED, next_path=next_path)
     response = RedirectResponse(url, status_code=303, headers=_NO_STORE)
     set_state_cookie(response, state)
+    set_next_cookie(response, next_path)
     return response
 
 
@@ -233,6 +269,7 @@ def duo_callback(request: Request):
     """Duo's redirect after the Universal Prompt: exchange the code, sign in."""
     client = _client_address(request)
     query = request.query_params
+    next_path = _return_path("/" + request.cookies.get(NEXT_COOKIE, ""))
     try:
         token, snapshot = identity_signin.complete(
             state=query.get("state"),
@@ -244,10 +281,10 @@ def duo_callback(request: Request):
         )
     except SigninError as err:
         identity_signin.record_failure(err, client_address=client)
-        return _to_login(error=err.code, clear_state=True)
+        return _to_login(error=err.code, clear_state=True, next_path=next_path)
     except Exception as exc:  # noqa: BLE001 - never a traceback page
         logger.warning("Duo sign-in callback failed (%s)", type(exc).__name__)
-        return _to_login(error=identity_signin.FAILED, clear_state=True)
+        return _to_login(error=identity_signin.FAILED, clear_state=True, next_path=next_path)
     previous = request.cookies.get(COOKIE_NAME)
     if previous:
         try:   # the cookie is about to be replaced: end the session (or tombstone) behind it
@@ -255,7 +292,8 @@ def duo_callback(request: Request):
         except Exception:  # noqa: BLE001
             logger.debug("previous identity session could not be ended", exc_info=True)
     logger.info("Duo sign-in for %s (session %s)", snapshot.username, snapshot.session_ref)
-    response = RedirectResponse(SIGNED_IN_REDIRECT, status_code=303, headers=_NO_STORE)
+    landing = f"{next_path}?signin=ok" if next_path else SIGNED_IN_REDIRECT
+    response = RedirectResponse(landing, status_code=303, headers=_NO_STORE)
     set_identity_cookie(response, token)
     delete_state_cookie(response)
     return response

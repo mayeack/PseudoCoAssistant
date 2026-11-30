@@ -337,6 +337,12 @@ When a block or a revocation happens, the banner explains it and shows an
   code exchange is attempted, and a Duo failure there is a fixed error
   (`duo_unavailable`, `duo_refused`, ...). Only `DUO_ENABLED` being off
   refuses the callback up front.
+- **Where a sign-in lands.** `/app?signin=ok`, or the PatchBot page whose own
+  "Sign in with Duo" button sent the browser here: `/login/duo?next=<path>`
+  with `<path>` exactly `/patchbot-ui` or `/change-board-ui`
+  (`identity_auth.SIGNED_IN_RETURNS`). Any other `next` is ignored. The
+  accepted value rides a `Path=/auth/duo/` cookie beside the state cookie and
+  is only ever compared with that list, so it is never an open redirect.
 - **TLS to Duo.** When `REQUESTS_CA_BUNDLE` (or else `CURL_CA_BUNDLE`) names
   a file, Duo is verified against that bundle, as every other outbound client
   is. `backend.config` points both at the checkout's `ca-bundle.pem` when it

@@ -462,6 +462,12 @@ finishes at <code>/auth/duo/callback</code> even if the gate closed meanwhile: t
 code exchange is attempted, and a Duo failure there is a fixed error
 (<code>duo_unavailable</code>, <code>duo_refused</code>, ...). Only <code>DUO_ENABLED</code> being off
 refuses the callback up front.</li>
+<li><strong>Where a sign-in lands.</strong> <code>/app?signin=ok</code>, or the PatchBot page whose own
+"Sign in with Duo" button sent the browser here: <code>/login/duo?next=&lt;path&gt;</code>
+with <code>&lt;path&gt;</code> exactly <code>/patchbot-ui</code> or <code>/change-board-ui</code>
+(<code>identity_auth.SIGNED_IN_RETURNS</code>). Any other <code>next</code> is ignored. The
+accepted value rides a <code>Path=/auth/duo/</code> cookie beside the state cookie and
+is only ever compared with that list, so it is never an open redirect.</li>
 <li><strong>TLS to Duo.</strong> When <code>REQUESTS_CA_BUNDLE</code> (or else <code>CURL_CA_BUNDLE</code>) names
 a file, Duo is verified against that bundle, as every other outbound client
 is. <code>backend.config</code> points both at the checkout's <code>ca-bundle.pem</code> when it

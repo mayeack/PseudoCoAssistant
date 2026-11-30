@@ -548,6 +548,16 @@ for _page, _title in (("patchbot.html", "PatchBot"), ("changeboard.html", "Chang
           "href=" not in _bar.replace(_menu, ""))
     check(f"{_page}: loads pb-nav.js", '/static/js/pb-nav.js' in _html)
 
+print("Sign in with Duo links")
+from backend.middleware.identity import LOGIN_PATH
+import re as _re
+from backend.routers.identity_auth import SIGNED_IN_RETURNS
+for _name, _page in (("patchbot.js", "/patchbot-ui"), ("changeboard.js", "/change-board-ui")):
+    _src = (_front / "js" / _name).read_text()
+    _links = _re.findall(r"href: '([^']*)'[^\n]*?text: 'Sign in with Duo'", _src)
+    check(f"{_name}: Sign in with Duo goes to the sign-in route and comes back to {_page}",
+          _links == [f"{LOGIN_PATH}?next={_page}"] and _page in SIGNED_IN_RETURNS, str(_links))
+
 if _failures:
     print(f"\n{len(_failures)} FAILED: {_failures}")
     sys.exit(1)
