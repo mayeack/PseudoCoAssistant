@@ -192,7 +192,12 @@ def open_change(run: Run, state: Dict[str, Any], cve: str, servers: List[str], p
 
 
 def decide_change(approver: roles.Initiator, change_id: str, decision: str, note: str = "") -> Dict[str, Any]:
-    """The Change Board decision: a person, never PatchBot (it has no tool for it)."""
+    """The Change Board decision: a human, never PatchBot (it has no tool for it).
+
+    The board records the decision. Whether an approval also runs the patches of a change that
+    Splunk SOAR opened is ``PATCHBOT_APPLY_ON_APPROVAL``: on (the default) it does; off, the
+    change stays ``approved`` and unpatched until Splunk SOAR's *apply change* asks PatchBot
+    (``automation.apply_change``)."""
     change = store.get_change(change_id)
     if change is None:
         raise LookupError("unknown change")
@@ -221,7 +226,8 @@ def decide_change(approver: roles.Initiator, change_id: str, decision: str, note
                        finding_id=change.get("finding_id"), data={"change_id": change_id})
     if status == "approved" and updated.get("auto_execute"):
         from backend.patchbot import automation
-        automation.execute_change_async(change_id)
+        if automation.apply_on_approval():
+            automation.execute_change_async(change_id)
     return updated
 
 

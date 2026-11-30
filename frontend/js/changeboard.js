@@ -45,6 +45,7 @@
     const seq = ++loadSeq;
     const data = await api('/changes?scope=' + scope);
     if (seq !== loadSeq) return;
+    applyOnApproval = data.apply_on_approval !== false;
     $('boardHelp').textContent = data.can_decide ? 'You can approve or reject changes you did not request.' : 'Your role can read changes; a Change Approver decides them.';
     const ul = $('changes'); ul.textContent = '';
     data.changes.forEach((c) => ul.append(card(c, data.can_decide, data.initiator.username)));
@@ -52,12 +53,20 @@
     const hash = decodeURIComponent((location.hash || '').slice(1));
     if (hash) { const t = document.getElementById('chg-' + hash); if (t) t.scrollIntoView({ block: 'center' }); }
   }
-  function pill(status) {
-    const cls = { awaiting_approval: 'pill-blue', approved: 'pill-ok', rejected: 'pill-deny', closed: 'pill-grey', withdrawn: 'pill-grey' }[status] || 'pill-grey';
-    return el('span', { class: 'pb-pill ' + cls, text: status.replace('_', ' ') });
-  }
   // Standard changes are pre-approved by their template; normal changes wait for a Change Approver.
   const std = (c) => c.change_model === 'standard';
+  // Who applies an approved normal change that Splunk SOAR opened (PATCHBOT_APPLY_ON_APPROVAL; /changes says which):
+  // PatchBot on the approval itself (true, the default), or Splunk SOAR's apply change action (false).
+  let applyOnApproval = true;
+  const ONCE_APPROVED = { true: 'PatchBot runs it once approved', false: 'Splunk SOAR applies it once approved' };
+  const WAITING_FOR_SOAR = 'approved, waiting for Splunk SOAR to apply it';
+  const fromSoar = (c) => !!c.auto_execute && !std(c);
+  // Approved here and not applied yet: with apply-on-approval off that is the normal state until Splunk SOAR asks.
+  const waitingForSoar = (c) => fromSoar(c) && c.status === 'approved' && !applyOnApproval;
+  function pill(c) {
+    const cls = { awaiting_approval: 'pill-blue', approved: 'pill-ok', rejected: 'pill-deny', closed: 'pill-grey', withdrawn: 'pill-grey' }[c.status] || 'pill-grey';
+    return el('span', { class: 'pb-pill ' + cls, text: waitingForSoar(c) ? WAITING_FOR_SOAR : c.status.replace('_', ' ') });
+  }
   function model(c) {
     return el('div', { class: 'pb-small' },
       el('span', { class: 'pb-pill ' + (std(c) ? 'pill-ok' : 'pill-blue'), text: std(c) ? 'Standard change' : 'Normal change' }), ' ',
@@ -68,9 +77,9 @@
     const noteId = 'note-' + c.id;
     const li = el('li', { id: 'chg-' + c.id, class: 'pb-card', style: 'display:grid;gap:6px' },
       el('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center' },
-        el('b', { text: c.id + ' · ' + c.cve + ' · ' + (c.priority || '') }), pill(c.status)),
+        el('b', { text: c.id + ' · ' + c.cve + ' · ' + (c.priority || '') }), pill(c)),
       model(c),
-      (c.es_requested_by || c.investigation_id) ? el('div', { class: 'pb-small pb-muted', text: 'Opened from Splunk SOAR' + (c.es_requested_by ? ' for ' + c.es_requested_by : '') + (c.investigation_id ? ' · ES investigation ' + c.investigation_id : '') + (c.auto_execute && !std(c) && c.status === 'awaiting_approval' ? ' · PatchBot runs it once approved' : '') }) : null,
+      (c.es_requested_by || c.investigation_id) ? el('div', { class: 'pb-small pb-muted', text: 'Opened from Splunk SOAR' + (c.es_requested_by ? ' for ' + c.es_requested_by : '') + (c.investigation_id ? ' · ES investigation ' + c.investigation_id : '') + (fromSoar(c) && c.status === 'awaiting_approval' ? ' · ' + ONCE_APPROVED[applyOnApproval] : '') }) : null,
       el('div', { class: 'pb-small', text: 'Hosts: ' + c.servers.join(', ') + ' · ' + c.environment + ' · window ' + (c.window_start || '').slice(11, 16) + '–' + (c.window_end || '').slice(11, 16) + ' UTC' }),
       el('div', { class: 'pb-small', text: 'Requested by ' + c.requested_by + ' (' + (c.requester_role || '').replace(/_/g, ' ') + ') for the estate of ' + c.owner }),
       el('div', { class: 'pb-msg', text: c.plan || '' }),

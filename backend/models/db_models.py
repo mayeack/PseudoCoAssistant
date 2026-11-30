@@ -302,7 +302,9 @@ class PatchbotChange(Base):
     decided_at = Column(DateTime, nullable=True)
     decision_note = Column(Text, nullable=True)
     # Splunk-first labs: standard (pre-approved by a template) or normal (Change Board);
-    # auto_execute = an approval runs the queued patches (changes opened from Splunk SOAR).
+    # auto_execute = PatchBot runs the queued patches itself once the change is approved
+    # (changes opened from Splunk SOAR): on the approval, or, with PATCHBOT_APPLY_ON_APPROVAL
+    # off, when Splunk SOAR's apply change asks for them.
     change_model = Column(String, nullable=True)
     template = Column(String, nullable=True)
     auto_execute = Column(Boolean, nullable=True, default=False)
