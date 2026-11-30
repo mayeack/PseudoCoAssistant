@@ -180,7 +180,7 @@ check("Session ID shares the subtitle's row, under New Session",
       'id="sessionId"' not in row1 and "justify-between" in sub_row and sub_row.count("<div") == 1)
 
 # ------------------------------------------------------- PatchBot pages in the picker
-# Change Board and Agentic Patch Ops are pages, not themes (docs/patchbot.md):
+# Change Board, Agentic Patch Ops and Attack Console are pages, not themes (docs/patchbot.md):
 # a separate group whose options open the page and are hidden until
 # server-info says PatchBot serves them here.
 pages = _block(picker, '<optgroup id="themePages"', "</optgroup>")
@@ -191,6 +191,8 @@ check("Change Board opens /change-board-ui",
       '<option value="page:change-board" data-href="/change-board-ui">Change Board</option>' in pages)
 check("Agentic Patch Ops opens /patchbot-ui",
       '<option value="page:patchbot" data-href="/patchbot-ui">Agentic Patch Ops</option>' in pages)
+check("Attack Console opens /attack-ui",
+      '<option value="page:attack-console" data-href="/attack-ui">Attack Console</option>' in pages)
 check("the page entries are not counted as themes", not any(k.startswith("page") for k, _ in options))
 _on_change = _block(CHAT_JS, "function onThemeChange()", "\n}")
 check("choosing a page navigates and keeps the current theme selected",
