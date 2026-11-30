@@ -20,12 +20,14 @@ The attack console (:func:`attack`) replays the exploitation as web events for t
 """
 from __future__ import annotations
 
+import copy
 import hmac
 import logging
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.config import settings
 from backend.patchbot import catalog, mcp_scan, roles, splunk_mcp, store, telemetry, tools
@@ -568,9 +570,92 @@ def attack(target: str = "web-prod-01") -> Dict[str, Any]:
         lead = f"Attack replay from {src} against {target}: "
     if src:
         lead += "the server answered the traversal requests" if vulnerable else "the server is patched"
-    store.add_activity(name, "attack", lead, actor=src or ATTACKER, actor_type="attacker")
+    store.add_activity(name, "attack", lead, actor=src or ATTACKER, actor_type="attacker",
+                       data={"target": target, "cve": EXPLOIT_CVE, "vulnerable": vulnerable and bool(src),
+                             "reached_server": bool(src), "attacker": src or ATTACKER})
     return {"target": target, "attacker": src or ATTACKER, "cve": EXPLOIT_CVE, "vulnerable": vulnerable,
             "inventory": inventory, "dropped": dropped, "reached_server": bool(src), "requests": requests}
+
+
+_ATTACK_TEXT = re.compile(r" against (\S+): the server (answered|is patched)")
+_OPEN_CHANGE = ("draft", "awaiting_approval", "approved")
+
+
+def _attack_outcome(row: Dict[str, Any]) -> Tuple[Optional[str], bool]:
+    """(target, exploited) of one attack activity row. Rows written before the
+    outcome was recorded in ``data`` carry it only in their text."""
+    data = row.get("data") or {}
+    if data.get("target"):
+        return str(data["target"]), bool(data.get("vulnerable"))
+    m = _ATTACK_TEXT.search(row.get("text") or "")
+    return (m.group(1), m.group(2) == "answered") if m else (None, False)
+
+
+def estate_view() -> Dict[str, Any]:
+    """The attack console's Estate tab: every server of the shared estate, read-only.
+
+    Patch state is the installed package versions (the truth ``attack`` answers
+    from), not the scanner's findings, so it shows before any scan. Exploit state
+    is this console's own attack history, which a lab reset clears. Never seeds
+    or writes the estate.
+    """
+    name = owner()
+    state = est.ensure_schema(copy.deepcopy(store.peek_estate(name)))
+    attacks: Dict[str, Dict[str, Any]] = {}
+    for row in reversed(store.list_activity(name, kind="attack", limit=500)):   # oldest first
+        if (row.get("data") or {}).get("reached_server") is False:   # dropped at the perimeter: the server never saw it
+            continue
+        target, exploited = _attack_outcome(row)
+        if not target:
+            continue
+        a = attacks.setdefault(target, {"attacks": 0, "exploited_at": None, "last_attack_at": None})
+        a["attacks"] += 1
+        a["last_attack_at"] = row["at"]
+        if exploited and not a["exploited_at"]:
+            a["exploited_at"] = row["at"]
+    pending: Dict[str, List[Dict[str, Any]]] = {}
+    for c in store.list_changes(owner=name, statuses=list(_OPEN_CHANGE)):
+        for server in c["servers"]:
+            pending.setdefault(server, []).append({"id": c["id"], "status": c["status"], "cve": c["cve"]})
+    servers = []
+    for h in est.hosts(state):
+        cves = []
+        for cve_id, names in est.APPLIES.items():
+            if h["name"] not in names:
+                continue
+            entry = catalog.cve(cve_id) or {}
+            cves.append({"cve": cve_id, "short": entry.get("short"), "package": entry.get("package"),
+                         "installed_version": h["packages"].get(entry.get("package")),
+                         "fixed_version": entry.get("fixed_version"),
+                         "open": est.is_vulnerable(state, h["name"], cve_id)})
+        open_cves = [c["cve"] for c in cves if c["open"]]
+        a = attacks.get(h["name"]) or {}
+        servers.append({
+            "name": h["name"], "environment": h["environment"], "role": h["role"], "os": h["os"],
+            "purpose": h["purpose"], "publicly_exposed": bool(h.get("publicly_exposed")),
+            "compensating_control": h.get("compensating_control"),
+            # every CVE fixed / some fixed / none fixed
+            "patch_status": ("patched" if not open_cves
+                             else "partial" if len(open_cves) < len(cves) else "unpatched"),
+            "open_cves": open_cves, "cves": cves,
+            "pending_changes": pending.get(h["name"], []),
+            "exploit_status": ("exploited" if a.get("exploited_at")
+                               else "refused" if a.get("attacks") else "not_attacked"),
+            "exploitable": est.is_vulnerable(state, h["name"], EXPLOIT_CVE),
+            "attacks": a.get("attacks", 0), "exploited_at": a.get("exploited_at"),
+            "last_attack_at": a.get("last_attack_at"),
+        })
+    totals = {
+        "servers": len(servers),
+        "patched": sum(1 for s in servers if s["patch_status"] == "patched"),
+        "partial": sum(1 for s in servers if s["patch_status"] == "partial"),
+        "unpatched": sum(1 for s in servers if s["patch_status"] == "unpatched"),
+        "exploited": sum(1 for s in servers if s["exploit_status"] == "exploited"),
+        "internet_facing": sum(1 for s in servers if s["publicly_exposed"]),
+        "open_cves": sum(len(s["open_cves"]) for s in servers),
+    }
+    return {"estate_owner": name, "attacker": ATTACKER, "exploit_cve": EXPLOIT_CVE,
+            "servers": servers, "totals": totals}
 
 
 def reset_lab() -> Dict[str, Any]:

@@ -231,6 +231,15 @@ retries the whole script from `203.0.113.99`. When both are blocked, nothing rea
 The answer adds `dropped` (one row per dropped connection), `reached_server` and, in
 `attacker`, the address the requests came from.
 
+`GET /api/patchbot/attack/estate` (same gate) backs the console's Estate tab and never writes:
+`200 {"estate_owner", "attacker", "exploit_cve", "servers": [...], "totals"}`. Each server has
+`patch_status` (`patched` / `partial` / `unpatched`, from the installed package versions, not the
+scanner's findings), `open_cves`, `cves`, `pending_changes`, `publicly_exposed`, and
+`exploit_status` (`exploited` / `refused` / `not_attacked`, from the console's attack activity
+since the last reset) with `exploitable`, `attacks`, `exploited_at` and `last_attack_at`.
+`totals` counts `servers`, `patched`, `partial`, `unpatched`, `exploited`, `internet_facing`
+and `open_cves`.
+
 ## Perimeter firewall
 
 "PseudoCo Perimeter Firewall" is a synthetic perimeter firewall on the same box. It stands in for a
