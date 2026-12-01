@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings code — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>Settings code and the credential routes</h1>
+<p>PseudoCo Assistant has two gates. The <strong>room access key</strong> (<code>ACCESS_KEY</code>) lets an audience into the demo. The <strong>Settings code</strong> (<code>SETTINGS_ACCESS_CODE</code>) is a second, separate secret for the presenter. Since 4.28.0 it guards the routes that edit or read credentials, not only the Settings page.</p>
+<h2>What the Settings code guards</h2>
+<p>On a host with a Settings code, these routes need <strong>Settings access</strong> as well as the room key:</p>
+<table>
+<thead><tr><th>Route</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td><code>PUT /api/settings</code></td><td>Moves the log directory</td></tr>
+<tr><td><code>PUT /api/settings/integration-creds</code></td><td>AI Defense, Splunk Observability Cloud, Agent Observability and NeMo credentials, including the Agent Control switch</td></tr>
+<tr><td><code>PUT /api/settings/provider-creds</code></td><td>Model provider keys and base URLs</td></tr>
+<tr><td><code>PUT /api/settings/ai-provider</code> with <code>fields</code></td><td>The same credentials, through the provider switch</td></tr>
+<tr><td>Every <code>/api/hec/*</code> route, reads included</td><td>Reads list destination URLs and <code>token_last4</code>; <code>/test</code> sends the stored token</td></tr>
+<tr><td><code>/settings-ui</code></td><td>The Settings page itself</td></tr>
+<tr><td><code>/trust-console-ui</code> and its API</td><td>The AI Trust Console (<code>docs/trust-console.md</code>)</td></tr>
+</tbody>
+</table>
+<p>The room key alone gets <strong>403</strong> with this message, which names the header to send:</p>
+<pre><code>{"detail": "Settings access required: unlock Settings at /settings-login in this browser, or send this host's Settings code in the X-Settings-Code header (presenter scripts read it from PSEUDOCO_SETTINGS_CODE)."}</code></pre>
+<p>These stay on the room key, because the chat page and the presenter scripts drive them: <code>PUT /api/settings/ai-provider</code> without <code>fields</code> (the provider and model switch), <code>emit-model</code>, <code>mcp-thrash</code>, <code>demo-controls</code>, <code>blueprint</code>, and the reads the chat page makes (<code>GET /api/settings/*</code>, <code>/api/server-info</code>).</p>
+<h2>Two ways in</h2>
+<ul>
+<li><strong>A browser:</strong> unlock Settings at <code>/settings-login</code>. The <code>md_settings</code> cookie then opens the Settings page, the credential routes and the AI Trust Console.</li>
+<li><strong>A script:</strong> send the code in an <code>X-Settings-Code</code> header, beside the room key. The app compares it in constant time, on bytes. The header does not open the AI Trust Console; only the cookie does.</li>
+</ul>
+<p>Presenter scripts read the code from the <code>PSEUDOCO_SETTINGS_CODE</code> environment variable and send the header only when it is set, and only to the routes above. The Lab 5 setup tool reads each box's own <code>SETTINGS_ACCESS_CODE</code> from its <code>.env</code> over SSH, and falls back to <code>PSEUDOCO_SETTINGS_CODE</code>.</p>
+<h2>A host without a Settings code</h2>
+<p>With no <code>SETTINGS_ACCESS_CODE</code> (or one under 12 characters), the credential routes stay on the room key, as they were before 4.28.0. Older Splunk Show boxes have no code, and presenter scripts seed their HEC through this API. The app logs one warning at startup. The Settings page and the AI Trust Console stay locked on such a host.</p>
+<p>To turn the gate on, generate a code with <code>venv/bin/python scripts/settings_code.py --restart</code>. Never type one by hand, and never put one in source, a commit or a doc.</p>
+<h2>A stored secret never follows a new destination</h2>
+<p>A save that would send a stored secret somewhere new must carry that secret again in the same request, or it is refused with 422 and nothing is written:</p>
+<table>
+<thead><tr><th>Secret</th><th>Its destination</th></tr></thead>
+<tbody>
+<tr><td>A HEC destination's token</td><td>The destination's <code>url</code>, and <code>verify_tls</code> turned off</td></tr>
+<tr><td>AI Defense API key</td><td>The endpoint override, or the region while no override is set</td></tr>
+<tr><td>AO control token (or the API token it falls back to)</td><td>The Agent Observability realm</td></tr>
+<tr><td>Agent Control API key</td><td>The Agent Control console URL</td></tr>
+<tr><td>OpenAI API key</td><td>The OpenAI base URL</td></tr>
+</tbody>
+</table>
+<p>The fields that name a host are validated too: both realms match <code>^[a-z0-9]+$</code>, the AI Defense region <code>^[a-z0-9-]+$</code>, and the AI Defense endpoint and Agent Control console URL must be https URLs with no credentials, query or fragment.</p>
+<p>The log directory must be <code>logs/</code> or a folder inside it. A value stored before 4.28.0 that points elsewhere is ignored at startup (the app logs to <code>logs/</code>).</p>
+<h2>The Settings page is served by its route only</h2>
+<p>The page lives in <code>backend/pages/settings.html</code>, outside <code>frontend/</code>, which the app mounts at <code>/static</code>. <code>/settings-ui</code> is its only door. Its script, <code>/static/js/settings.js</code>, is still public: it holds no secret, and every call it makes is gated.</p>
+<h2>The chat page's model controls</h2>
+<p>The <strong>Provider</strong>, <strong>Model</strong> and <strong>Static emission</strong> dropdowns on <code>/app</code> change the model for everyone on the box. They are hidden until <code>GET /api/server-info</code> reports <code>settings_access: true</code> for this browser: it unlocked Settings, or the host has no Settings code. Their routes stay on the room key, so presenter scripts keep working.</p>
+<h2>Related hardening in 4.28.0</h2>
+<ul>
+<li><strong>Room-key cookie.</strong> <code>md_access</code> is now <code>v2.&lt;issued&gt;.&lt;hmac&gt;</code>: an HMAC-SHA256, under a server secret, of the access key's hash and the issue time. It is refused after 12 hours, if re-dated, or after the key changes. It is Secure when the browser came over https, including through the tunnel. The secret is 32 random bytes in <code>.access-cookie-secret</code> (mode 0600, gitignored), so a restart signs nobody out and deleting the file signs everyone out. The old sha256 cookie is not accepted: after the upgrade every browser signs in once more.</li>
+<li><strong>Published without a key.</strong> A host with <code>PUBLIC_BASE_URL</code> set and no <code>ACCESS_KEY</code> answers every request with 503 and logs why at startup.</li>
+<li><strong>API pages.</strong> With an <code>ACCESS_KEY</code>, <code>/docs</code>, <code>/redoc</code> and <code>/openapi.json</code> are off. Local development without a key keeps them.</li>
+<li><strong>Duo sign-in starts.</strong> 200 per username per 5 minutes, and 10 per browser, keyed on a random cookie (never the IP: a room shares one NAT). The pending table holds every start the budgets allow and never evicts a live one.</li>
+</ul>
+<h2>Files</h2>
+<table>
+<thead><tr><th>File</th><th>Role</th></tr></thead>
+<tbody>
+<tr><td><code>backend/middleware/settings_gate.py</code></td><td>The code, its cookie, the header and <code>require_settings_access</code></td></tr>
+<tr><td><code>backend/routers/settings.py</code></td><td>The credential routes and <code>settings_access</code> in <code>/api/server-info</code></td></tr>
+<tr><td><code>backend/settings_store.py</code></td><td>Field validation, the secret-destination rules, the log directory</td></tr>
+<tr><td><code>backend/pages/settings.html</code></td><td>The Settings page, served only by <code>/settings-ui</code></td></tr>
+<tr><td><code>backend/middleware/access_key.py</code></td><td>The room key, its signed cookie and the published-host refusal</td></tr>
+<tr><td><code>scripts/settings_code.py</code></td><td>Generates or rotates the code in <code>.env</code></td></tr>
+<tr><td><code>tests/test_settings_code.py</code>, <code>tests/test_api.py</code>, <code>tests/test_integration_settings.py</code>, <code>tests/test_access_gate.py</code>, <code>tests/test_duo_signin.py</code></td><td>The checks</td></tr>
+</tbody>
+</table>
+</body>
+</html>
