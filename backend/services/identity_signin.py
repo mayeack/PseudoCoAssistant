@@ -8,16 +8,24 @@ talks to Duo itself. backend/routers/identity_auth.py is the only caller.
 The flow, and the rules that keep it honest:
 
 - ``begin(username)`` normalizes the username, checks it against
-  ``IDENTITY_ALLOWED_USERS``, then rate-limits it **per username** (never per
-  IP: a room signs in from behind one NAT), and returns Duo's prompt URL plus
-  a fresh state. The allowlist comes first, so a name that is not on it never
-  takes a rate slot, and the per-username table (bounded, least recently used
-  evicted first) only ever holds allowlisted names: no flood of made-up names
-  can push a real user's spent budget out of it.
+  ``IDENTITY_ALLOWED_USERS``, then rate-limits it **per browser** and **per
+  username** (never per IP: a room signs in from behind one NAT), and returns
+  Duo's prompt URL plus a fresh state. The allowlist comes first, so a name
+  that is not on it never takes a rate slot, and the per-username table
+  (bounded, least recently used evicted first) only ever holds allowlisted
+  names: no flood of made-up names can push a real user's spent budget out of
+  it. The per-browser cap (``BROWSER_LIMIT_STARTS``, keyed on a random cookie
+  the route sets the first time, ``browser``) comes before the per-username
+  budget, so one browser looping on a shared persona spends at most its own
+  cap of that persona's budget (SEC-04). A start counts when it is taken and
+  stays counted, even if it then fails. The pending table holds every start
+  the budgets allow (``_pending_capacity``) and never evicts a live entry: a
+  flood is refused, it cannot push a started sign-in out.
   Its refusals, in order: the ``duo_signin`` gate closed (``unavailable``,
   never audited, so with Duo sign-in off nothing here writes an identity
   event), a cross-site post (``bad_origin``), a malformed name, a name not on
-  the allowlist, the rate limit. A refusal's audit event names the user only
+  the allowlist, the per-browser cap, the per-username budget, a full pending
+  table (each of the last three ``rate_limited``). A refusal's audit event names the user only
   once the name has matched the allowlist: anything else typed into the
   Username box (a passcode, a bypass code, a password) is never written
   anywhere. A refusal that takes no rate slot is audited at most once per
@@ -139,10 +147,15 @@ class SigninError(Exception):
 STATE_TTL_S = 300.0
 #: Sign-in starts per username per window. Per username, never per IP: a room
 #: signs in from behind one NAT, so a per-IP budget would lock the whole room
-#: out. 30 in 5 minutes lets a room of about 30 start one sign-in each as one
-#: shared persona; a script hammering one name is stopped.
-RATE_LIMIT_STARTS = 30
+#: out. Well above a room (SEC-04): 30 attendees signing in as one shared
+#: persona, each retrying a few times, stay far inside 200 in 5 minutes. Up to
+#: 4.27 it was 30, which one attendee's loop (or a busy room) used up.
+RATE_LIMIT_STARTS = 200
 RATE_LIMIT_WINDOW_S = 300.0
+#: Sign-in starts per browser per window: the browser is a random cookie
+#: (``identity_auth.BROWSER_COOKIE``), never an IP. Ten is plenty for one
+#: human's retries and stops one browser from spending a shared persona's budget.
+BROWSER_LIMIT_STARTS = 10
 #: Deadline for one Duo call (the code exchange) and for one health check.
 DUO_CALL_TIMEOUT_S = 10.0
 HEALTH_TIMEOUT_S = 15.0
@@ -152,8 +165,15 @@ DUO_HTTP_TIMEOUT: Tuple[float, float] = (5.0, 10.0)
 HEALTH_INTERVAL_S = 300.0
 HEALTH_RETRY_S = 60.0
 _DUO_CALL_SLOTS = 4
+#: Floor and ceiling of the pending table (``_pending_capacity``).
 _PENDING_MAX = 1024
+_PENDING_CEILING = 100_000
 _RATE_KEYS_MAX = 4096
+#: Per-browser rate state: a flood of fresh cookies evicts the least recently
+#: used browsers (resetting only their cap; the per-username budget still holds).
+_BROWSER_KEYS_MAX = 8192
+#: What a browser cookie looks like (``new_browser_id``); anything else is replaced.
+BROWSER_ID_RE = re.compile(r"[A-Za-z0-9_-]{22,64}")
 _USERNAME_MAX = 128
 # A Duo username after normalization (identity_store.normalize_username).
 _USERNAME_RE = re.compile(r"[a-z0-9][a-z0-9._@+-]{0,127}")
@@ -180,6 +200,9 @@ _pending: "OrderedDict[str, PendingSignin]" = OrderedDict()
 # Per-username rate state, least recently used first (evicted one at a time).
 _starts: "OrderedDict[str, Deque[float]]" = OrderedDict()
 _rate_refusal_logged: "OrderedDict[str, float]" = OrderedDict()
+# Per-browser start times and when each browser's refusal was last audited.
+_browser_starts: "OrderedDict[str, Deque[float]]" = OrderedDict()
+_browser_refusal_logged: "OrderedDict[str, float]" = OrderedDict()
 # When each refusal that takes no rate slot was last audited, by "reason:name"
 # (the name only for an allowlisted one): bounded like the tables above.
 _refusals_logged: "OrderedDict[str, float]" = OrderedDict()
@@ -486,14 +509,27 @@ def _state_key(state: str) -> str:
     return hashlib.sha256(state.encode("utf-8")).hexdigest()
 
 
-def _remember(state: str, pending: PendingSignin) -> None:
+def _pending_capacity() -> int:
+    """Room for every start the per-username budgets allow at once (twice
+    over, for the edge of the window), at least ``_PENDING_MAX``: allowlisted
+    starts alone can then never fill the table."""
+    names = len(settings.identity_allowed_users_set)
+    return min(_PENDING_CEILING, max(_PENDING_MAX, 2 * RATE_LIMIT_STARTS * max(1, names)))
+
+
+def _remember(state: str, pending: PendingSignin) -> bool:
+    """Keep a started sign-in. False when the table is full of live entries:
+    a live entry is never evicted, so no flood can push a started sign-in
+    out (its callback would then fail ``state_expired``)."""
     now = time.monotonic()
+    capacity = _pending_capacity()
     with _lock:
         for key in [k for k, p in _pending.items() if now - p.created > STATE_TTL_S]:
             del _pending[key]
-        while len(_pending) >= _PENDING_MAX:
-            _pending.popitem(last=False)
+        if len(_pending) >= capacity:
+            return False
         _pending[_state_key(state)] = pending
+        return True
 
 
 def _take(state: str) -> Optional[PendingSignin]:
@@ -533,6 +569,43 @@ def _take_rate_slot(username: str) -> Tuple[bool, bool]:
         return False, first
 
 
+def new_browser_id() -> str:
+    """A fresh random browser id for the per-browser cap's cookie."""
+    return secrets.token_urlsafe(24)
+
+
+def valid_browser_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(BROWSER_ID_RE.fullmatch(value))
+
+
+def _take_browser_slot(browser: str) -> Tuple[bool, bool]:
+    """``(allowed, audit)`` for one browser's start, like ``_take_rate_slot``:
+    at most ``BROWSER_LIMIT_STARTS`` per ``RATE_LIMIT_WINDOW_S``, and only the
+    first refusal in each window is audited."""
+    now = time.monotonic()
+    with _lock:
+        starts = _browser_starts.get(browser)
+        if starts is None:
+            while len(_browser_starts) >= _BROWSER_KEYS_MAX:
+                _browser_starts.popitem(last=False)
+            starts = _browser_starts[browser] = deque()
+        else:
+            _browser_starts.move_to_end(browser)
+        while starts and now - starts[0] > RATE_LIMIT_WINDOW_S:
+            starts.popleft()
+        if len(starts) < BROWSER_LIMIT_STARTS:
+            starts.append(now)
+            return True, True
+        logged = _browser_refusal_logged.get(browser)
+        first = logged is None or now - logged > RATE_LIMIT_WINDOW_S
+        if first:
+            _browser_refusal_logged[browser] = now
+            _browser_refusal_logged.move_to_end(browser)
+            while len(_browser_refusal_logged) > _BROWSER_KEYS_MAX:
+                _browser_refusal_logged.popitem(last=False)
+        return False, first
+
+
 def _first_refusal(code: str, name: Optional[str]) -> bool:
     """Whether a refusal that takes no rate slot (``bad_origin``,
     ``invalid_username``, ``not_allowed``) writes an audit event: only the
@@ -557,14 +630,17 @@ def reset() -> None:
         _starts.clear()
         _rate_refusal_logged.clear()
         _refusals_logged.clear()
+        _browser_starts.clear()
+        _browser_refusal_logged.clear()
 
 
 # --------------------------------------------------------------------------- the flow
 def begin(username: Any, *, client_address: Optional[str] = None,
-          cross_site: bool = False) -> Tuple[str, str]:
+          cross_site: bool = False, browser: Optional[str] = None) -> Tuple[str, str]:
     """Start a sign-in. Returns ``(Duo prompt URL, state)``; the caller binds
     the state to this browser with the state cookie. Raises ``SigninError``
     (``cross_site``: the route found the post came from another site's page;
+    ``browser``: the per-browser cookie's id, which the route always passes;
     the refusals and their audit rules are in the module docstring)."""
     name = identity_store.normalize_username(username)[:_USERNAME_MAX + 1]
     if not gate().get("enabled"):
@@ -579,6 +655,10 @@ def begin(username: Any, *, client_address: Optional[str] = None,
     # The allowlist first: a name that is not on it never takes a rate slot.
     if listed is None:
         raise SigninError(NOT_ALLOWED, audit=_first_refusal(NOT_ALLOWED, None))
+    if browser is not None:
+        allowed, audit = _take_browser_slot(browser)
+        if not allowed:
+            raise SigninError(RATE_LIMITED, name, audit=audit)
     allowed, audit = _take_rate_slot(name)
     if not allowed:
         raise SigninError(RATE_LIMITED, name, audit=audit)
@@ -602,8 +682,10 @@ def begin(username: Any, *, client_address: Optional[str] = None,
     if not isinstance(url, str) or not url.startswith(f"https://{settings.duo_api_host}/"):
         logger.warning("Duo prompt URL is not on DUO_API_HOST; refused")
         raise SigninError(FAILED, name)
-    _remember(state, PendingSignin(username=name, nonce=nonce, created=time.monotonic(),
-                                   client_address=client_address))
+    if not _remember(state, PendingSignin(username=name, nonce=nonce, created=time.monotonic(),
+                                          client_address=client_address)):
+        logger.warning("Duo sign-in refused: the pending table is full")
+        raise SigninError(RATE_LIMITED, name, audit=_first_refusal("pending_full", None))
     return url, state
 
 

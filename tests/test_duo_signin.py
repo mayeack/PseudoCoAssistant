@@ -51,6 +51,9 @@ settings.database_url = f"sqlite:///{os.path.join(_TMP, 'signin.db')}"
 settings.debug = False
 KEY = "duo-signin-test-access-key"
 settings.access_key = KEY
+# No Settings code, whatever .env holds: the probes below (e.g. /api/hec/stats)
+# test the identity middleware, not the credential routes' second gate.
+settings.settings_access_code = ""
 settings.prewarm_llm = False
 settings.hec_host = ""
 for _rate in ("pii_injection_rate", "toxic_injection_rate", "hallucination_injection_rate",
@@ -1699,6 +1702,80 @@ def test_rate_limit_order_and_eviction() -> None:
         signin.reset()
 
 
+def test_browser_cap() -> None:
+    print("rate limit: a per-browser cap (cookie, never IP) in front of a per-username budget well above a room")
+    signin.reset()
+    check("the budgets: 200 starts per username and 10 per browser in 5 minutes (SEC-04)",
+          signin.RATE_LIMIT_STARTS == 200 and signin.BROWSER_LIMIT_STARTS == 10
+          and signin.RATE_LIMIT_WINDOW_S == 300.0)
+    c = client()
+    r = start(c, "victim.user")
+    bc = cookie_header(r, identity_auth.BROWSER_COOKIE)
+    a = attrs(bc)
+    check("the first start sets the browser cookie: random, Secure, HttpOnly, SameSite=Lax, Path=/auth/duo/, a day",
+          bc.startswith(identity_auth.BROWSER_COOKIE + "=") and "secure" in a and "httponly" in a
+          and "samesite=lax" in a and "path=/auth/duo/" in a and f"max-age={24 * 3600}" in a
+          and signin.valid_browser_id(bc.split(";")[0].split("=", 1)[1]), bc)
+    check("it is not set again while the browser keeps it",
+          not cookie_header(start(c, "victim.user"), identity_auth.BROWSER_COOKIE))
+    for _ in range(signin.BROWSER_LIMIT_STARTS - 2):
+        start(c, "victim.user")
+    n_fail = len(_audits("identity_signin_failure"))
+    r11, r12 = start(c, "victim.user"), start(c, "nina.osei")
+    check("the 11th start from one browser -> rate_limited, whatever the name",
+          location(r11) == location(r12) == "/login/duo?error=rate_limited", f"{location(r11)} {location(r12)}")
+    new = _audits("identity_signin_failure")[n_fail:]
+    check("only the browser's first refusal in the window is audited", len(new) == 1, str(new)[:300])
+    check("a refused browser start takes no per-username slot",
+          len(signin._starts.get("victim.user", ())) == signin.BROWSER_LIMIT_STARTS
+          and "nina.osei" not in signin._starts, str({k: len(v) for k, v in signin._starts.items()}))
+    check("another browser (same room, same IP) still signs in as the same persona",
+          location(start(client(), "victim.user")).startswith(f"https://{API_HOST}/"))
+    r = c.post("/auth/duo/start", data={"username": "victim.user"},
+               headers={**H, "Cookie": f"{identity_auth.BROWSER_COOKIE}=bad!id"}, follow_redirects=False)
+    nb = cookie_header(r, identity_auth.BROWSER_COOKIE)
+    check("a malformed browser cookie is replaced by a fresh id (and that browser starts afresh)",
+          location(r).startswith(f"https://{API_HOST}/") and signin.valid_browser_id(nb.split(";")[0].split("=", 1)[1]), nb)
+
+    signin.reset()
+    ok = 0
+    for _ in range(30):                       # a room of 30 behind one NAT, as one persona
+        cc = client()
+        ok += sum(location(start(cc, "victim.user")).startswith(f"https://{API_HOST}/") for _ in range(3))
+    check("a room of 30 browsers, each retrying twice, all reach Duo as one persona (90 starts)", ok == 90, str(ok))
+    signin.reset()
+
+
+def test_pending_table_not_evictable() -> None:
+    print("pending sign-ins: room for every start the budgets allow, and never evicted by a flood")
+    signin.reset()
+    names = len(settings.identity_allowed_users_set)
+    check("capacity covers every allowlisted name's whole budget, twice over",
+          signin._pending_capacity() >= 2 * signin.RATE_LIMIT_STARTS * names
+          and signin._pending_capacity() >= signin._PENDING_MAX, str(signin._pending_capacity()))
+    saved = signin._pending_capacity
+    signin._pending_capacity = lambda: 3
+    try:
+        states = []
+        for _ in range(3):
+            r = start(client(), "nina.osei")
+            states.append(FakeDuo.issued[-1]["state"])
+            check("a start within capacity reaches Duo", location(r).startswith(f"https://{API_HOST}/"))
+        r = start(client(), "avery.kim")
+        check("a full table refuses the next start (rate_limited) instead of evicting one",
+              location(r) == "/login/duo?error=rate_limited", location(r))
+        check("...and every started sign-in is still pending",
+              all(signin._state_key(st) in signin._pending for st in states))
+        check("...and the refused start stays counted against its name",
+              len(signin._starts.get("avery.kim", ())) == 1)
+        _set_pending_age(states[0], signin.STATE_TTL_S + 1)
+        check("an expired entry makes room again",
+              location(start(client(), "avery.kim")).startswith(f"https://{API_HOST}/"))
+    finally:
+        signin._pending_capacity = saved
+        signin.reset()
+
+
 def test_hung_call_releases_slot() -> None:
     print("a Duo call that never returns gives its slot back at its deadline")
     release = threading.Event()
@@ -2518,6 +2595,8 @@ def main() -> int:
         test_debug_log_redaction()
         test_redaction_rules()
         test_rate_limit_order_and_eviction()
+        test_browser_cap()
+        test_pending_table_not_evictable()
         test_hung_call_releases_slot()
         test_health_timer()
         test_ca_bundle()
