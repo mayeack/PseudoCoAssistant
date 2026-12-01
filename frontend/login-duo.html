@@ -107,6 +107,7 @@
     </div>
 
     <form method="POST" action="/auth/duo/start">
+      <input type="hidden" name="next" value="__SIGNIN_NEXT__">
       <label for="username">Username</label>
       <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none"
              spellcheck="false" maxlength="128" required autofocus __DUO_SIGNIN_DISABLED__>

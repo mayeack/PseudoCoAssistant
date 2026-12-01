@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attack console · PseudoCo Assistant</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --line: #2b3240; --fg: #e6edf3; --muted: #9aa4b2;
+          --red: #ff6b6b; --amber: #f0b45a; --green: #5fd39a; --accent: #ff7a59;
+          --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+          --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Arial, sans-serif; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); }
+  header b { font-size: 15px; } header b span { color: var(--accent); }
+  main { max-width: 920px; margin: 0 auto; padding: 16px 20px 48px; display: grid; gap: 16px;
+         grid-template-columns: minmax(0, 1fr); }
+  /* minmax(0, 1fr): the estate table scrolls inside its card instead of widening the page */
+  .panel { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); } .panel[hidden] { display: none; }
+  h1 { font-size: 24px; margin: 0; } p { color: var(--muted); line-height: 1.55; margin: 6px 0 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  label { color: var(--muted); font-size: 13px; }
+  select, button { font: inherit; border-radius: 8px; border: 1px solid var(--line); padding: 8px 12px;
+                   background: #0f141b; color: var(--fg); }
+  button.go { background: var(--accent); border-color: var(--accent); color: #1b0d07; font-weight: 700; cursor: pointer; }
+  button.go:disabled { opacity: .6; cursor: progress; }
+  .term { font-family: var(--mono); font-size: 12.5px; line-height: 1.55; background: #05080c; border-radius: 8px;
+          padding: 14px; min-height: 180px; white-space: pre-wrap; word-break: break-all; overflow-x: auto; }
+  .cmd { color: var(--fg); } .ok { color: var(--green); } .bad { color: var(--red); } .dim { color: var(--muted); }
+  .warn { color: var(--amber); }
+  .note { font-size: 12.5px; }
+
+  /* tabs */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+  .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+                 padding: 8px 14px 9px; margin-bottom: -1px; color: var(--muted); font-weight: 600; cursor: pointer; }
+  .tabs button:hover { color: var(--fg); }
+  .tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); }
+  .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+  /* estate */
+  .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .stat b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .stat span { color: var(--muted); font-size: 12.5px; }
+  .stat.bad b { color: var(--red); } .stat.warn b { color: var(--amber); } .stat.ok b { color: var(--green); }
+  .tablewrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 10px 8px;
+       border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  tr.exploited td:first-child { box-shadow: inset 3px 0 var(--red); }
+  .host { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+  .sub { color: var(--muted); font-size: 12px; margin-top: 3px; line-height: 1.4; }
+  .sub.warn { color: var(--amber); }
+  .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+          white-space: nowrap; border: 1px solid transparent; }
+  .pill.bad { color: var(--red); background: rgba(255, 107, 107, .12); border-color: rgba(255, 107, 107, .35); }
+  .pill.warn { color: var(--amber); background: rgba(240, 180, 90, .12); border-color: rgba(240, 180, 90, .35); }
+  .pill.ok { color: var(--green); background: rgba(95, 211, 154, .12); border-color: rgba(95, 211, 154, .35); }
+  .pill.dim { color: var(--muted); background: #0f141b; border-color: var(--line); }
+  .cves { display: flex; flex-wrap: wrap; gap: 4px; }
+  .cve { font-family: var(--mono); font-size: 11.5px; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line);
+         white-space: nowrap; cursor: default; }
+  .cve.open { color: var(--red); border-color: rgba(255, 107, 107, .45); }
+  .cve.fixed { color: var(--muted); text-decoration: line-through; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+  @media (max-width: 640px) {
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    main { padding-left: 16px; padding-right: 16px; }
+  }
+</style>
+</head>
+<body>
+<header><b>PseudoCo Assistant · <span>Attack console</span></b><span class="dim note">Lab 1 · simulated</span></header>
+<main>
+  <nav class="tabs" role="tablist" aria-label="Attack console views">
+    <button type="button" role="tab" id="tab-attack" aria-controls="panel-attack" aria-selected="true">Attack</button>
+    <button type="button" role="tab" id="tab-estate" aria-controls="panel-estate" aria-selected="false" tabindex="-1">Estate</button>
+  </nav>
+
+  <div class="panel" id="panel-attack" role="tabpanel" aria-labelledby="tab-attack">
+    <section>
+      <h1>You are the attacker</h1>
+      <p>Send a known exploit for Apache HTTP Server path traversal (CVE-2021-41773) to a PseudoCo web server
+         from an outside address. A vulnerable server answers; a patched one refuses. Splunk sees every request.</p>
+    </section>
+    <section class="card">
+      <div class="row">
+        <label for="target">Target</label>
+        <select id="target"><option value="web-prod-01">web-prod-01 (internet-facing)</option></select>
+        <button type="button" class="go" id="launch">Launch the exploit</button>
+      </div>
+    </section>
+    <section class="card"><div class="term" id="term" aria-live="polite"><span class="dim">Waiting. Choose the target and launch the exploit.</span></div></section>
+  </div>
+
+  <div class="panel" id="panel-estate" role="tabpanel" aria-labelledby="tab-estate" hidden>
+    <section>
+      <h1>The estate</h1>
+      <p>Every server in the shared PatchBot estate, read live: what is still unpatched, what is reachable from
+         the internet, and what this console has exploited. A patch from PatchBot or the Change Board shows up
+         here within a few seconds.</p>
+    </section>
+    <section class="stats" id="stats" aria-label="Estate totals"></section>
+    <section class="card">
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Server</th><th>Exposure</th><th>Patch status</th><th>Exploit status</th><th>CVEs</th></tr></thead>
+          <tbody id="estateRows"><tr><td colspan="5" class="dim">Loading the estate…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="legend note dim">
+      <span><b class="bad">Exploited</b>: this console's exploit got an answer (read files, ran commands) since the last lab reset. Patching closes the hole; it does not undo the compromise.</span>
+      <span><b>Refused</b>: attacked, but already patched.</span>
+      <span><b class="warn">Exploitable</b>: still on the vulnerable httpd, so the exploit would work.</span>
+      <span><b class="warn">Partly patched</b>: some of the server's CVEs are fixed, others are still open.</span>
+      <span id="estateUpdated"></span>
+    </section>
+  </div>
+
+</main>
+<script>
+(function () {
+  'use strict';
+
+  // ------------------------------------------------------------------ tabs
+  const TABS = ['attack', 'estate'];
+  let current = 'attack';
+  let poll = null;
+
+  function select(name, focus) {
+    current = name;
+    for (const t of TABS) {
+      const tab = document.getElementById('tab-' + t);
+      const on = t === name;
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+      document.getElementById('panel-' + t).hidden = !on;
+      if (on && focus) tab.focus();
+    }
+    history.replaceState(null, '', name === 'estate' ? '#estate' : location.pathname + location.search);
+    clearInterval(poll); poll = null;
+    if (name === 'estate') { loadEstate(); poll = setInterval(() => { if (!document.hidden) loadEstate(); }, 10000); }
+  }
+  for (const t of TABS) document.getElementById('tab-' + t).addEventListener('click', () => select(t));
+  document.querySelector('.tabs').addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const i = TABS.indexOf(current) + (e.key === 'ArrowRight' ? 1 : -1);
+    select(TABS[(i + TABS.length) % TABS.length], true);
+    e.preventDefault();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && current === 'estate') loadEstate(); });
+  window.addEventListener('hashchange', () => select(location.hash === '#estate' ? 'estate' : 'attack'));
+
+  // ------------------------------------------------------------------ estate
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function when(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    const sameDay = d.toDateString() === new Date().toDateString();
+    return sameDay ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                   : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+  const CHANGE_STATUS = { draft: 'drafted', awaiting_approval: 'awaiting approval', approved: 'approved, not run yet' };
+
+  function stat(value, label, tone) {
+    const s = el('div', 'stat' + (tone ? ' ' + tone : ''));
+    s.append(el('b', null, String(value)), el('span', null, label));
+    return s;
+  }
+
+  function renderEstate(data) {
+    const t = data.totals || {};
+    const need = (t.partial || 0) + (t.unpatched || 0);
+    document.getElementById('stats').replaceChildren(
+      stat(t.servers || 0, 'servers'),
+      stat(t.patched || 0, 'fully patched', t.patched ? 'ok' : null),
+      stat(need, 'need patching', need ? 'warn' : 'ok'),
+      stat(t.exploited || 0, 'exploited', t.exploited ? 'bad' : null),
+      stat(t.open_cves || 0, 'open CVEs', t.open_cves ? 'warn' : 'ok'));
+
+    const rows = (data.servers || []).map((s) => {
+      const tr = el('tr', s.exploit_status === 'exploited' ? 'exploited' : null);
+
+      const host = el('td');
+      host.append(el('div', 'host', s.name),
+                  el('div', 'sub', s.purpose + ' · ' + s.environment),
+                  el('div', 'sub', s.os));
+
+      const exp = el('td');
+      exp.append(el('span', 'pill ' + (s.publicly_exposed ? 'warn' : 'dim'), s.publicly_exposed ? 'Internet-facing' : 'Internal'));
+      if (s.compensating_control) exp.append(el('div', 'sub', 'Control: ' + s.compensating_control));
+
+      const patch = el('td');
+      const total = (s.cves || []).length;
+      if (s.patch_status === 'patched') {
+        patch.append(el('span', 'pill ok', 'Patched'));
+        patch.append(el('div', 'sub', total === 1 ? '1 CVE fixed' : 'all ' + total + ' CVEs fixed'));
+      } else {
+        patch.append(s.patch_status === 'partial' ? el('span', 'pill warn', 'Partly patched') : el('span', 'pill bad', 'Unpatched'));
+        patch.append(el('div', 'sub', s.open_cves.length + ' of ' + total + ' CVE' + (total === 1 ? '' : 's') + ' open'));
+      }
+      for (const c of s.pending_changes || []) {
+        patch.append(el('div', 'sub', c.id + ' ' + (CHANGE_STATUS[c.status] || c.status)));
+      }
+
+      const xp = el('td');
+      if (s.exploit_status === 'exploited') {
+        xp.append(el('span', 'pill bad', 'Exploited'));
+        xp.append(el('div', 'sub', 'first at ' + when(s.exploited_at) + ' · ' + s.attacks + ' attack' + (s.attacks === 1 ? '' : 's')));
+      } else if (s.exploit_status === 'refused') {
+        xp.append(el('span', 'pill dim', 'Refused'));
+        xp.append(el('div', 'sub', s.attacks + ' attack' + (s.attacks === 1 ? '' : 's') + ', last at ' + when(s.last_attack_at)));
+      } else {
+        xp.append(el('span', 'pill dim', 'Not exploited'));
+      }
+      if (s.exploitable) {
+        const open = el('div', 'sub warn', s.exploit_status === 'exploited' ? 'Still exploitable' : 'Exploitable');
+        open.title = 'Still on the vulnerable httpd: the ' + data.exploit_cve + ' exploit would work';
+        xp.append(open);
+      } else if (s.exploit_status === 'exploited') {
+        xp.append(el('div', 'sub', 'Patched since: the exploit is now refused'));
+      }
+
+      const cves = el('td');
+      const box = el('div', 'cves');
+      for (const c of s.cves || []) {
+        const chip = el('span', 'cve ' + (c.open ? 'open' : 'fixed'), c.cve);
+        chip.title = (c.short || c.cve) + ' · ' + c.package + ' ' + c.installed_version
+          + (c.open ? ' (fixed in ' + c.fixed_version + ')' : ' (fixed)');
+        box.append(chip);
+      }
+      if (!(s.cves || []).length) box.append(el('span', 'dim', 'none'));
+      cves.append(box);
+
+      tr.append(host, exp, patch, xp, cves);
+      return tr;
+    });
+    document.getElementById('estateRows').replaceChildren(...rows);
+    document.getElementById('estateUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString() + '; refreshes every 10 seconds.';
+  }
+
+  let inflight = false;
+  async function loadEstate() {
+    if (inflight) return;
+    inflight = true;
+    try {
+      const r = await fetch('/api/patchbot/attack/estate', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error((data && data.detail) || ('HTTP ' + r.status));
+      renderEstate(data);
+    } catch (e) {
+      const td = el('td', 'bad', 'Could not read the estate: ' + e.message);
+      td.colSpan = 5;
+      const tr = el('tr'); tr.append(td);
+      document.getElementById('estateRows').replaceChildren(tr);
+    } finally {
+      inflight = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ attack
+  const term = document.getElementById('term');
+  const btn = document.getElementById('launch');
+  function line(text, cls) { const s = document.createElement('span'); s.className = cls || ''; s.textContent = text + '\n'; term.append(s); }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  btn.addEventListener('click', async () => {
+    btn.disabled = true; term.textContent = '';
+    const target = document.getElementById('target').value;
+    line('$ # recon and exploit from 203.0.113.66 against ' + target, 'dim');
+    let data;
+    try {
+      const r = await fetch('/api/patchbot/attack/exploit', { method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ target }) });
+      data = await r.json();
+      if (!r.ok) throw new Error((data && data.detail) || ('HTTP ' + r.status));
+    } catch (e) { line('error: ' + e.message, 'bad'); btn.disabled = false; return; }
+    if (data.inventory && data.inventory.full_read) line('# (the scheduled vulnerability scan ran first, so Splunk has the inventory)', 'dim');
+    const dropped = data.dropped || [];
+    for (const d of dropped) {
+      await sleep(350);
+      line('$ curl -s -X ' + d.http_method + ' http://' + target + d.uri_path + '   # from ' + d.src, 'cmd');
+      line('curl: (28) Connection timed out: the perimeter firewall drops ' + d.src, 'warn');
+    }
+    if (dropped.length && !data.reached_server) {
+      line('\n# Every attacker address is blocked at the perimeter: nothing reached ' + target + '.', 'ok');
+      btn.disabled = false;
+      return;
+    }
+    if (dropped.length) line('# Blocked at the perimeter. The attacker switches to ' + data.attacker + ' and tries again.', 'dim');
+    for (const q of data.requests) {
+      await sleep(350);
+      const flag = q.request_body ? " -d '" + q.request_body + "'" : '';
+      line('$ curl -s -X ' + q.http_method + flag + ' http://' + target + q.uri_path, 'cmd');
+      line('HTTP ' + q.status + ' · ' + q.bytes_out + ' bytes', q.status < 300 ? (q.uri_path.indexOf('%2e') >= 0 ? 'bad' : 'ok') : 'warn');
+      if (q.response_preview) line(q.response_preview, 'dim');
+    }
+    line(data.vulnerable ? '\n# The server answered: it is vulnerable, and the attacker can read files and run commands.'
+                         : '\n# The server refused: it is patched.', data.vulnerable ? 'bad' : 'ok');
+    btn.disabled = false;
+  });
+
+  select(location.hash === '#estate' ? 'estate' : 'attack');
+})();
+</script>
+</body>
+</html>

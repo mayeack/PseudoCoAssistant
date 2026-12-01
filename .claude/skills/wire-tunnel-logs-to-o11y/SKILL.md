@@ -79,9 +79,9 @@ The assignment sheet columns map like this (the CSV header the workshop's own
 |---|---|---|
 | PseudoCo Assistant Tunnel | `https://medadvice1.yeackbot.com/app` | **Always user-supplied — ask, never infer.** Environment name = host's first label (`medadvice1`). Most sheets do not carry this column at all. |
 | ssh | `ssh -p 2222 splunk@54.235.235.151` | workshop instance (Splunk Show), password auth |
-| sshPassword | `Sp1unkH00di3` | workshop instance password |
+| sshPassword | (from the assignment row) | workshop instance password; never write it into a file |
 | url | `http://i-<id>.splunk.show:81` | workshop instance web (Demo-in-a-Box, once deployed) |
-| adminUsername / adminPassword | `admin` / `$plunk@C1sc0` | **Demo-in-a-Box UI only.** These do *not* authenticate against the shared Splunk Cloud stack — confirmed 401. |
+| adminUsername / adminPassword | `admin` / (from the assignment row) | **Demo-in-a-Box UI only.** These do *not* authenticate against the shared Splunk Cloud stack — confirmed 401. |
 | o11yCloudID | `[DNS Prefix]-[Last 4 of Instance ID]` | resolves to e.g. `shw-7f85`; don't hand-derive it, read it from the box (below) |
 
 The PseudoCo Assistant EC2 box is a *different* machine from the workshop instance: it's in

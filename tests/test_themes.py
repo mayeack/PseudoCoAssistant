@@ -179,6 +179,47 @@ sub_row = header[header.index('id="appSubtitle"') - 200:header.index('id="sessio
 check("Session ID shares the subtitle's row, under New Session",
       'id="sessionId"' not in row1 and "justify-between" in sub_row and sub_row.count("<div") == 1)
 
+# ------------------------------------------------------- PatchBot pages in the picker
+# Change Board, Agentic Patch Ops and Attack Console are pages, not themes (docs/patchbot.md):
+# a separate group whose options open the page and are hidden until
+# server-info says PatchBot serves them here.
+pages = _block(picker, '<optgroup id="themePages"', "</optgroup>")
+check("picker lists the PatchBot pages in their own group, hidden until enabled",
+      'label="PatchBot"' in pages and " hidden" in pages.split(">", 1)[0]
+      and " disabled" in pages.split(">", 1)[0])
+check("Change Board opens /change-board-ui",
+      '<option value="page:change-board" data-href="/change-board-ui">Change Board</option>' in pages)
+check("Agentic Patch Ops opens /patchbot-ui",
+      '<option value="page:patchbot" data-href="/patchbot-ui">Agentic Patch Ops</option>' in pages)
+check("Attack Console opens /attack-ui",
+      '<option value="page:attack-console" data-href="/attack-ui">Attack Console</option>' in pages)
+check("the page entries are not counted as themes", not any(k.startswith("page") for k, _ in options))
+_on_change = _block(CHAT_JS, "function onThemeChange()", "\n}")
+check("choosing a page navigates and keeps the current theme selected",
+      "window.location.href = href" in _on_change and "select.value = currentTheme" in _on_change
+      and _on_change.index("return;") < _on_change.index("applyTheme(select.value)"))
+check("the page group follows server-info patchbot_enabled",
+      "applyPatchbotPages(data.patchbot_enabled === true)" in CHAT_JS)
+
+# The themes sit under their own "PseudoCo Assistant" group, ahead of PatchBot's,
+# so both lists start on the same left edge under a heading.
+themes_group = _block(picker, '<optgroup id="themeThemes"', "</optgroup>")
+check("the themes are grouped under PseudoCo Assistant, above the PatchBot pages",
+      'label="PseudoCo Assistant"' in themes_group
+      and re.findall(r'<option value="(\w+)">', themes_group) == KEYS
+      and picker.index('id="themeThemes"') < picker.index('id="themePages"')
+      and "hidden" not in themes_group.split(">", 1)[0])
+# Where the list can be styled (base-select), group names are bold, black and a
+# size up from the items, and the checkmark moves right so every item shares
+# one left edge.
+styled = _block(INDEX, "@supports (appearance: base-select) {", "\n        }")
+check("the styled list: bold black group names a size up, one left edge for the items",
+      "#themeSelect, #themeSelect::picker(select) { appearance: base-select; }" in styled
+      and "#themeSelect optgroup { font-size: 1.25rem; font-weight: 700; color: #000000; }" in styled
+      and "#themeSelect option { font-size: 1.125rem; font-weight: 400;" in styled
+      and "#themeSelect option::checkmark { order: 1; margin-inline-start: auto;" in styled
+      and "html.dark #themeSelect optgroup { color: #ffffff; }" in styled)
+
 print()
 if _fails:
     print(f"FAILED: {_fails} check(s)")

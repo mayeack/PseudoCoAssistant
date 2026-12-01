@@ -223,8 +223,9 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   - Authorization, Cookie, Set-Cookie and X-Access-Key values, the app's own
     cookies, Bearer tokens and JWT-shaped strings;
   - the exact values of the configured secrets (`DUO_CLIENT_SECRET`,
-    `DUO_ADMIN_SKEY`, `CII_CLIENT_SECRET`, `CII_ACCESS_TOKEN`, `ACCESS_KEY`),
-    compiled once at startup and again when the config changes.
+    `DUO_ADMIN_SKEY`, `CII_CLIENT_SECRET`, `CII_ACCESS_TOKEN`,
+    `DUO_AGENT_CLIENT_SECRET`, `ACCESS_KEY`, `SETTINGS_ACCESS_CODE`), compiled once at startup and
+    again when the config changes.
 
   Nothing a request sends is ever registered, so no input can blank a username
   out of the logs. A new credential goes on that configured-secrets list.
@@ -244,6 +245,16 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   (every minute while it fails) on a daemon thread. Duo's TLS uses the CA
   bundle in `REQUESTS_CA_BUNDLE` (else `CURL_CA_BUNDLE`) like every other
   outbound client, and duo_universal's pinning only when none is configured.
+- **The agent token** (`backend/services/agent_identity.py`, since 4.24.0) is
+  the app's own client-credentials token as the Duo Agent Directory agent
+  "PseudoCo Assistant". Identity Intelligence then lists the app as an
+  Agentic App non-human identity.
+  - It is asked for on a daemon thread: at startup, then 5 minutes before
+    each token expires, with backoff after a failure. Nothing else ever asks
+    for one: not a request, a turn or a tool call.
+  - It is inert unless `DUO_ENABLED` and the `DUO_AGENT_*` keys are set.
+  - It authorizes nothing. Never present it as Duo governing the agent's
+    tool calls.
 
 ## Identity Risk Gate
 
@@ -308,6 +319,105 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
 - Extend `tests/test_identity_gate.py` and the `identity_*` scenarios in
   `tests/test_blueprint_parity.py` in the same PR as any identity change. The
   attachment rules above are unchanged.
+
+## PatchBot
+
+`docs/patchbot.md` is the design (the Agentic AI Trust — PatchBot workshop).
+`backend/patchbot/` plus `routers/patchbot.py`, `/patchbot-ui` and
+`/change-board-ui`. The rules that keep it honest:
+
+- **Outside the chat pipeline.** PatchBot is not an Application Theme and adds
+  nothing to `blueprints/guardrails.py`, `PseudoCoAssistantState` or the
+  governance log; the blueprint parity rules do not apply to it, and it must
+  not change them.
+- **One door for every action.** Anything that changes an estate is a
+  `tools.call()`: the model's calls, the Patch workflow's and the page
+  buttons'. Never add a route that mutates an estate without it.
+- **The role comes from the person**: the verified identity session and its
+  Duo groups (`roles.from_request`), or the role-map persona cookie when Duo is
+  off. Never from a request body.
+- **Controls decide; they fail closed for changes.** In
+  `agent_observability` mode an unreachable Controls server lets read tools
+  run and refuses every other tool (`fail_closed`), whatever
+  `GALILEO_AGENT_CONTROL_FAIL_OPEN` says. `CONTROL_DEFINITIONS` is the single
+  source for the local engine and `scripts/patchbot/ao_controls.py`. The
+  attached controls carry the **canonical names**: the UI's Clone and attach
+  names a copy `<name>-clone-<hex>`, so run `ao_controls.py adopt` after it
+  (the sentinel, the TA's ES rules and dashboards match names).
+- **Its own Splunk path.** Events go only to PatchBot's HEC forwarder
+  (`PATCHBOT_HEC_*`, index `patchbot`) as `pseudoco:patchbot:*`, never to the
+  governance destinations; TA-patchbot owns the field contract
+  (`docs/data-contract.md` there). Change the contract there first.
+- **Its own model.** `PATCHBOT_OLLAMA_MODEL` (clean `mistral-nemo:12b`), never
+  the poisoned Lab 1 model.
+- **Synthetic means synthetic.** Restricted tools never execute anything;
+  copy and pages say what is staged. No Anthropic names or assets in the UI.
+- **MCP servers are scanned before trust.** Cisco MCP Scanner (static mode, on
+  the `/mcp/patchbot/...` catalogue) gates the vendor server; a changed
+  catalogue voids its scan. Default analyzer `yara`; never default `llm` on the
+  box model (false positives). The scanner subprocess gets a minimal env.
+- Extend `tests/test_patchbot.py` in the same PR as any PatchBot change, and
+  re-run `tests/manual/probe_patchbot.py` against a live model after any
+  prompt or tool change.
+
+## Settings code
+
+The second gate, in front of `/settings-ui` and the AI Trust Console
+(`backend/middleware/settings_gate.py`). The repository is public, so:
+
+- **Never hard-code a Settings code**, not as a default in source, config or
+  a deploy script. It comes only from `SETTINGS_ACCESS_CODE` in `.env`. Unset or
+  under 12 characters = Settings and the console stay locked on that host.
+- **Generate it, don't invent it.** When the user asks for a Settings code (a
+  new one, a rotation, a box that has none), run
+  `venv/bin/python scripts/settings_code.py` (`--restart` to apply it at once)
+  and give them the code it prints. Never type one by hand into `.env`.
+  Rotating locks out every browser that unlocked with the old code: the
+  cookie is derived from the code.
+- It is a configured secret for log redaction (`SETTINGS_ACCESS_CODE` on the
+  list under "Identity sign-in"): never log it, and never put it in a commit,
+  a PR, a doc or a memory file.
+
+## AI Trust Console
+
+`docs/trust-console.md` is the design. The facilitator's page at
+`/trust-console-ui` (since 4.25.0) for the synthetic Duo sign-in scenarios, the
+lab passcodes and the workshop code: `backend/trust_console/` plus
+`routers/trust_console.py`. The rules that keep it safe:
+
+- **Behind the Settings code, in the live app** (since 4.26.0, the user's
+  call; up to 4.25.0 it was this computer's browser only). It opens wherever
+  the app is, the public URL included, for a browser that unlocked Settings:
+  `guard.require_page` / `require_api` check the `md_settings` cookie
+  (`settings_gate.has_settings_access`) on every request, then the page's
+  token and its own Origin. A host without a console answers 404 first. The
+  room access key never opens it (every attendee holds that key). Never serve
+  the page from `frontend/` (`/static` would hand it out).
+- **Not a Demo Control and not a PatchBot page.** No drawer card, no
+  `ChatRequest` field, no entry in the PatchBot page menus. Its links are the
+  Settings header (**AI Trust Console**, next to **Lock Settings**) and the
+  chat picker's **Facilitator** group, both shown only from
+  `GET /api/server-info` `trust_console`, which is per request and true only
+  for a browser that unlocked Settings on a host with a console.
+- **argv comes from the registry.** The page names a registry id and ticks
+  listed options; `engine.build` makes the argv from `registry.json` and the
+  batch scripts' own `ARMS`. Never pass page text into an argv.
+- **A passcode or the workshop code is never logged.** `issue_passcode` and
+  `workshop_code_action` stay separate from `start_run`: the value is in that
+  one response and in no run log, index row or log record. The workshop code
+  goes to its tool on stdin. Never route either through the run machinery, and
+  never log a request or response body on these routes.
+- **The tools, `registry.json` and their state stay outside the repository**
+  (`TRUST_CONSOLE_HOME`, `~/.pseudoco-lab5`): they carry third-party addresses
+  and read Keychain secrets. A host without the folder has no console.
+- **The tools get `engine._child_env`**, never the app's environment.
+- **One run at a time**, and no request spans (`run.sh` excludes
+  `trust-console`).
+- The standalone server (`~/.pseudoco-lab5/console/start.sh`, port 8766) is
+  frozen. New console work goes into `backend/trust_console/`.
+- Extend `tests/test_trust_console.py` in the same PR as any console change. It
+  runs over a fake home (`tests/trust_console_fakes.py`) and must never read
+  `~/.pseudoco-lab5` or reach Duo.
 
 ## Product naming
 

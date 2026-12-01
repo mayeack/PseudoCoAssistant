@@ -283,6 +283,9 @@ def _attachment_api_checks(c) -> None:
               duo == {"enabled": False, "reason": "Duo sign-in is off (DUO_ENABLED is not true)."}, str(duo))
     check("server-info gated.duo_signin is the same rule after a refresh",
           gated.get("duo_signin") == duo, f"{gated.get('duo_signin')} vs {duo}")
+    # The theme picker lists the PatchBot pages only where they are served.
+    check("server-info patchbot_enabled mirrors PATCHBOT_ENABLED",
+          info.get("patchbot_enabled") is bool(settings.patchbot_enabled), str(info.get("patchbot_enabled")))
 
 
 def main() -> int:
@@ -858,9 +861,19 @@ def main() -> int:
             check("an identity cookie is ignored while DUO_ENABLED is off", _rid.status_code == 200,
                   f"{_rid.status_code}")
 
-        # ---- settings gate (a SECOND code, hardcoded, in front of /settings-ui) ----
+        # ---- settings gate (a SECOND code, from .env, in front of /settings-ui) ----
         # Runs before anything unlocks it, so the locked case is genuinely locked.
-        from backend.middleware.settings_gate import SETTINGS_ACCESS_CODE  # noqa: PLC0415
+        # There is no built-in code: unset, the page stays locked whatever is typed.
+        settings.settings_access_code = ""
+        _unset = c.post("/settings-login", headers=AUTH, data={"access_code": "OneCisco2027"},
+                        follow_redirects=False)
+        check("no SETTINGS_ACCESS_CODE: the old built-in code unlocks nothing",
+              "md_settings" not in _unset.cookies and "error=unset" in _unset.headers.get("location", ""),
+              f"{_unset.status_code} {_unset.headers.get('location')}")
+        check("no SETTINGS_ACCESS_CODE: the login page says so",
+              'data-unset="1"' in c.get("/settings-login", headers=AUTH).text)
+        SETTINGS_ACCESS_CODE = "TEST-SETT-INGS-CODE-0001"
+        settings.settings_access_code = SETTINGS_ACCESS_CODE
         locked = c.get("/settings-ui", headers=AUTH, follow_redirects=False)
         check("GET /settings-ui without the settings code -> redirect to /settings-login",
               locked.status_code in (302, 303)
@@ -1009,7 +1022,7 @@ def main() -> int:
               'id="hostCaps"' in s_html)
         check("Settings: a Duo sign-in chip rendered from gated.duo_signin",
               "g.duo_signin" in _js and "Duo sign-in:" in _js)
-        check("Settings: settings.js cache-buster bumped to v=12", "/static/js/settings.js?v=12" in s_html)
+        check("Settings: settings.js cache-buster bumped to v=13", "/static/js/settings.js?v=13" in s_html)
         # Accordion a11y: each toggle is a <button> nested INSIDE its <h2> (heading role preserved),
         # never an <h2> nested inside a <button> (which screen readers flatten away).
         check("Settings: headers use accordion <h2><button> (heading not nested in button)",
@@ -1076,7 +1089,7 @@ def main() -> int:
         check("Composer: attachment chip row present", 'id="attachmentChip"' in a_html)
         check("Composer: the attachment controls are outside the Demo Controls drawer",
               all(f'id="{i}"' not in _drawer for i in ("attachButton", "attachmentInput", "attachmentChip")))
-        check("Chat: chat.js cache-buster bumped to v=41", "/static/js/chat.js?v=41" in a_html)
+        check("Chat: chat.js cache-buster bumped to v=43", "/static/js/chat.js?v=43" in a_html)
         # Auto-Generate Sessions turns itself off after 60 minutes; the countdown
         # lives inside the existing #autoPromptStats counter, beside the pill.
         check("Auto-Generate Sessions: card says it turns off after 60 minutes",

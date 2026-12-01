@@ -168,6 +168,13 @@ if grep -q '^OTEL_EXPORTER_OTLP_ENDPOINT=.' .env 2>/dev/null; then
     if [ -n "${OTEL_PYTHON_FASTAPI_EXCLUDED_URLS:-}" ]; then
         export OTEL_PYTHON_FASTAPI_EXCLUDED_URLS="$OTEL_PYTHON_FASTAPI_EXCLUDED_URLS,auth/duo/callback"
     fi
+    # AI Trust Console (docs/trust-console.md): the facilitator's page and its
+    # API are not part of the demo, and the page polls. No request span for
+    # either, so attendees never find the console in APM.
+    export OTEL_PYTHON_EXCLUDED_URLS="$OTEL_PYTHON_EXCLUDED_URLS,trust-console"
+    if [ -n "${OTEL_PYTHON_FASTAPI_EXCLUDED_URLS:-}" ]; then
+        export OTEL_PYTHON_FASTAPI_EXCLUDED_URLS="$OTEL_PYTHON_FASTAPI_EXCLUDED_URLS,trust-console"
+    fi
     echo "📡 Telemetry ON -> OTLP $OTEL_EXPORTER_OTLP_ENDPOINT (service=$OTEL_SERVICE_NAME)"
     exec opentelemetry-instrument python -m backend.main
 else

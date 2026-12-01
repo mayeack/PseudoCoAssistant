@@ -55,6 +55,8 @@
       color:var(--danger); font-size:13px; border-radius:10px; align-items:center; gap:8px;
     }
     .error.show{display:flex}
+    button:disabled{background:#cbd5e1; cursor:not-allowed}
+    input:disabled{cursor:not-allowed; opacity:.6}
     .foot{margin-top:24px; text-align:center; color:#94a3b8; font-size:12px}
     .foot a{color:#94a3b8}
   </style>
@@ -73,7 +75,7 @@
 
     <div class="error" id="err" role="alert">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M12 7v6M12 16.5v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>Incorrect settings code. Please try again.</span>
+      <span id="errText">Incorrect settings code. Please try again.</span>
     </div>
 
     <label for="code">Settings code</label>
@@ -106,6 +108,14 @@
 
     const q = new URLSearchParams(location.search);
     if (q.get('error')) document.getElementById('err').classList.add('show');
+    // No SETTINGS_ACCESS_CODE on this host (the server marks the body): nothing can unlock it.
+    if (document.body.dataset.unset || q.get('error') === 'unset') {
+      document.getElementById('errText').textContent =
+        'No settings code is set on this host, so Settings is locked. Generate one with scripts/settings_code.py, then restart the app.';
+      document.getElementById('err').classList.add('show');
+      document.getElementById('code').disabled = true;
+      document.querySelector('button[type=submit]').disabled = true;
+    }
     const nx = q.get('next');
     if (nx && nx.startsWith('/') && !nx.startsWith('//')) document.getElementById('next').value = nx;
   </script>

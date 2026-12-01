@@ -20,6 +20,7 @@ populate it unattended at startup** so no human is in the loop on a server boot.
 | 4b | `AGENT_CONTROL_API_KEY` | Agent Control (guardrail) | `.env` | `backend/services/agent_control.py` |
 | 5 | `AI_DEFENSE_API_KEY` | Cisco AI Defense | `.env` | `backend/services/ai_defense.py` |
 | 6 | `ACCESS_KEY` | PseudoCo Assistant itself | `.env` | `backend/middleware/access_key.py` (HTTP Basic gate) |
+| 6b | `SETTINGS_ACCESS_CODE` | PseudoCo Assistant itself | `.env` | `backend/middleware/settings_gate.py` (Settings + AI Trust Console gate) |
 
 **Critical:** #3 is the odd one out — it is **NOT an env var**. It lives in each host's
 SQLite blob and is normally typed into the Settings UI. It does **not** travel when you
@@ -49,6 +50,7 @@ AWS SSM Parameter Store (SecureString, KMS-encrypted)
 |---|---|
 | Fetch every secret at boot and populate `.env` + HEC | ✅ yes — fully scripted, values never seen |
 | Generate `ACCESS_KEY` (#6) | ✅ yes — `openssl rand -hex 24`, piped straight to `.env` |
+| Generate `SETTINGS_ACCESS_CODE` (#6b) | ✅ yes — `venv/bin/python scripts/settings_code.py --restart` |
 | Create a **Splunk Core HEC token** (#3) | ✅ yes — `splunk http-event-collector create` using an admin password pulled from SSM |
 | Validate + rotate any token | ✅ yes |
 | **Mint** #1/#2/#4/#4b/#5 in a vendor console the first time | ❌ **one-time human** — these are third-party web UIs |
@@ -180,6 +182,17 @@ Generate and store directly into SSM without displaying it:
 ```bash
 aws ssm put-parameter --name /pseudoco-assistant/ACCESS_KEY --type SecureString --overwrite --value "$(openssl rand -hex 24)"
 ```
+
+### 6b. `SETTINGS_ACCESS_CODE` — self-generated, no vendor
+The second gate, in front of `/settings-ui` and the AI Trust Console. There is **no
+built-in code** (the repo is public): a box without one keeps Settings locked. Generate
+it on the box, which writes `.env` (0600 backup), prints the code once and restarts:
+```bash
+venv/bin/python scripts/settings_code.py --restart
+venv/bin/python scripts/settings_code.py --status    # set? never prints it
+```
+Running it again rotates the code and locks out every browser unlocked with the old one.
+Give the printed code to the user; never write it into a doc, commit or memory file.
 
 ---
 

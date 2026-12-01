@@ -16,6 +16,7 @@ from backend import settings_store
 from backend.config import settings
 from backend.hec.runtime import hec_runtime
 from backend.model_emitter import MODEL_CHOICES, model_emitter
+from backend.trust_console import guard as trust_console_guard
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -413,6 +414,15 @@ def _server_info(request: Optional[Request] = None) -> dict:
         # chat page polls GET /api/identity/me only while this is true or
         # gated.duo_signin is open, so Labs 0-4 send no request for it.
         "identity_session": current_identity(request) is not None if request is not None else False,
+        # PatchBot (docs/patchbot.md): the chat header's Application Theme
+        # picker lists its pages (Change Board, Agentic Patch Ops) only when
+        # /patchbot-ui and /change-board-ui actually serve them here.
+        "patchbot_enabled": bool(settings.patchbot_enabled),
+        # AI Trust Console (docs/trust-console.md): true only for a browser
+        # that unlocked Settings, on a host that has the console. Per request,
+        # like identity_session: every other browser is told false, so the
+        # picker and the Settings link never offer it a page it cannot open.
+        "trust_console": trust_console_guard.reachable(request),
     }
 
 
