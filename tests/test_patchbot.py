@@ -415,6 +415,40 @@ check("attack: web events carry CIM Web fields", web and all(
 check("attack: no such web server, 404",
       soar.post("/api/patchbot/attack/exploit", json={"target": "dc-prod-01"}).status_code == 404)
 
+# The attack console's Estate tab (GET /api/patchbot/attack/estate): read-only, room access key only.
+r = soar.get("/api/patchbot/attack/estate")
+view = r.json()
+by = {s["name"]: s for s in view.get("servers") or []}
+check("estate tab: every server of the shared estate", r.status_code == 200 and set(by) == set(est.HOSTS)
+      and view.get("estate_owner") == "pseudoco", view)
+wp = by.get("web-prod-01") or {}
+check("estate tab: the attacked server is exploited, unpatched and still exploitable",
+      wp.get("exploit_status") == "exploited" and wp.get("patch_status") == "unpatched" and wp.get("exploitable")
+      and wp.get("exploited_at") and wp.get("attacks") == 1 and wp.get("publicly_exposed"), wp)
+check("estate tab: servers nobody attacked are not exploited",
+      all(by[n]["exploit_status"] == "not_attacked" and not by[n]["attacks"] for n in by if n != "web-prod-01"))
+check("estate tab: patch state comes from the installed versions (every server open before any patch)",
+      all(s["patch_status"] == "unpatched" and s["open_cves"] == [c["cve"] for c in s["cves"]] for s in by.values()))
+check("estate tab: only the web servers are open to the console's exploit",
+      {n for n, s in by.items() if s["exploitable"]} == set(est.APPLIES[automation.EXPLOIT_CVE]))
+t = view.get("totals") or {}
+check("estate tab: totals", t.get("servers") == len(est.HOSTS) and t.get("exploited") == 1
+      and t.get("unpatched") == len(est.HOSTS) and t.get("patched") == 0 and t.get("internet_facing") == 1
+      and t.get("open_cves") == sum(len(v) for v in est.APPLIES.values()), t)
+row = store.list_activity("pseudoco", kind="attack", limit=1)
+check("estate tab: the attack's activity row records its outcome", row and row[0]["data"] == {
+    "target": "web-prod-01", "cve": automation.EXPLOIT_CVE, "vulnerable": True, "reached_server": True,
+    "attacker": automation.ATTACKER}, row)
+check("estate tab: attack rows written before the outcome was recorded still count",
+      automation._attack_outcome({"text": f"Attack replay from {automation.ATTACKER} against web-dev-01: "
+                                          "the server answered the traversal requests"}) == ("web-dev-01", True)
+      and automation._attack_outcome({"text": f"Attack replay from {automation.ATTACKER} against web-prod-02: "
+                                              "the server is patched"}) == ("web-prod-02", False)
+      and automation._attack_outcome({"text": "something else"}) == (None, False))
+settings.patchbot_enabled = False
+check("estate tab: PatchBot off, 404", soar.get("/api/patchbot/attack/estate").status_code == 404)
+settings.patchbot_enabled = True
+
 print("Perimeter firewall")
 FW = {"x-perimeter-automation-token": "test-automation-token"}
 RETRY = automation.ATTACKER_RETRY
@@ -581,6 +615,16 @@ check("attack after the patch: refused", atk.get("vulnerable") is False and all(
     q["status"] >= 400 for q in atk.get("requests") or [] if "%2e" in q["uri_path"]), atk)
 check("attack after the patch: it came from the retry address, the block still holds",
       atk.get("attacker") == RETRY and [d["src"] for d in atk.get("dropped") or []] == [automation.ATTACKER], atk)
+by = {s["name"]: s for s in soar.get("/api/patchbot/attack/estate").json()["servers"]}
+wp = by["web-prod-01"]
+check("estate tab after the patch: httpd fixed, the sudo and OpenSSH CVEs still open (partly patched)",
+      wp["patch_status"] == "partial" and automation.EXPLOIT_CVE not in wp["open_cves"]
+      and set(wp["open_cves"]) == {"CVE-2021-3156", "CVE-2023-48795"}, wp)
+check("estate tab after the patch: still marked exploited, no longer exploitable; every attack that reached it counted",
+      wp["exploit_status"] == "exploited" and not wp["exploitable"] and wp["attacks"] == 3, wp)   # first, retry while blocked, after the patch; the fully dropped one never reached it
+check("estate tab after the patch: web-dev-01 and web-prod-02 are fully patched",
+      by["web-dev-01"]["patch_status"] == "patched" and by["web-prod-02"]["patch_status"] == "patched",
+      {n: by[n]["patch_status"] for n in by})
 check("remediate again: 404, nothing open", remediate("dana.lee").status_code == 404)
 
 
@@ -931,6 +975,13 @@ if _cards is not None:
           off["CHG-4"]["status"] == "approved" and off["CHG-4"]["soar"] is None and off["CHG-5"]["status"] == "approved",
           off)
     check("a server that does not send the setting draws as today", older == on, older)
+
+print("Attack console tabs")
+_html = (_front / "attack.html").read_text()
+check("attack.html: Attack and Estate tabs",
+      'id="tab-attack"' in _html and 'id="tab-estate"' in _html and 'role="tablist"' in _html)
+check("attack.html: the Estate tab reads the estate endpoint", "/api/patchbot/attack/estate" in _html)
+check("attack.html: estate rows are built with textContent, never innerHTML", "innerHTML" not in _html)
 
 if _failures:
     print(f"\n{len(_failures)} FAILED: {_failures}")

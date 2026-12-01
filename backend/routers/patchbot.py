@@ -522,6 +522,15 @@ async def automation_reset(request: Request) -> Dict[str, Any]:
     return await run_in_threadpool(automation.reset_lab)
 
 
+@attack_router.get("/estate")
+async def attack_estate() -> Dict[str, Any]:
+    """The attack console's Estate tab: the shared estate's servers, read-only."""
+    from backend.patchbot import automation
+    if not settings.patchbot_enabled:
+        raise HTTPException(status_code=404, detail="Not enabled.")
+    return await run_in_threadpool(automation.estate_view)
+
+
 @attack_router.post("/exploit")
 async def attack_exploit(body: AttackBody) -> Any:
     """The lab's attack console: no PatchBot identity, only the room access key."""

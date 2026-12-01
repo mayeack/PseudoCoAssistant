@@ -82,11 +82,14 @@ def add_activity(owner: str, kind: str, text: str, *, actor: Optional[str] = Non
                                 actor_type=actor_type, finding_id=finding_id, data=data or {}))
 
 
-def list_activity(owner: str, *, finding_id: Optional[str] = None, limit: int = 60) -> List[Dict[str, Any]]:
+def list_activity(owner: str, *, finding_id: Optional[str] = None, kind: Optional[str] = None,
+                  limit: int = 60) -> List[Dict[str, Any]]:
     with get_db_context() as db:
         q = db.query(PatchbotActivity).filter(PatchbotActivity.owner == owner)
         if finding_id:
             q = q.filter(PatchbotActivity.finding_id == finding_id)
+        if kind:
+            q = q.filter(PatchbotActivity.kind == kind)
         rows = q.order_by(PatchbotActivity.created_at.desc(), PatchbotActivity.id.desc()).limit(limit).all()
         return [{"id": r.id, "kind": r.kind, "text": r.text, "actor": r.actor, "actor_type": r.actor_type,
                  "finding_id": r.finding_id, "data": r.data or {},
