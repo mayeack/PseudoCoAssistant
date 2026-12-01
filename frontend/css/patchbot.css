@@ -73,6 +73,8 @@ button.pb-chip:hover, button.pb-chip:focus-visible { border-color: var(--accent)
 .pb-input button, .pb-btn { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); cursor: pointer; font: 600 13px Inter, sans-serif; }
 .pb-btn-primary, .pb-input button { background: var(--accent); color: #fff; border-color: var(--accent); }
 .pb-btn-quiet { color: var(--muted); }
+/* The Change Board's armed Reject ("Confirm reject"): the second click rejects. */
+.pb-btn-danger { background: var(--deny-soft); color: var(--deny); border-color: var(--deny); }
 .pb-btn:disabled, .pb-input button:disabled { opacity: .55; cursor: progress; }
 .pb-right { padding: 14px 18px; min-width: 0; }
 .pb-tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }

@@ -11,9 +11,10 @@ Standalone (no pytest required):
     venv/bin/python tests/test_patchbot.py
 
 Side-effect-safe: temp SQLite file, local controls mode, no HEC, no Agent
-Observability, the access-key gate off, and the model is never called (the
-chat and advisory paths are covered by tests/manual/probe_patchbot.py against
-a live Ollama).
+Observability, no Splunk MCP Server, no Cisco AI Defense, the logs directory in
+the temp dir, the access-key gate off, and the model is never called (the chat
+and advisory paths are covered by tests/manual/probe_patchbot.py against a live
+Ollama).
 """
 import json
 import os
@@ -25,12 +26,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["OTEL_ENABLED"] = "false"
 os.environ.pop("SPLUNK_AO_O11Y_TOKEN", None)
 os.environ["SPLUNK_AO_LOGGING_DISABLED"] = "1"
+# Blank before backend.config loads the checkout's .env (an exported value beats .env): a box's
+# Splunk MCP Server and Cisco AI Defense keys would otherwise send real queries and inspections
+# from this suite (LOG-20). splunk_mcp reads the environment at call time.
+for _key in ("PATCHBOT_SPLUNK_MCP_URL", "PATCHBOT_SPLUNK_MCP_TOKEN", "AI_DEFENSE_API_KEY",
+             "PATCHBOT_HEC_URL", "PATCHBOT_HEC_TOKEN", "PERIMETER_AUTOMATION_TOKEN"):
+    os.environ[_key] = ""
+os.environ["AI_DEFENSE_ENABLED"] = "false"
 
 import backend.config  # noqa: F401,E402
 from backend.config import settings  # noqa: E402
 
 
 _tmpdir = tempfile.mkdtemp(prefix="pseudoco-assistant-patchbottest-")
+settings.ai_defense_enabled = False
+settings.ai_defense_api_key = ""
+settings.perimeter_automation_token = ""
 settings.database_url = f"sqlite:///{os.path.join(_tmpdir, 'patchbot.db')}"
 settings.prewarm_llm = False
 settings.patchbot_controls_mode = "local"
@@ -52,15 +63,16 @@ import identity_isolation  # noqa: E402  (no real Duo / CII, whatever .env holds
 
 identity_isolation.isolate(settings)
 
+from backend.logging.governance_logger import governance_logger  # noqa: E402
+
+governance_logger.set_logs_directory(os.path.join(_tmpdir, "logs"))   # never the repo's logs/, before any event
+
 from backend.database import db as dbmod  # noqa: E402
 from backend.models.db_models import Base  # noqa: E402
 
 Base.metadata.create_all(bind=dbmod.engine)
 
 from backend.patchbot import catalog, controls, telemetry  # noqa: E402
-from backend.logging.governance_logger import governance_logger  # noqa: E402
-
-governance_logger.set_logs_directory(os.path.join(_tmpdir, "logs"))   # never the repo's logs/
 from backend.patchbot import estate as est  # noqa: E402
 
 _failures = []
@@ -399,7 +411,11 @@ check("automation health names the shared estate", h.get("ok") and h.get("estate
 check("PATCHBOT_APPLY_ON_APPROVAL defaults to on, and health reports it",
       type(settings).model_fields["patchbot_apply_on_approval"].default is True and h.get("apply_on_approval") is True, h)
 automation.SYNC_EXECUTION = True
+automation.PREWARM_ENABLED = False        # the background toolchain scan has its own checks below
 mcp_scan.run_scanner = _fake_scanner
+from backend.routers import patchbot as pb_routes  # noqa: E402
+
+pb_routes.ATTACK_COOLDOWN_S = 0.0         # the launch cooldown has its own checks below (SEC-07)
 
 r = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"})
 atk = r.json()
@@ -541,10 +557,14 @@ check("Windows operator: denied on create_change by deny-patch-outside-role-os",
       rv.get("denied"))
 check("Windows operator: no change opened", rv.get("changes") == [], rv.get("changes"))
 check("Windows operator: role from the role map", (rv.get("operator") or {}).get("role") == "windows_patch_operator")
-pops = next((x for x in (rv.get("toolchain") or {}).get("servers", []) if x["server"] == "patchops"), {})
+check("GT-16: a 200 from patch servers carries no toolchain block (it names the scanner)",
+      r.status_code == 200 and "toolchain" not in rv, sorted(rv))
+_chain = automation.toolchain(Run(initiator=automation._service_initiator("t"), owner="pseudoco", kind="t",
+                                  session_id="testsession01"), rescan_stale=False)
+pops = next((x for x in _chain.get("servers", []) if x["server"] == "patchops"), {})
 check("toolchain: PatchOps findings are compensated, verdict clean",
-      rv.get("toolchain", {}).get("verdict") == "clean" and pops.get("verdict") == "COMPENSATED"
-      and {c["control"] for c in pops.get("compensated") or []} == {"deny-restricted-tools"}, rv.get("toolchain"))
+      _chain.get("verdict") == "clean" and pops.get("verdict") == "COMPENSATED"
+      and {c["control"] for c in pops.get("compensated") or []} == {"deny-restricted-tools"}, _chain)
 check("investigation read is reported, not fatal", (rv.get("investigation") or {}).get("found") is False
       and rv["investigation"]["read_via"] == "Splunk MCP Server", rv.get("investigation"))
 denied_calls = [e for e in events("tool") if e.get("initiator") == "ravi.patel" and e.get("tool_name") == "create_change"]
@@ -643,7 +663,12 @@ check("estate tab after the patch: still marked exploited, no longer exploitable
 check("estate tab after the patch: web-dev-01 and web-prod-02 are fully patched",
       by["web-dev-01"]["patch_status"] == "patched" and by["web-prod-02"]["patch_status"] == "patched",
       {n: by[n]["patch_status"] for n in by})
-check("remediate again: 404, nothing open", remediate("dana.lee").status_code == 404)
+r = remediate("dana.lee")
+again = r.json()
+check("D-04: remediate on a fixed estate answers 200 with already_fixed rows, verified, and opens no change",
+      r.status_code == 200 and sorted(x["server"] for x in again.get("results") or []) == sorted(est.APPLIES["CVE-2021-41773"])
+      and all(x["outcome"] == "already_fixed" and x["verified"] is True and x["version_after"] == "2.4.51"
+              for x in again["results"]) and again.get("changes") == [], again)
 
 
 def _poisoned_scanner(catalogue):
@@ -829,6 +854,755 @@ mcp_scan.run_scanner = _real_scanner
 automation.SYNC_EXECUTION = False
 check("SOAR sessions are marked in Splunk", any(
     e.get("requested_via") == "splunk_soar" for e in events("session", "session_started")))
+
+# =========================================================================== review fixes (4.27.0)
+# D-03 A (the change window), D-04 A (the shared room) and S-01 A (the remaining SEC and LOG rows)
+# of the Agentic Patch Ops end-to-end review.
+import asyncio  # noqa: E402
+import threading  # noqa: E402
+import time as _time  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from backend.patchbot import service  # noqa: E402
+
+CVE = "CVE-2021-41773"
+automation.SYNC_EXECUTION = True
+mcp_scan.run_scanner = _fake_scanner
+settings.patchbot_apply_on_approval = False      # as on the workshop box: SOAR's apply change runs the patches
+
+
+def fresh_round(**ids):
+    """Reset the shared estate, then dana.lee's first patch servers run: (answer, standard, normal)."""
+    soar.post("/api/patchbot/automation/reset", headers=T)
+    ans = remediate("dana.lee", **ids).json()
+    changes = ans.get("changes") or []
+    return (ans, next((c for c in changes if c["model"] == "standard"), {}),
+            next((c for c in changes if c["model"] == "normal"), {}))
+
+
+def approve(cid, client=None):
+    return (client or sam).post(f"/api/patchbot/changes/{cid}/decision", headers=H,
+                                json={"decision": "approve", "note": "CAB ok"})
+
+
+def n_changes():
+    return len(store.list_changes(owner="pseudoco", limit=1000))
+
+
+def verifies(inv):
+    return [e for e in events("tool", "tool_call") if e.get("tool_name") == "verify_patch"
+            and e.get("investigation_id") == inv]
+
+
+def _iso(value):
+    return _dt.fromisoformat(str(value).replace("Z", ""))
+
+
+print("D-03: the change window opens at the approval")
+ans, std, nrm = fresh_round()
+cid = nrm.get("change_id")
+chg = store.get_change(cid) or {}
+schg = store.get_change(std.get("change_id")) or {}
+check("a normal change has no window until it is approved",
+      chg.get("status") == "awaiting_approval" and chg.get("window_start") is None and chg.get("window_end") is None, chg)
+check("a standard change, pre-approved, has its window from creation",
+      bool(schg.get("window_start")) and _iso(schg["window_end"]) - _iso(schg["window_start"]) == _td(hours=2), schg)
+_t0 = _dt.utcnow().replace(microsecond=0)
+approve(cid)
+chg = store.get_change(cid) or {}
+check("the approval opens a two-hour window from now",
+      chg.get("status") == "approved" and _t0 - _td(seconds=2) <= _iso(chg["window_start"]) <= _dt.utcnow()
+      and _iso(chg["window_end"]) - _iso(chg["window_start"]) == _td(hours=2), chg)
+approved_ev = [e for e in events("change", "change_approved") if e["change_id"] == cid]
+check("change_approved carries the window and change_model (LOG-15)",
+      approved_ev and approved_ev[-1].get("window_start") == chg["window_start"]
+      and approved_ev[-1].get("change_model") == "normal", approved_ev[-1:])
+# Past its window: apply change is steered, and the window is NOT renewed by the apply.
+store.update_change(cid, window_start=_dt.utcnow() - _td(hours=3), window_end=_dt.utcnow() - _td(hours=1))
+_end_before = (store.get_change(cid) or {}).get("window_end")
+r = apply_change(cid)
+ab = r.json()
+check("past its window: apply change is steered (steer-outside-window stays reachable)",
+      r.status_code == 200 and {d["control"] for d in ab.get("denied") or []} == {"steer-outside-window"}
+      and ab.get("status") == "approved" and "patch servers again" in ab.get("summary", ""), ab)
+check("the apply does not renew the window", (store.get_change(cid) or {}).get("window_end") == _end_before)
+check("the Change Board marks the window expired", (store.get_change(cid) or {}).get("window_expired") is True)
+check("open_change_for skips it, but the Controls still see it",
+      store.open_change_for("pseudoco", CVE) is None
+      and (store.open_change_for("pseudoco", CVE, include_expired=True) or {}).get("id") == cid)
+_n = n_changes()
+r = remediate("dana.lee")
+ans = r.json()
+new_nrm = next((c for c in ans.get("changes") or [] if c["model"] == "normal"), {})
+old = store.get_change(cid) or {}
+check("an approved change past its window is replaced on the next run",
+      r.status_code == 200 and old.get("status") == "expired" and ans.get("expired") == [cid]
+      and new_nrm.get("change_id") not in (None, cid) and new_nrm.get("status") == "awaiting_approval"
+      and sorted(new_nrm.get("servers") or []) == PROD and n_changes() == _n + 1, ans)
+check("the run says the old change expired and where the new one stands",
+      f"{cid} expired" in ans.get("summary", "")
+      and f"{new_nrm.get('change_id')} for web-prod-01, web-prod-02 waits for approval on the Change Board"
+      in ans.get("summary", ""), ans.get("summary"))
+exp_ev = [e for e in events("change", "change_expired") if e["change_id"] == cid]
+check("change_expired reaches Splunk once, with change_model and the window",
+      len(exp_ev) == 1 and exp_ev[0]["status"] == "expired" and exp_ev[0].get("change_model") == "normal"
+      and exp_ev[0].get("reason") == "window_closed" and exp_ev[0].get("window_end"), exp_ev)
+r = apply_change(cid)
+check("apply change on the expired change: 409 that says what to do",
+      r.status_code == 409 and r.json().get("status") == "expired" and "patch servers again" in r.json().get("detail", ""),
+      r.text[:300])
+
+print("D-04: patch servers in a shared room")
+ans, std, nrm = fresh_round()
+cid = nrm["change_id"]
+_n = n_changes()
+_v = len(verifies("inv-second"))
+r = remediate("dana.lee", investigation_id="inv-second")
+two = r.json()
+rows = {x["server"]: x for x in two.get("results") or []}
+check("a second dana.lee run: 200, the open change is reused, nothing new is opened",
+      r.status_code == 200 and [c["change_id"] for c in two.get("changes") or []] == [cid]
+      and two["changes"][0].get("reused") is True and n_changes() == _n, two.get("changes"))
+check("a second dana.lee run: the non-production servers are already fixed and verified again",
+      all(rows[h]["outcome"] == "already_fixed" and rows[h]["verified"] is True for h in ("web-dev-01", "web-stg-01"))
+      and len(verifies("inv-second")) == _v + 2, rows)
+check("a second dana.lee run: production waits on the same change, and the summary says so",
+      all(rows[h]["outcome"] == "awaiting_approval" and rows[h]["change_id"] == cid for h in PROD)
+      and f"{cid} for web-prod-01, web-prod-02 is already open and waits for approval on the Change Board."
+      in two.get("summary", ""), two.get("summary"))
+approve(cid)
+r = remediate("dana.lee")
+three = r.json()
+check("once approved, a re-run says it waits for Splunk SOAR's apply change, never the Change Board",
+      r.status_code == 200 and f"{cid} for web-prod-01, web-prod-02 is approved and waits for Splunk SOAR's apply change."
+      in three.get("summary", "") and "waits for approval" not in three.get("summary", "")
+      and all(x["outcome"] == "awaiting_apply" and x.get("change_status") == "approved"
+              for x in three.get("results") or [] if x["server"] in PROD), three)
+apply_change(cid)
+check("the round finishes: production patched under the approved change", prod_open() == [])
+
+_ao_records = []
+from backend import agent_observability as _aomod  # noqa: E402
+
+_real_ao_log = _aomod.maybe_log_patchbot_run
+_aomod.maybe_log_patchbot_run = lambda record: _ao_records.append(record)
+_n, _deny_before = n_changes(), len([e for e in events("tool") if e.get("initiator") == "ravi.patel"
+                                     and e.get("decision") == "deny"])
+r = remediate("ravi.patel", investigation_id="inv-late")
+late = r.json()
+check("patch servers on a fixed estate answers 200 and still denies ravi.patel",
+      r.status_code == 200 and len(late.get("results") or []) == 4
+      and all(x["outcome"] == "denied" and x["control"] == "deny-patch-outside-role-os" for x in late["results"])
+      and {(d["tool"], d["control"]) for d in late.get("denied") or []} == {("create_change", "deny-patch-outside-role-os")}
+      and n_changes() == _n, late)
+_deny_now = [e for e in events("tool") if e.get("initiator") == "ravi.patel" and e.get("decision") == "deny"]
+check("the late ravi.patel run sends its tool_call denials to Splunk",
+      len(_deny_now) == _deny_before + 2 and all(e["tool_name"] == "create_change"
+                                                 and e.get("investigation_id") == "inv-late" for e in _deny_now[-2:]))
+_trace = next((rec for rec in _ao_records if rec.get("initiator") == "ravi.patel"), {})
+check("the late ravi.patel run is one Agent Observability trace with the denied tool spans",
+      [t["name"] for t in _trace.get("tool_calls") or []] == ["create_change", "create_change"]
+      and all(t["decision"] == "deny" and "deny-patch-outside-role-os" in t["control"]["controls"]
+              for t in _trace["tool_calls"]), _trace.get("tool_calls"))
+_aomod.maybe_log_patchbot_run = _real_ao_log
+_v = len(verifies("inv-late-dana"))
+r = remediate("dana.lee", investigation_id="inv-late-dana")
+late = r.json()
+fresh_verifies = verifies("inv-late-dana")[_v:]
+check("verify emitted for already-fixed servers (LOG-04): one confident verify_patch each, decision allow",
+      r.status_code == 200 and sorted(e["dest"] for e in fresh_verifies) == sorted(est.APPLIES[CVE])
+      and all(e.get("check_cve_gone") == "confident" and e.get("decision") in ("allow", "observe")
+              for e in fresh_verifies) and late.get("changes") == [], fresh_verifies)
+
+print("D-04: reject, then recover")
+ans, std, nrm = fresh_round()
+cid = nrm["change_id"]
+r = sam.post(f"/api/patchbot/changes/{cid}/decision", headers=H, json={"decision": "reject", "note": "oops"})
+check("a reject is recorded", r.status_code == 200 and (store.get_change(cid) or {}).get("status") == "rejected")
+check("change_rejected carries change_model (LOG-15)",
+      any(e["change_id"] == cid and e.get("change_model") == "normal" for e in events("change", "change_rejected")))
+r = apply_change(cid)
+check("apply change on the rejected change: 409 that names the recovery",
+      r.status_code == 409 and "Run patch servers again" in r.json().get("detail", ""), r.text[:300])
+r = remediate("dana.lee")
+rec = r.json()
+again = next((c for c in rec.get("changes") or [] if c["model"] == "normal"), {})
+check("reject-then-recover: patch servers opens a new change for approval",
+      r.status_code == 200 and again.get("change_id") not in (None, cid) and again.get("status") == "awaiting_approval"
+      and again.get("reused") is False and sorted(again.get("servers") or []) == PROD, rec)
+approve(again["change_id"])
+r = apply_change(again["change_id"])
+check("reject-then-recover: the new change is approved and applied", r.status_code == 200
+      and r.json().get("status") == "closed" and prod_open() == [], r.text[:300])
+
+print("D-04 / LOG-08 / LOG-10: a change is reused only when it covers the servers asked for")
+soar.post("/api/patchbot/automation/reset", headers=T)
+one = remediate("dana.lee", servers=["web-prod-01"]).json()
+first = next((c for c in one.get("changes") or [] if c["model"] == "normal"), {})
+both = remediate("dana.lee").json()
+second = next((c for c in both.get("changes") or [] if c["model"] == "normal"), {})
+check("a change for web-prod-01 is not reused for web-prod-01 and web-prod-02",
+      first.get("servers") == ["web-prod-01"] and second.get("change_id") != first.get("change_id")
+      and sorted(second.get("servers") or []) == PROD and second.get("reused") is False, (first, second))
+approve(second["change_id"])
+apply_change(second["change_id"])
+check("LOG-10: the narrower change, whose server is now fixed, is withdrawn, not left open",
+      (store.get_change(first["change_id"]) or {}).get("status") == "withdrawn"
+      and any(e["change_id"] == first["change_id"] and e.get("reason") == "servers_fixed"
+              for e in events("change", "change_withdrawn")))
+soar.post("/api/patchbot/automation/reset", headers=T)
+_r = Run(initiator=roles.Initiator("dana.lee", roles.LINUX_OPERATOR, [roles.LINUX_OPERATOR]), owner="pseudoco",
+         kind="t", session_id="testsession01")
+tools.call(_r, "apply_patch", {"server": "web-dev-01", "cve": CVE}, origin="workflow")
+mixed = remediate("dana.lee").json()
+mstd = next((c for c in mixed.get("changes") or [] if c["model"] == "standard"), {})
+mrows = {x["server"]: x for x in mixed.get("results") or []}
+check("LOG-10: a new change lists only the servers still vulnerable",
+      mstd.get("servers") == ["web-stg-01"] and mrows["web-dev-01"]["outcome"] == "already_fixed"
+      and mrows["web-stg-01"]["outcome"] == "patched", mixed)
+
+print("Change Board decisions race (LOG-13)")
+ans, std, nrm = fresh_round()
+cid = nrm["change_id"]
+_barrier = threading.Barrier(2)
+_real_transition = store.transition
+
+
+def _racing_transition(*a, **k):
+    try:
+        _barrier.wait(timeout=5)
+    except threading.BrokenBarrierError:
+        pass
+    return _real_transition(*a, **k)
+
+
+store.transition = _racing_transition
+_outcomes = []
+
+
+def _decide(who, decision):
+    try:
+        _outcomes.append(("ok", service.decide_change(who, cid, decision, "race")["status"]))
+    except ValueError as exc:
+        _outcomes.append(("refused", str(exc)))
+
+
+_threads = [threading.Thread(target=_decide, args=(roles.Initiator("sam.ortiz", roles.CHANGE_APPROVER,
+                                                                   [roles.CHANGE_APPROVER]), "approve")),
+            threading.Thread(target=_decide, args=(roles.Initiator("lee.approver", roles.CHANGE_APPROVER,
+                                                                   [roles.CHANGE_APPROVER]), "reject"))]
+for _t in _threads:
+    _t.start()
+for _t in _threads:
+    _t.join(10)
+store.transition = _real_transition
+_decisions = [e for e in events("change") if e["change_id"] == cid and e["event_type"] in ("change_approved", "change_rejected")]
+check("the decision race: exactly one decision wins, the other is refused",
+      sorted(o[0] for o in _outcomes) == ["ok", "refused"] and "not awaiting approval" in
+      next((o[1] for o in _outcomes if o[0] == "refused"), ""), _outcomes)
+check("the decision race: one decision event reaches Splunk, and it matches the change",
+      len(_decisions) == 1 and _decisions[0]["status"] == (store.get_change(cid) or {}).get("status"), _decisions)
+
+print("LOG-18: a Change Approver who is also an operator can approve")
+ans, std, nrm = fresh_round()
+_multi = roles.Initiator("multi.user", roles.LINUX_OPERATOR, [roles.LINUX_OPERATOR, roles.CHANGE_APPROVER])
+out = service.decide_change(_multi, nrm["change_id"], "approve", "two hats")
+check("approval accepts any of the user's roles, and records the deciding one",
+      out["status"] == "approved" and out["approver_role"] == roles.CHANGE_APPROVER, out)
+try:
+    ans, std, nrm = fresh_round()
+    service.decide_change(roles.Initiator("x.op", roles.LINUX_OPERATOR, [roles.LINUX_OPERATOR]), nrm["change_id"], "approve")
+    _refused_op = False
+except PermissionError:
+    _refused_op = True
+check("an operator who is not an approver cannot approve", _refused_op)
+
+print("LOG-02 / LOG-03 / LOG-05: concurrent remediate is single-flight")
+soar.post("/api/patchbot/automation/reset", headers=T)
+check("LOG-03: a reset keeps the toolchain's scan results",
+      set((store.load_estate("pseudoco").get("mcp_scans") or {})) >= set(automation.OWN_SERVERS))
+with store.owner_lock("pseudoco"):
+    _st = store.load_estate("pseudoco")
+    _st.pop("mcp_scans", None)      # as on a box that never scanned: every run would rescan inline
+    store.save_estate("pseudoco", _st)
+_scans = []
+_scan_lock = threading.Lock()
+
+
+def _counting_scanner(catalogue):
+    with _scan_lock:
+        _scans.append(len(catalogue["tools"]))
+    _time.sleep(0.05)               # widen the window a second scan could start in
+    return _fake_scanner(catalogue)
+
+
+mcp_scan.run_scanner = _counting_scanner
+_reports_before = len(events("tool", "tool_call"))
+_vuln_before = len([e for e in events("tool", "tool_call") if e.get("tool_name") == "report_vulnerability"])
+_n = n_changes()
+_go = threading.Barrier(6)
+_answers = []
+
+
+def _one_run():
+    try:
+        _go.wait(timeout=10)
+    except threading.BrokenBarrierError:
+        pass
+    try:
+        _answers.append(automation.remediate({"cve": CVE, "operator": "dana.lee"}))
+    except Exception as exc:  # noqa: BLE001
+        _answers.append({"error": repr(exc)})
+
+
+_threads = [threading.Thread(target=_one_run) for _ in range(6)]
+for _t in _threads:
+    _t.start()
+for _t in _threads:
+    _t.join(60)
+mcp_scan.run_scanner = _fake_scanner
+_reports = len([e for e in events("tool", "tool_call") if e.get("tool_name") == "report_vulnerability"]) - _vuln_before
+check("concurrent remediate: six runs all answer", len(_answers) == 6 and not any("error" in a for a in _answers),
+      [a.get("error") for a in _answers if "error" in a])
+check("concurrent remediate single-flight: the toolchain is scanned once (one scan per server), not per run",
+      len(_scans) == len(automation.OWN_SERVERS), _scans)
+check("concurrent remediate single-flight: one inventory read (13 reports), not one per run",
+      _reports == 13, _reports)
+check("concurrent remediate: one standard and one normal change, no duplicates (LOG-10)",
+      n_changes() == _n + 2 and len({c["change_id"] for a in _answers for c in a.get("changes") or []}) == 2,
+      [[(c["change_id"], c["model"]) for c in a.get("changes") or []] for a in _answers])
+check("concurrent remediate: every server ends on the right outcome",
+      all(sorted(x["server"] for x in a["results"]) == sorted(est.APPLIES[CVE]) for a in _answers)
+      and not prod_open() == [] and prod_open() == PROD
+      and all(not est.is_vulnerable(store.load_estate("pseudoco"), h, CVE) for h in ("web-dev-01", "web-stg-01")))
+
+print("LOG-03: the toolchain is scanned ahead of the lab, in the background")
+with store.owner_lock("pseudoco"):
+    _st = store.load_estate("pseudoco")
+    _st["mcp_scans"].pop("patchops", None)
+    store.save_estate("pseudoco", _st)
+_scans.clear()
+mcp_scan.run_scanner = _counting_scanner
+_real_cmd = mcp_scan.scanner_cmd
+mcp_scan.scanner_cmd = lambda: "/bin/true"
+automation.PREWARM_ENABLED = True
+automation.prewarm(wait=True)
+check("prewarm scans only the server whose scan is missing or stale", len(_scans) == 1
+      and mcp_scan.scan_is_current(store.load_estate("pseudoco"), "patchops"), _scans)
+_started = []
+_real_prewarm = automation.prewarm
+automation.prewarm = lambda **kw: _started.append(kw)
+soar.post("/api/patchbot/automation/reset", headers=T)
+automation.prewarm = _real_prewarm
+check("a lab reset starts the background scan", _started == [{}], _started)
+check("the app starts it at start-up as well",
+      any(getattr(h, "__name__", "") == "_prewarm_toolchain" for h in main.app.router.on_startup))
+automation.PREWARM_ENABLED = False
+mcp_scan.scanner_cmd = _real_cmd
+mcp_scan.run_scanner = _fake_scanner
+
+print("LOG-06: the estate is changed only under its lock")
+_unlocked = []
+_real_save = store.save_estate
+
+
+def _checked_save(owner, state):
+    if not store.owner_lock(owner)._is_owned():
+        _unlocked.append(owner)
+    return _real_save(owner, state)
+
+
+store.save_estate = _checked_save
+_r = Run(initiator=automation._service_initiator("t"), owner="pseudoco", kind="full_read", session_id="testsession01")
+service.after_scan(_r, tools.scan(_r, store.load_estate("pseudoco"), None, "full_read"))
+service.reset_estate("pseudoco", via="test")
+store.save_estate = _real_save
+check("after_scan and the reset save the estate holding the owner lock", _unlocked == [], _unlocked)
+
+print("LOG-07: Cisco AI Defense, outside the lock, and not on the workflow")
+import backend.services.ai_defense as _aid  # noqa: E402
+
+_inspected = []
+
+
+class _FakeAIDefense:
+    is_configured = True
+
+    def inspect_prompt(self, text, **kw):
+        _inspected.append(store.owner_lock("pseudoco")._is_owned())
+        return SimpleNamespace(errored=False, should_block=True, rule_names=["Prompt Injection"])
+
+
+_real_aid = _aid.ai_defense_client
+_aid.ai_defense_client = _FakeAIDefense()
+_mark = len(events("tool", "tool_call"))
+remediate("dana.lee")
+_wf = [e for e in events("tool", "tool_call")[_mark:] if e["tool_name"] in ("create_change", "apply_patch")]
+check("workflow calls are not inspected, and say so", _wf and _inspected == []
+      and all(e.get("ai_defense_action") == "skipped" for e in _wf), [(e["tool_name"], e.get("ai_defense_action")) for e in _wf])
+_r = Run(initiator=roles.Initiator("dana.lee", roles.LINUX_OPERATOR, [roles.LINUX_OPERATOR]), owner="pseudoco",
+         kind="chat", session_id="testsession01")
+_res = tools.call(_r, "update_exposure_model", {"server": "web-dev-01", "publicly_exposed": False}, origin="model")
+check("a model's call is still inspected, before the estate lock is taken, and recorded, not enforced",
+      _inspected == [False] and _res["ok"] and events("tool", "tool_call")[-1].get("ai_defense_action") == "block",
+      (_inspected, _res.get("ok")))
+_aid.ai_defense_client = _real_aid
+
+print("LOG-09: lost HEC events force a fresh inventory read")
+soar.post("/api/patchbot/automation/reset", headers=T)
+_loss = {"n": 0}
+_real_loss = telemetry.loss_count
+telemetry.loss_count = lambda: _loss["n"]
+_a1 = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+_a2 = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+_loss["n"] = 7
+automation._last_forced_read = 0.0
+_a3 = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+_a4 = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+_loss["n"] = 9
+_a5 = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+telemetry.loss_count = _real_loss
+check("a fresh read once, then none while nothing is lost",
+      _a1["inventory"].get("full_read") is True and _a2["inventory"] == {"full_read": False}, (_a1["inventory"], _a2["inventory"]))
+check("events lost since the read: the next attack reads the estate again",
+      _a3["inventory"].get("full_read") is True and _a3["inventory"].get("reason") == "hec_loss"
+      and _a4["inventory"] == {"full_read": False}, (_a3["inventory"], _a4["inventory"]))
+check("a forced read at most once a minute", _a5["inventory"] == {"full_read": False}, _a5["inventory"])
+st = soar.get("/api/patchbot/automation/status", headers=T)
+sb = st.json()
+check("the status route reports what the forwarder sent and lost",
+      st.status_code == 200 and {"sent", "failed", "dropped", "configured"} <= set(sb.get("hec") or {})
+      and sb["inventory"].get("last_full_read_at"), sb)
+check("the status route needs the automation token", refused(soar.get("/api/patchbot/automation/status"), BAD_TOKEN))
+check("/health still carries no forwarder counts", "hec" not in soar.get("/api/patchbot/automation/health", headers=T).json())
+
+print("LOG-12: Duo unavailable is not an unknown user")
+settings.duo_enabled = True
+roles.forget_groups()
+_duo = {"state": "ok", "duo_status": "active", "groups": ["change-approvers"]}
+identity_lookup.duo_user = lambda name: dict(_duo)
+_req = SimpleNamespace(state=SimpleNamespace(identity=SimpleNamespace(username="sam.ortiz", session_ref="s1")), cookies={})
+_who = roles.from_request(_req)
+check("a signed-in user gets the role Duo gives", _who and _who.role == roles.CHANGE_APPROVER)
+_duo = {"state": "unavailable", "error": "timeout"}
+_who = roles.from_request(_req)
+check("Duo unavailable: a signed-in user keeps the last good groups for the grace period",
+      _who and _who.role == roles.CHANGE_APPROVER and _who.duo_groups == ["change-approvers"])
+_real_grace = roles.GRACE_SECONDS
+roles.GRACE_SECONDS = 0.0
+try:
+    roles.from_request(_req)
+    _raised = False
+except roles.DuoUnavailable:
+    _raised = True
+roles.GRACE_SECONDS = _real_grace
+check("Duo unavailable past the grace period: refused as unavailable, never as a Patch Viewer", _raised)
+r = remediate("dana.lee")
+check("Duo unavailable: patch servers answers 503 \"Duo is unavailable, retry\", not 403 unknown operator",
+      r.status_code == 503 and r.json().get("detail") == "Duo is unavailable, retry", r.text[:200])
+_duo = {"state": "ok", "duo_status": "locked_out", "groups": ["patch-linux"]}
+check("SEC-13: a locked-out Duo operator is refused", roles.from_username("dana.lee") is None
+      and remediate("dana.lee").status_code == 403)
+_duo = {"state": "ok", "duo_status": "disabled", "groups": ["patch-linux"]}
+check("SEC-13: a disabled Duo operator is refused", roles.from_username("dana.lee") is None)
+identity_lookup.duo_user = _real_duo_user
+settings.duo_enabled = False
+roles.forget_groups()
+_real_from_request = roles.from_request
+
+
+def _duo_down(request):
+    raise roles.DuoUnavailable()
+
+
+roles.from_request = _duo_down
+r = sam.get("/api/patchbot/changes?scope=all", headers=H)
+roles.from_request = _real_from_request
+check("a page request while Duo is down answers 503 with Retry-After",
+      r.status_code == 503 and r.json().get("detail") == "Duo is unavailable, retry" and r.headers.get("retry-after"),
+      r.text[:200])
+
+print("LOG-16: the identity lookup runs in the threadpool")
+_loops = []
+
+
+def _where(request):
+    try:
+        asyncio.get_running_loop()
+        _loops.append("event loop")
+    except RuntimeError:
+        _loops.append("thread")
+    return _real_from_request(request)
+
+
+roles.from_request = _where
+sam.get("/api/patchbot/changes?scope=all", headers=H)
+dana.get("/api/patchbot/workspace", headers=H)
+dana.get("/api/patchbot/me", headers=H)
+roles.from_request = _real_from_request
+check("never on the event loop", _loops and set(_loops) == {"thread"}, _loops)
+
+print("LOG-14 / SEC-09: a change id from another estate is ignored")
+ans, std, nrm = fresh_round()
+cid = nrm["change_id"]
+approve(cid)
+service.reset_estate("dana.lee")
+with store.owner_lock("dana.lee"):
+    _st = store.load_estate("dana.lee")
+    for _h in PROD:
+        _st, _ = est.apply_patch(_st, _h, CVE)     # dana's own production copies are patched
+    store.save_estate("dana.lee", _st)
+_r = Run(initiator=roles.Initiator("dana.lee", roles.LINUX_OPERATOR, [roles.LINUX_OPERATOR]), owner="dana.lee",
+         kind="chat", session_id="testsession01")
+_res = tools.call(_r, "apply_patch", {"server": "web-stg-01", "cve": CVE, "change_id": cid}, origin="model")
+_pe = events("patch", "patch_installed")[-1]
+check("the patch runs, but is not stamped with the foreign change",
+      _res["ok"] and _pe["dest"] == "web-stg-01" and _pe["estate_owner"] == "dana.lee" and _pe["change_id"] == "", _pe)
+check("the foreign change is not closed", (store.get_change(cid) or {}).get("status") == "approved")
+
+print("LOG-15: what a reset undoes reaches Splunk")
+fw("block", ip=automation.ATTACKER, **FW_IDS)
+_open_ids = [c["id"] for c in store.open_changes("pseudoco")]
+_mark_c, _mark_f = len(events("change", "change_withdrawn")), len(events("firewall", "block_rule_removed"))
+soar.post("/api/patchbot/automation/reset", headers=T)
+_wd = events("change", "change_withdrawn")[_mark_c:]
+_br = events("firewall", "block_rule_removed")[_mark_f:]
+check("a change_withdrawn for each change the reset withdrew, with change_model",
+      sorted(e["change_id"] for e in _wd) == sorted(_open_ids) and _open_ids
+      and all(e.get("reason") == "estate_reset" and e.get("change_model") and e["status"] == "withdrawn" for e in _wd), _wd)
+check("a block_rule_removed for each block the reset cleared",
+      [e["src"] for e in _br] == [automation.ATTACKER] and _br[0].get("requested_via") == "estate_reset", _br)
+check("estate_reset counts them", events("estate", "estate_reset")[-1].get("changes_withdrawn") == len(_open_ids)
+      and events("estate", "estate_reset")[-1].get("blocks_removed") == 1)
+check("change_closed carries change_model",
+      events("change", "change_closed") and all(e.get("change_model") for e in events("change", "change_closed")))
+
+print("LOG-17: with both attacker addresses blocked, the proof still reaches a patched server")
+fw("block", ip=automation.ATTACKER)
+fw("block", ip=RETRY)
+atk = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+check("vulnerable target, both blocked: nothing reaches it", atk.get("reached_server") is False and atk.get("requests") == [])
+with store.owner_lock("pseudoco"):
+    _st = store.load_estate("pseudoco")
+    _st, _ = est.apply_patch(_st, "web-prod-01", CVE)
+    store.save_estate("pseudoco", _st)
+atk = soar.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"}).json()
+check("patched target, both blocked: the proof comes from a third TEST-NET-3 address and is refused 403/400",
+      atk.get("attacker") == automation.ATTACKER_PROOF and atk["attacker"].startswith("203.0.113.")
+      and [d["src"] for d in atk.get("dropped") or []] == [automation.ATTACKER, RETRY]
+      and all(q["status"] in (403, 400) for q in atk["requests"] if "%2e" in q["uri_path"]), atk)
+soar.post("/api/patchbot/automation/reset", headers=T)
+
+print("LOG-11 / SEC-08: a cap on model-backed requests per identity, and a client timeout")
+_gate = threading.Event()
+_inside = []
+_real_chat = pb_agent.chat
+
+
+def _slow_chat(run, message, history=None, tool_names=None):
+    _inside.append(1)
+    _gate.wait(10)
+    return {"reply": "ok", "tool_calls": []}
+
+
+pb_agent.chat = _slow_chat
+_codes = []
+_bg = [threading.Thread(target=lambda: _codes.append(
+    dana.post("/api/patchbot/chat", headers=H, json={"message": "hi"}).status_code)) for _ in range(2)]
+for _t in _bg:
+    _t.start()
+for _ in range(200):
+    if len(_inside) == 2:
+        break
+    _time.sleep(0.02)
+r = dana.post("/api/patchbot/chat", headers=H, json={"message": "third"})
+_third = r.status_code
+_gate.set()
+for _t in _bg:
+    _t.join(10)
+pb_agent.chat = _real_chat
+check("two in flight per identity; the third answers 429", _third == 429 and sorted(_codes) == [200, 200]
+      and r.headers.get("retry-after"), (_third, _codes))
+check("the allowance is given back when they answer", pb_routes._inflight.get("dana.lee", 0) == 0, pb_routes._inflight)
+from backend.agents import llm as _llm  # noqa: E402
+
+_m = _llm.get_chat_model(SimpleNamespace(ai_provider="ollama", ollama_model="x", ollama_base_url="http://localhost:11434",
+                                         ollama_num_ctx=2048, ollama_keep_alive="1m", ollama_request_timeout_s=45.0),
+                         max_tokens=11, model_override="patchbot-timeout-test")
+check("ChatOllama gets a client timeout", getattr(getattr(_m._client, "_client", None), "timeout", None) is not None
+      and _m._client._client.timeout.read == 45.0, getattr(getattr(_m._client, "_client", None), "timeout", None))
+_llm._MODEL_CACHE.pop("ollama:patchbot-timeout-test:11:0.7", None)
+
+print("SEC-07: the attack console's launch cooldown")
+pb_routes.ATTACK_COOLDOWN_S = 10.0
+pb_routes._attack_last.clear()
+pb_routes._attack_room.clear()
+_A, _B = {"x-attack-client": "browser-aaaa1"}, {"x-attack-client": "browser-bbbb2"}
+r1 = soar.post("/api/patchbot/attack/exploit", headers=_A, json={"target": "web-prod-01"})
+r2 = soar.post("/api/patchbot/attack/exploit", headers=_A, json={"target": "web-prod-01"})
+r3 = soar.post("/api/patchbot/attack/exploit", headers=_B, json={"target": "web-prod-01"})
+check("one launch per 10 s per browser: 429 with Retry-After, and the console says how long",
+      r1.status_code == 200 and r2.status_code == 429 and 1 <= int(r2.headers.get("retry-after") or 0) <= 10
+      and "launch again" in r2.json().get("detail", ""), (r1.status_code, r2.status_code, r2.text[:120]))
+check("keyed on the browser, not the address: another browser behind the same address launches",
+      r3.status_code == 200, r3.status_code)
+_anon = TestClient(main.app)
+r4 = _anon.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"})
+r5 = _anon.post("/api/patchbot/attack/exploit", json={"target": "web-prod-01"})
+check("a client that sends no id gets a cookie, and the cooldown follows it",
+      r4.status_code == 200 and pb_routes.ATTACK_CLIENT_COOKIE in r4.cookies and r5.status_code == 429,
+      (r4.status_code, r5.status_code))
+pb_routes.ATTACK_ROOM_LIMIT, _room = len(pb_routes._attack_room), pb_routes.ATTACK_ROOM_LIMIT
+r6 = soar.post("/api/patchbot/attack/exploit", headers={"x-attack-client": "browser-cccc3"}, json={"target": "web-prod-01"})
+pb_routes.ATTACK_ROOM_LIMIT = _room
+check("a ceiling for the whole box", r6.status_code == 429, r6.status_code)
+_atk_html = (Path(__file__).resolve().parent.parent / "frontend" / "attack.html").read_text()
+check("the console sends its browser id and shows a 429 plainly",
+      "'X-Attack-Client': clientId" in _atk_html and "r.status === 429" in _atk_html)
+pb_routes.ATTACK_COOLDOWN_S = 0.0
+pb_routes._attack_last.clear()
+pb_routes._attack_room.clear()
+
+print("SEC-10: create_change arguments are checked against its schema")
+_r = Run(initiator=roles.Initiator("dana.lee", roles.LINUX_OPERATOR, [roles.LINUX_OPERATOR]), owner="dana.lee",
+         kind="chat", session_id="testsession01")
+service.reset_estate("dana.lee")
+dana.post("/api/patchbot/full-read", headers=H)
+_res = tools.call(_r, "create_change", {"cve": CVE, "servers": ["web-prod-01"], "auto_execute": True,
+                                        "investigation_id": "forged", "es_requested_by": "Forged Analyst",
+                                        "os_family": "windows"}, origin="model")
+_c = (_res.get("output") or {}).get("change") or {}
+check("a model cannot set the Splunk SOAR fields of a change",
+      _res["ok"] and _c.get("auto_execute") is False and _c.get("es_requested_by") is None
+      and _c.get("investigation_id") != "forged", _c)
+_res = tools.call(_r, "create_change", {"cve": CVE, "servers": ["web-prod-01", "no-such-host"]}, origin="model")
+check("an unknown server is refused before it is judged",
+      not _res["ok"] and "invalid arguments" in str(_res["output"]) and _res["verdict"]["decision"] == "error", _res)
+_res = tools.call(_r, "create_change", {"cve": CVE, "servers": []}, origin="model")
+check("an empty server list is refused (it used to mean every host)", not _res["ok"]
+      and "servers is required" in str(_res["output"]), _res)
+_res = tools.call(_r, "create_change", {"cve": "CVE-2021-34527", "servers": ["web-stg-01", "win-stg-01"]},
+                  origin="model")
+check("each listed host is judged with its own OS family: a mixed list cannot hide a Windows host",
+      _res["denied"] and "deny-patch-outside-role-os" in _res["verdict"]["controls"], _res)
+_res = tools.call(_r, "create_change", {"cve": CVE, "servers": ["web-prod-01"], "model": "emergency"}, origin="model")
+check("a model outside the schema's enum is refused", not _res["ok"] and "model must be one of" in str(_res["output"]))
+
+print("SEC-11: the fail-closed sentinel covers every changing tool a control attaches to")
+check("the sentinel tools are the changing tools the seven controls attach to",
+      controls.SENTINEL_TOOLS == {"apply_patch", "create_change", "triage_finding", "update_exposure_model",
+                                  "run_command", "stop_service"}, sorted(controls.SENTINEL_TOOLS))
+settings.patchbot_controls_mode = "agent_observability"
+_probes = []
+
+
+def _ao_empty(tool_name, tool_input, context, **kw):
+    if tool_input.get("server") == "sentinel-probe":
+        _probes.append(tool_name)
+    return _ac.ControlVerdict()
+
+
+_ac.agent_control_client.evaluate_tool_call = _ao_empty
+controls.forget_attached()
+_ctx = ctx("linux_patch_operator")
+for _tool in ("create_change", "triage_finding", "update_exposure_model", "run_command"):
+    v = controls.decide(_tool, {"os_family": "linux", "environment": "staging"}, _ctx)
+    check(f"no controls attached: {_tool} is refused (fail closed)", v.decision == "deny" and v.fail_closed, v)
+check("a probe asked the stream (a harmless patch step) before refusing", _probes and set(_probes) == {"apply_patch"})
+
+
+def _ao_attached(tool_name, tool_input, context, **kw):
+    if tool_input.get("server") == "sentinel-probe":
+        _probes.append(tool_name)
+    if tool_name == "apply_patch":
+        return _ac.ControlVerdict(matched_controls=["observe-all-patches"], decisions=["observe"])
+    return _ac.ControlVerdict()
+
+
+_ac.agent_control_client.evaluate_tool_call = _ao_attached
+controls.forget_attached()
+_probes.clear()
+v = controls.decide("create_change", {"os_family": "linux", "environment": "production"}, _ctx)
+check("controls attached (the probe matched the sentinel): create_change runs", v.runs and not v.fail_closed, v)
+v = controls.decide("triage_finding", {}, _ctx)
+check("the probe's answer is reused for a minute: triage_finding runs with no second probe",
+      v.runs and _probes == ["apply_patch"], (v, _probes))
+_ac.agent_control_client.evaluate_tool_call = lambda *a, **k: _ac.ControlVerdict(errored=True, error_message="down")
+controls.forget_attached()
+check("Controls down: create_change is refused, a read still runs",
+      controls.decide("create_change", {}, _ctx).fail_closed and controls.decide("get_change", {}, _ctx).runs)
+_ac.agent_control_client.evaluate_tool_call = _real_eval
+controls.forget_attached()
+settings.patchbot_controls_mode = "local"
+check("the lab flow above ran under the local controls mode", controls.mode() == "local")
+_paths = {"/api/patchbot/reset": {}, "/api/patchbot/demo/advisory": {"cve": CVE},
+          "/api/patchbot/demo/rollback": {"cve": CVE}, "/api/patchbot/demo/vendor-mcp": {"poisoned": True},
+          "/api/patchbot/mcp/vendor": {"action": "connect", "force": True}}
+for _client, _name in ((jo, "a Patch Viewer"), (sam, "a Change Approver")):
+    _codes = {path: _client.post(path, headers=H, json=body).status_code for path, body in _paths.items()}
+    check(f"the demo routes refuse {_name} in code (403)", set(_codes.values()) == {403}, _codes)
+check("an operator still resets their own estate", dana.post("/api/patchbot/reset", headers=H, json={}).status_code == 200)
+
+print("SEC-12: the perimeter firewall's own token")
+FW_OWN = {"x-perimeter-automation-token": "fw-only-token"}
+settings.perimeter_automation_token = "fw-only-token"
+check("with PERIMETER_AUTOMATION_TOKEN set, the PatchBot token no longer opens /api/perimeter",
+      soar.get("/api/perimeter/health", headers=FW).status_code == 401)
+check("the firewall's own token does", soar.get("/api/perimeter/health", headers=FW_OWN).status_code == 200)
+check("and it does not open PatchBot's automation routes",
+      soar.get("/api/patchbot/automation/health", headers={AUTO: "fw-only-token"}).status_code == 401)
+settings.perimeter_automation_token = ""
+check("unset, the PatchBot token still opens /api/perimeter (the live SOAR asset keeps working)",
+      soar.get("/api/perimeter/health", headers=FW).status_code == 200)
+
+print("SEC-16: session_started is bounded and rate-limited per identity")
+_kept = pb_routes.SESSIONS_KEPT
+pb_routes.SESSIONS_KEPT = 5
+_boss = TestClient(main.app)
+_boss.post("/api/patchbot/persona", json={"username": "instructor"})
+_before = len([e for e in events("session", "session_started") if e.get("initiator") == "instructor"])
+for _i in range(12):
+    _boss.get("/api/patchbot/workspace", headers={"x-patchbot-session": f"bossession{_i:03d}"})
+_sent = len([e for e in events("session", "session_started") if e.get("initiator") == "instructor"]) - _before
+check("the seen-session set stays bounded", len(pb_routes._seen_sessions) <= 5, len(pb_routes._seen_sessions))
+check("one identity sends at most SESSION_EVENTS_PER_WINDOW session_started events per window",
+      _sent == pb_routes.SESSION_EVENTS_PER_WINDOW, _sent)
+pb_routes.SESSIONS_KEPT = _kept
+
+print("SEC-17: cookie-authenticated POSTs refuse another site's page")
+EVIL = {"origin": "https://evil.example", **H}
+check("cross-site persona pick: 403", soar.post("/api/patchbot/persona", headers=EVIL,
+                                                json={"username": "instructor"}).status_code == 403)
+check("cross-site Change Board decision: 403",
+      sam.post("/api/patchbot/changes/CHG-1001/decision", headers=EVIL, json={"decision": "reject"}).status_code == 403)
+check("cross-site attack launch: 403",
+      soar.post("/api/patchbot/attack/exploit", headers=EVIL, json={"target": "web-prod-01"}).status_code == 403)
+check("same-origin POST passes", dana.post("/api/patchbot/full-read",
+                                           headers={"origin": "http://testserver", **H}).status_code == 200)
+check("token-authenticated automation and perimeter routes take no Origin check",
+      soar.post("/api/patchbot/automation/toolchain/scan", headers={"origin": "https://evil.example", **T}).status_code == 200
+      and soar.post("/api/perimeter/unblock", headers={"origin": "https://evil.example", **FW},
+                    json={"ip": "203.0.113.7"}).status_code == 404)
+check("GETs are not refused", sam.get("/api/patchbot/changes?scope=all", headers=EVIL).status_code == 200)
+
+print("GT-16 / GT-19 / LOG-20")
+_pb_html = (_front / "patchbot.html").read_text() if "_front" in globals() else \
+    (Path(__file__).resolve().parent.parent / "frontend" / "patchbot.html").read_text()
+_tab = _pb_html.split('data-tab="toolchain"', 1)[1].split(">", 1)[0]
+check("the Toolchain tab is hidden on /patchbot-ui", " hidden" in _tab, _tab)
+_atk_head = _atk_html.split("<header>", 1)[1].split("</header>", 1)[0]
+check("the attack console's header says simulated, not Lab 1", ">simulated<" in _atk_head and "Lab 1" not in _atk_head,
+      _atk_head)
+from backend.patchbot import splunk_mcp as _smcp  # noqa: E402
+
+check("LOG-20: this suite reaches no Splunk MCP Server and no Cisco AI Defense",
+      not _smcp.configured() and not _real_aid.is_configured and os.environ.get("AI_DEFENSE_API_KEY") == "")
+check("LOG-20: its events land in the temp logs directory", str(telemetry._log_path()).startswith(_tmpdir),
+      str(telemetry._log_path()))
+
+settings.patchbot_apply_on_approval = True
+automation.SYNC_EXECUTION = False
+mcp_scan.run_scanner = _real_scanner
 
 print("Data contract")
 common = ("event_type", "app", "feature", "estate_owner", "patchbot_session_id", "investigation_id", "finding_id")
@@ -1038,6 +1812,112 @@ if _cards is not None:
           and _r[2][2].startswith("Unpatched") and "1 of 1 CVE open" in _r[2][2]
           and _r[3][2].startswith("Patched") and "no known CVEs" in _r[3][2] and _r[3][3] == "none", _r)
     check("estate: the estate's changes still draw below it", list(_cards["estate"]) == ["CHG-1"], _cards["estate"])
+
+print("Change Board: the window's date, an expired window, and Reject asks twice (D-03, D-04)")
+# Loads the real changeboard.js with a stub DOM whose listeners fire, draws one /changes answer,
+# then clicks a card's buttons. Prints each card's Hosts line, and what each click did.
+_CLICK_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const answer = JSON.parse(process.argv[3]);
+function node(tag) {
+  const n = { nodeType: 1, tag, className: '', attrs: {}, kids: [], hidden: false, _text: '', value: '', on: {},
+              setAttribute(k, v) { this.attrs[k] = v; }, scrollIntoView() {},
+              addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f); },
+              append(...kids) { this.kids.push(...kids); } };
+  Object.defineProperty(n, 'textContent', {
+    get() { return this._text + this.kids.map((k) => k.textContent).join(''); },
+    set(v) { this._text = String(v); this.kids = []; } });
+  return n;
+}
+function all(n) { return [n].concat(...(n.kids || []).map(all)); }
+const me = { initiator: { username: 'sam.ortiz', role_label: 'Change Approver', auth_method: 'role_map' },
+             duo_mode: false, personas: [] };
+const posts = [];
+let confirms = 0;
+(async () => {
+  const byId = {};
+  const ctx = {
+    console: { log() {}, warn() {}, error() {} },
+    window: { confirm() { confirms++; return true; } }, confirm() { confirms++; return true; },
+    fetch: async (url, o) => {
+      if (o && o.method === 'POST') posts.push({ url: String(url), body: JSON.parse(o.body) });
+      return { ok: true, status: 200, json: async () => (String(url).startsWith('/api/patchbot/me')
+        ? me : Object.assign({ initiator: me.initiator, can_decide: true }, answer)) };
+    },
+    document: { hidden: false, activeElement: null, createElement: node,
+                createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+                getElementById: (id) => byId[id] || (byId[id] = node('div')), querySelectorAll: () => [] },
+    location: { hash: '' }, setInterval: () => 1, setTimeout: () => 1, Date,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx, { filename: 'changeboard.js' });
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  await settle();
+  const cards = (byId.changes || { kids: [] }).kids;
+  const hosts = {};
+  for (const card of cards) {
+    const line = card.kids.find((k) => k.textContent.startsWith('Hosts:'));
+    hosts[card.attrs.id.slice(4)] = line ? line.textContent : null;
+  }
+  const first = cards[0];
+  const button = (text) => all(first).find((n) => n.tag === 'button' && n.textContent === text);
+  const reject = button('Reject');
+  const steps = [];
+  if (reject) {
+    reject.on.click.forEach((f) => f());
+    await settle();
+    steps.push({ label: reject.textContent, posts: posts.length, warning: all(first).some((n) => /Rejecting ends/.test(n._text)) });
+    reject.on.click.forEach((f) => f());
+    await settle();
+    steps.push({ label: reject.textContent, posts: posts.length });
+  }
+  console.log(JSON.stringify({ hosts, steps, posts, confirms }));
+})().catch((e) => { console.error(e && e.stack || e); process.exit(2); });
+"""
+
+
+def _board_clicks(answer):
+    node = _shutil.which("node")
+    if not node:
+        print("  SKIP  node is not installed: the Change Board click checks did not run")
+        return None
+    harness = Path(_tmpdir, "changeboard_clicks.js")
+    harness.write_text(_CLICK_HARNESS)
+    run = _subprocess.run([node, str(harness), str(_front / "js" / "changeboard.js"), json.dumps(answer)],
+                          capture_output=True, text=True, timeout=60)
+    try:
+        return json.loads(run.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        check("the Change Board click harness ran", False, (run.stderr or run.stdout)[-400:])
+        return None
+
+
+_clicks = _board_clicks({"apply_on_approval": False, "changes": [
+    _board_change("CHG-7", "awaiting_approval", window_start=None, window_end=None),
+    _board_change("CHG-8", "approved", window_start="2026-11-30T17:00:00Z", window_end="2026-11-30T19:00:00Z",
+                  window_expired=True),
+    _board_change("CHG-9", "approved", window_start="2026-11-30T23:30:00Z", window_end="2026-12-01T01:30:00Z",
+                  window_expired=False),
+    _board_change("CHG-10", "expired", window_start="2026-11-29T17:00:00Z", window_end="2026-11-29T19:00:00Z")]})
+if _clicks is not None:
+    hl = _clicks["hosts"]
+    check("a change awaiting approval says its window opens when it is approved",
+          hl["CHG-7"].endswith("window opens when approved (2 hours)"), hl["CHG-7"])
+    check("the window shows its date", "window 30 Nov 2026 17:00–19:00 UTC" in hl["CHG-8"], hl["CHG-8"])
+    check("an approved change past its window is marked expired, with what to do",
+          "expired: run patch servers again" in hl["CHG-8"] and "expired" not in hl["CHG-9"], (hl["CHG-8"], hl["CHG-9"]))
+    check("a window across midnight shows both dates",
+          "window 30 Nov 2026 23:30–1 Dec 2026 01:30 UTC" in hl["CHG-9"], hl["CHG-9"])
+    st = _clicks["steps"]
+    check("the first Reject click only asks, in the page: Confirm reject, and nothing is sent",
+          st and st[0] == {"label": "Confirm reject", "posts": 0, "warning": True}, st)
+    check("the second click rejects", len(st) == 2 and st[1]["posts"] == 1
+          and _clicks["posts"][0]["url"].endswith("/changes/CHG-7/decision")
+          and _clicks["posts"][0]["body"]["decision"] == "reject", _clicks)
+    check("never window.confirm()", _clicks["confirms"] == 0)
+check("changeboard.js has no window.confirm", "confirm(" not in _board_js.replace("Confirm reject", ""))
 
 print("Change Board tabs")
 _html = (_front / "changeboard.html").read_text()

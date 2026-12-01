@@ -97,6 +97,16 @@ def clear_caches() -> None:
         logger.debug("NeMo Guardrails reconfigure skipped", exc_info=True)
 
 
+def _ollama_timeout(settings) -> float:
+    """``OLLAMA_REQUEST_TIMEOUT_S`` (default 300 s), never below 10 s: the client
+    timeout on every ChatOllama request."""
+    try:
+        value = float(getattr(settings, "ollama_request_timeout_s", 300.0) or 300.0)
+    except (TypeError, ValueError):
+        value = 300.0
+    return max(10.0, value)
+
+
 def get_chat_model(settings, *, max_tokens: int = 2048, temperature: float = 0.7,
                    model_override: Optional[str] = None):
     """Return a LangChain chat model for the configured provider.
@@ -215,6 +225,9 @@ def get_chat_model(settings, *, max_tokens: int = 2048, temperature: float = 0.7
                 num_predict=max_tokens,
                 num_ctx=settings.ollama_num_ctx,
                 keep_alive=settings.ollama_keep_alive,
+                # A client timeout, so a call queued behind a busy Ollama gives its
+                # thread back instead of holding it forever (LOG-11 / SEC-08).
+                client_kwargs={"timeout": _ollama_timeout(settings)},
             )
         else:
             raise ChatModelError(

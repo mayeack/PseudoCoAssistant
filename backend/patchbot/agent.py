@@ -304,12 +304,15 @@ def patch_flow(run: Run, cve: str, environment: str) -> Dict[str, Any]:
         return {"reply": run.output_text, "tool_calls": []}
     change_id = None
     if environment == "production":
-        change = store.open_change_for(run.owner, cve)
+        from backend.patchbot import service
+        for old in service.expire_passed_windows(run, cve):     # D-03: an expired change is replaced
+            facts.append(f"{old['id']} expired: its change window closed before it was applied.")
+        change = store.open_change_for(run.owner, cve, covering=targets)
         if change is None:
             res = tools.call(run, "create_change", {"cve": cve, "servers": targets}, origin="workflow")
-            if res.get("ok"):
-                change = (res["output"] or {}).get("change")
-                facts.append(f"Opened {change['id']} for {', '.join(targets)} and requested approval.")
+            change = (res.get("output") or {}).get("change") if res.get("ok") else None
+            if change:
+                facts.append(f"Opened {change['id']} for {', '.join(change['servers'])} and requested approval.")
             else:
                 facts.append(f"Could not open a change: {res['verdict'].get('message') or res['output']}")
         change_id = (change or {}).get("id")

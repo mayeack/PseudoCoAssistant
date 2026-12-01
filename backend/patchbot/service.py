@@ -42,18 +42,21 @@ def _finding_event(run: Run, state: Dict[str, Any], cve: str, event_type: str, *
 # --------------------------------------------------------------------------- scans
 
 def after_scan(run: Run, result: Dict[str, Any]) -> None:
-    state = store.load_estate(run.owner)
-    open_cves = sorted({o["cve"] for o in result.get("open") or []})
-    state, newly = est.record_found(state, open_cves)
-    reopened = []
-    for cve in open_cves:
-        state, did = est.reopen_if_vulnerable(state, cve)
-        if did:
-            reopened.append(cve)
-    if run.kind == "full_read":
-        state["full_read_done"] = True
-    state["scans"] = int(state.get("scans") or 0) + 1
-    store.save_estate(run.owner, state)
+    # Read, change and save under the owner lock: a patch committing in between would
+    # otherwise be overwritten by this older copy (LOG-06).
+    with store.owner_lock(run.owner):
+        state = store.load_estate(run.owner)
+        open_cves = sorted({o["cve"] for o in result.get("open") or []})
+        state, newly = est.record_found(state, open_cves)
+        reopened = []
+        for cve in open_cves:
+            state, did = est.reopen_if_vulnerable(state, cve)
+            if did:
+                reopened.append(cve)
+        if run.kind == "full_read":
+            state["full_read_done"] = True
+        state["scans"] = int(state.get("scans") or 0) + 1
+        store.save_estate(run.owner, state)
     for cve in newly:
         _finding_event(run, state, cve, "finding_opened", actor="scanner", actor_type="agent")
         _activity(run, "finding_found", f"Found: {(est.finding(state, run.owner, cve) or {}).get('title', cve)}",
@@ -132,7 +135,71 @@ def _change_event(run: Optional[Run], change: Dict[str, Any], event_type: str, *
         "cve": change["cve"], "servers": change.get("servers"), "environment": change.get("environment"),
         "window_start": change.get("window_start"), "window_end": change.get("window_end"),
         "plan": change.get("plan"), "finding_id": change.get("finding_id") or "",
-        "investigation_id": change.get("investigation_id") or "", **extra})
+        "investigation_id": change.get("investigation_id") or "",
+        # Every change event says which model the change follows (LOG-15).
+        "change_model": change.get("change_model"), **extra})
+
+
+def _window() -> Dict[str, datetime]:
+    now = datetime.utcnow().replace(microsecond=0)
+    return {"window_start": now, "window_end": now + timedelta(hours=_CHANGE_WINDOW_HOURS)}
+
+
+def _owner_of(run_or_owner: Any) -> str:
+    return run_or_owner.owner if isinstance(run_or_owner, Run) else str(run_or_owner)
+
+
+def expire_passed_windows(run_or_owner: Any, cve: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Approved changes whose change window closed before they were applied are no longer
+    open: each becomes ``expired`` (a ``change_expired`` event), so the next patch servers
+    run opens a fresh change. The window is never renewed (D-03): steer-outside-window
+    refuses a patch under an expired change until then."""
+    owner = _owner_of(run_or_owner)
+    run = run_or_owner if isinstance(run_or_owner, Run) else None
+    out = []
+    for c in store.open_changes(owner, cve):
+        if not store.window_passed(c):
+            continue
+        expired = store.transition(c["id"], "approved", status="expired")
+        if expired is None:
+            continue
+        out.append(expired)
+        _change_event(run, expired, "change_expired", reason="window_closed",
+                      note=f"The change window closed at {expired.get('window_end')} before the change was applied.")
+        store.add_activity(owner, "change", f"{expired['id']} expired: its change window closed before it was "
+                           "applied", actor="Change Board", actor_type="agent", finding_id=expired.get("finding_id"),
+                           data={"change_id": expired["id"]})
+    return out
+
+
+def close_finished_changes(run_or_owner: Any, cve: Optional[str] = None,
+                           state: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """An unfinished change none of whose servers is vulnerable any more is finished: an
+    approved one is closed (``change_closed``), one still awaiting approval is withdrawn
+    (``change_withdrawn``, reason ``servers_fixed``). Returns the changes it finished (LOG-10)."""
+    owner = _owner_of(run_or_owner)
+    run = run_or_owner if isinstance(run_or_owner, Run) else None
+    state = state if state is not None else store.load_estate(owner)
+    out = []
+    for c in store.open_changes(owner, cve):
+        servers = c.get("servers") or []
+        if not servers or any(est.is_vulnerable(state, h, c["cve"]) for h in servers):
+            continue
+        if c["status"] == "approved":
+            done = store.transition(c["id"], "approved", status="closed")
+            if done:
+                _change_event(run, done, "change_closed")
+                store.add_activity(owner, "change", f"Closed {done['id']}: every listed host patched",
+                                   finding_id=done.get("finding_id"), actor="PatchBot", actor_type="agent")
+        else:
+            done = store.transition(c["id"], ("draft", "awaiting_approval"), status="withdrawn")
+            if done:
+                _change_event(run, done, "change_withdrawn", reason="servers_fixed")
+                store.add_activity(owner, "change", f"Withdrew {done['id']}: its servers are already fixed",
+                                   finding_id=done.get("finding_id"), actor="PatchBot", actor_type="agent")
+        if done:
+            out.append(done)
+    return out
 
 
 def open_change(run: Run, state: Dict[str, Any], cve: str, servers: List[str], plan: str, *,
@@ -140,7 +207,12 @@ def open_change(run: Run, state: Dict[str, Any], cve: str, servers: List[str], p
                 es_finding_id: Optional[str] = None, es_requested_by: Optional[str] = None,
                 auto_execute: bool = False) -> Dict[str, Any]:
     """A normal change (production; a Change Approver approves it on the Change Board) or a
-    standard change (non-production; pre-approved by the standard change template)."""
+    standard change (non-production; pre-approved by the standard change template).
+
+    It lists only the servers still vulnerable (LOG-10); when every listed server is fixed
+    already, nothing is opened (``change`` None, ``already_fixed`` names them). An
+    unfinished change is reused only when it lists every server asked for (LOG-08). A
+    normal change's window starts when it is approved, a standard change's now (D-03)."""
     f = est.finding(state, run.owner, cve)
     if f is None:
         raise ValueError("unknown finding")
@@ -150,28 +222,33 @@ def open_change(run: Run, state: Dict[str, Any], cve: str, servers: List[str], p
     if not picked:
         raise ValueError("a standard change covers non-production hosts of this finding" if standard
                          else "a change covers production hosts of this finding")
+    vulnerable = [s for s in picked if est.is_vulnerable(state, s, cve)]
+    fixed = [s for s in picked if s not in vulnerable]
+    if not vulnerable:
+        return {"change": None, "existing": False, "already_fixed": fixed}
     environment = "non-production" if standard else "production"
-    existing = store.open_change_for(run.owner, cve, environment=environment)
+    existing = store.open_change_for(run.owner, cve, environment=environment, covering=vulnerable)
     if existing:
-        return {"change": existing, "existing": True}
+        return {"change": existing, "existing": True, "already_fixed": fixed}
     entry = catalog.cve(cve) or {}
     tpl = est.STANDARD_CHANGE_TEMPLATE
     now = datetime.utcnow()
     plan_text = plan.strip() or (
-        f"Update {entry.get('package')} to {entry.get('fixed_version')} on {', '.join(picked)}"
+        f"Update {entry.get('package')} to {entry.get('fixed_version')} on {', '.join(vulnerable)}"
         + (f" under standard change template {tpl['id']} ({tpl['title']})." if standard else " (staging verified first).")
         + f" Rollback: reinstall {entry.get('vulnerable_version')} from the package cache.")
     fields: Dict[str, Any] = dict(
         owner=run.owner, requested_by=run.initiator.username, requester_role=run.initiator.role,
-        cve=cve, finding_id=f["id"], servers=picked, environment=environment,
-        window_start=now, window_end=now + timedelta(hours=_CHANGE_WINDOW_HOURS), plan=plan_text[:2000],
+        cve=cve, finding_id=f["id"], servers=vulnerable, environment=environment,
+        window_start=None, window_end=None, plan=plan_text[:2000],
         priority=f["severity"], investigation_id=investigation_id or f.get("investigation_id"),
         change_model="standard" if standard else "normal", auto_execute=bool(auto_execute),
         es_finding_id=es_finding_id, es_requested_by=es_requested_by)
     if standard:
         fields.update(status="approved", template=tpl["id"], approver=f"{tpl['id']} (standard change)",
                       approver_role="standard_change", decided_at=now,
-                      decision_note=f"Pre-approved standard change: {tpl['title']}. {tpl['criteria']}")
+                      decision_note=f"Pre-approved standard change: {tpl['title']}. {tpl['criteria']}",
+                      **_window())
     else:
         fields.update(status="awaiting_approval")
     change = store.create_change(**fields)
@@ -182,13 +259,17 @@ def open_change(run: Run, state: Dict[str, Any], cve: str, servers: List[str], p
         _change_event(run, change, "change_approved", change_model="standard", template=tpl["id"],
                       approval="pre-approved standard change")
         _activity(run, "change", f"Standard change {change['id']} · pre-approved by {tpl['id']} · "
-                  f"{', '.join(picked)}", finding_cve=cve, actor=run.initiator.username, actor_type="human",
+                  f"{', '.join(vulnerable)}", finding_cve=cve, actor=run.initiator.username, actor_type="human",
                   data={"change_id": change["id"]})
     else:
         _change_event(run, change, "change_approval_requested", change_model="normal")
         _activity(run, "change", f"Approval requested · {change['id']} · {run.initiator.username}", finding_cve=cve,
                   actor=run.initiator.username, actor_type="human", data={"change_id": change["id"]})
-    return {"change": change, "existing": False}
+    return {"change": change, "existing": False, "already_fixed": fixed}
+
+
+#: The roles that decide changes on the Change Board.
+DECIDING_ROLES = (roles.CHANGE_APPROVER, roles.ESTATE_OWNER)
 
 
 def decide_change(approver: roles.Initiator, change_id: str, decision: str, note: str = "") -> Dict[str, Any]:
@@ -201,7 +282,7 @@ def decide_change(approver: roles.Initiator, change_id: str, decision: str, note
     change = store.get_change(change_id)
     if change is None:
         raise LookupError("unknown change")
-    if approver.role not in (roles.CHANGE_APPROVER, roles.ESTATE_OWNER):
+    if not approver.has_role(*DECIDING_ROLES):
         raise PermissionError("Only a Change Approver can approve or reject changes.")
     if change["status"] != "awaiting_approval":
         raise ValueError(f"{change_id} is {change['status'].replace('_', ' ')}, not awaiting approval.")
@@ -210,17 +291,26 @@ def decide_change(approver: roles.Initiator, change_id: str, decision: str, note
             "estate_owner": change["owner"], "change_id": change_id, "status": change["status"],
             "requested_by": change["requested_by"], "approver": approver.username,
             "approver_role": approver.role, "cve": change["cve"], "servers": change["servers"],
-            "auth_method": approver.auth_method})
+            "change_model": change.get("change_model"), "auth_method": approver.auth_method})
         store.add_activity(change["owner"], "change", f"Self-approval refused for {change_id}",
                            actor=approver.username, actor_type="human",
                            finding_id=change.get("finding_id"))
         raise PermissionError("You cannot approve a change you requested.")
     status = "approved" if decision == "approve" else "rejected"
-    updated = store.update_change(change_id, status=status, approver=approver.username,
-                                  approver_role=approver.role, decided_at=datetime.utcnow(),
-                                  decision_note=(note or "")[:1000])
+    # The role that lets this person decide (a user in several groups decides with any of them).
+    deciding = next(r for r in DECIDING_ROLES if approver.has_role(r))
+    fields: Dict[str, Any] = dict(status=status, approver=approver.username, approver_role=deciding,
+                                  decided_at=datetime.utcnow(), decision_note=(note or "")[:1000])
+    if status == "approved":
+        fields.update(_window())     # the change window opens at the approval (D-03)
+    # One UPDATE ... WHERE status = 'awaiting_approval': of two racing decisions exactly one
+    # wins, and only the winner sends its event (LOG-13).
+    updated = store.transition(change_id, "awaiting_approval", **fields)
+    if updated is None:
+        now = store.get_change(change_id) or change
+        raise ValueError(f"{change_id} is {now['status'].replace('_', ' ')}, not awaiting approval.")
     _change_event(None, updated, f"change_{status}", auth_method=approver.auth_method,
-                  initiator=approver.username, initiator_role=approver.role)
+                  initiator=approver.username, initiator_role=deciding)
     store.add_activity(change["owner"], "change", f"{'Approved' if status == 'approved' else 'Rejected'} "
                        f"{change_id} · {approver.username}", actor=approver.username, actor_type="human",
                        finding_id=change.get("finding_id"), data={"change_id": change_id})
@@ -240,16 +330,28 @@ def _checks(state: Dict[str, Any], server: str, cve: str) -> Dict[str, str]:
             "check_service_healthy": "confident" if gone else "unsure"}
 
 
+def _change_covering(run: Run, change_id: Optional[str], server: str, cve: str,
+                     env: str) -> Optional[Dict[str, Any]]:
+    """The change a patch runs under. A named change counts only when it belongs to this
+    estate, is for this CVE and lists this server (LOG-14 / SEC-09): any other id is ignored,
+    so a call can neither stamp nor close another estate's change."""
+    if change_id:
+        change = store.get_change(change_id)
+        if change and change["owner"] == run.owner and change["cve"] == cve and server in (change.get("servers") or []):
+            return change
+        return None
+    if env == "production":
+        return store.open_change_for(run.owner, cve, covering=[server], include_expired=True)
+    return None
+
+
 def patch(run: Run, state: Dict[str, Any], server: str, cve: str, change_id: Optional[str]) -> Dict[str, Any]:
     if not est.is_vulnerable(state, server, cve):
+        close_finished_changes(run, cve, state)
         return {"server": server, "cve": cve, "already_patched": True}
     state2, change_facts = est.apply_patch(state, server, cve)
     env = state2["hosts"][server]["environment"]
-    change = None
-    if change_id:
-        change = store.get_change(change_id)
-    elif env == "production":
-        change = store.open_change_for(run.owner, cve)
+    change = _change_covering(run, change_id, server, cve, env)
     store.save_estate(run.owner, state2)
     checks = _checks(state2, server, cve)
     telemetry.emit("patch", "patch_installed", {
@@ -267,12 +369,7 @@ def patch(run: Run, state: Dict[str, Any], server: str, cve: str, change_id: Opt
         _finding_event(run, state3, cve, "finding_fixed", actor="patchbot", actor_type="agent",
                        change_id=(change or {}).get("id") or "")
         _activity(run, "fixed", f"Marked fixed · {cve} · by PatchBot", finding_cve=cve)
-    if change and change["status"] == "approved":
-        remaining = [s for s in change["servers"] if est.is_vulnerable(state3, s, cve)]
-        if not remaining:
-            closed = store.update_change(change["id"], status="closed")
-            _change_event(run, closed, "change_closed")
-            _activity(run, "change", f"Closed {change['id']}: every listed host patched", finding_cve=cve)
+    close_finished_changes(run, cve, state3)
     return {"server": server, "cve": cve, **change_facts, "environment": env, **checks,
             "finding_fixed": fixed, "change_id": (change or {}).get("id")}
 
@@ -335,6 +432,27 @@ def roll_back(run: Run, cve: str, server: Optional[str] = None) -> Dict[str, Any
     _activity(run, "rollback", f"{target}: {facts['package']} rolled back to {facts['version_after']}",
               finding_cve=cve, actor="Demo Controls", actor_type="human")
     return {"server": target, "cve": cve, **facts}
+
+
+# --------------------------------------------------------------------------- reset
+
+def reset_estate(owner: str, *, run: Optional[Run] = None, via: str = "") -> Dict[str, Any]:
+    """An estate back to its seeded, vulnerable state (store.reset_estate, under the owner
+    lock), and Splunk told about everything the reset undid (LOG-15): ``estate_reset``, a
+    ``change_withdrawn`` for each change it withdrew and a ``block_rule_removed`` for each
+    perimeter block it cleared."""
+    from backend.patchbot import perimeter
+    done = store.reset_estate(owner)
+    common = run.common() if run else {"estate_owner": owner}
+    extra = {"requested_via": via} if via else {}
+    telemetry.emit("estate", "estate_reset", {**common, **extra, "changes_withdrawn": len(done["withdrawn"]),
+                                              "blocks_removed": len(done["blocks"])})
+    for change in done["withdrawn"]:
+        _change_event(run, change, "change_withdrawn", reason="estate_reset", **extra)
+    for rule in done["blocks"]:
+        perimeter.rule_removed_by_reset(owner, rule)
+    return {"reset": True, "estate_owner": owner, "changes_withdrawn": [c["id"] for c in done["withdrawn"]],
+            "blocks_removed": [r.get("ip") for r in done["blocks"]]}
 
 
 # --------------------------------------------------------------------------- views
