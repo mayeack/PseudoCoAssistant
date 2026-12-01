@@ -70,6 +70,9 @@ import lab5_remote as remote  # noqa: E402
 DEFAULT_ZONE = "pseudocoassistant.com"
 DEFAULT_REQUIRED_VERSION = "4.23.0"     # 12.6: the first release with Lab 5 (PR-1 to PR-3); 4.22.x has none of it
 DEFAULT_TRUSTED = ("marcus.bell", "elena.sousa", "grace.lin")   # 4.3 cast
+# Agentic Patch Ops: the Windows and Linux patch operators and the change approver. On every
+# box's IDENTITY_ALLOWED_USERS too (`room.patch_ops`), so a Lab 5 box can also run Patch Ops.
+DEFAULT_PATCH_OPS = ("ravi.patel", "dana.lee", "sam.ortiz")
 CLOUDFLARE_ITEM = "pseudoco-lab5-cloudflare"
 # .env key -> Keychain item (service name). workshop.yaml `keychain:` overrides any of them.
 DEFAULT_KEYCHAIN: Dict[str, str] = {
@@ -204,6 +207,7 @@ class Workshop:
     hec_token_item: str = ""
     fallback: str = ""
     trusted: List[str] = field(default_factory=lambda: list(DEFAULT_TRUSTED))
+    patch_ops: List[str] = field(default_factory=lambda: list(DEFAULT_PATCH_OPS))  # room.patch_ops
     identity: Dict[str, str] = field(default_factory=dict)
     keychain: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_KEYCHAIN))
     cloudflare_item: str = CLOUDFLARE_ITEM
@@ -274,6 +278,14 @@ def workshop_from_dict(doc: Dict[str, Any]) -> Workshop:
     for user in trusted + ([fallback] if fallback else []):
         _require(bool(_USER_RE.match(user)), f"persona username {user!r} is not valid")
     _require(victim not in trusted, "the victim cannot also be a trusted persona")
+    patch_ops_raw = room.get("patch_ops")
+    _require(patch_ops_raw is None or isinstance(patch_ops_raw, list),
+             "`room.patch_ops` must be a list of usernames ([] for none)")
+    patch_ops = list(DEFAULT_PATCH_OPS) if patch_ops_raw is None else [str(u) for u in patch_ops_raw]
+    for user in patch_ops:
+        _require(bool(_USER_RE.match(user)), f"Patch Ops username {user!r} is not valid")
+    _require(victim not in patch_ops and (not fallback or fallback not in patch_ops),
+             "the victim (or fallback) cannot also be a Patch Ops user: the box's gate blocks the victim")
     lab_end = lab_end_value(room.get("lab_end"))
 
     defaults = doc.get("defaults") or {}
@@ -324,6 +336,7 @@ def workshop_from_dict(doc: Dict[str, Any]) -> Workshop:
         name=name, hec_url=hec_url, victim=victim, boxes=sorted(boxes, key=lambda b: b.instance),
         zone=zone, required_version=required,
         hec_token_item=str(stack.get("hec_token_item") or ""), fallback=fallback, trusted=trusted,
+        patch_ops=patch_ops,
         identity=identity, keychain=keychain, cloudflare_item=cloudflare_item,
         account_id=str(cloudflare.get("account_id") or ""), zone_id=str(cloudflare.get("zone_id") or ""),
         tunnel_protocol="" if protocol == "auto" else protocol,
@@ -372,12 +385,15 @@ def participant_username(ws: Workshop, box: BoxSpec) -> Optional[str]:
 
 def allowed_users(ws: Workshop, box: BoxSpec) -> List[str]:
     """IDENTITY_ALLOWED_USERS: trusted personas, the room's victim and this
-    instance's participant account (12.1). The fallback victim is not on it:
-    swapping victims is an edit of `room.victim` and a re-run of `up`."""
+    instance's participant account (12.1), then the Agentic Patch Ops users
+    (`room.patch_ops`), so the same box can also run Patch Ops. The fallback
+    victim is not on it: swapping victims is an edit of `room.victim` and a
+    re-run of `up`."""
     users = list(ws.trusted) + [ws.victim]
     participant = participant_username(ws, box)
     if participant:
         users.append(participant)
+    users.extend(ws.patch_ops)
     return list(dict.fromkeys(users))
 
 

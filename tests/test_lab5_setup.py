@@ -687,7 +687,8 @@ def test_up_status_down() -> None:
                   and envfile.get(lines, "DUO_ADMIN_SKEY") == SECRETS["pseudoco-lab5-duo-status-skey"]
                   and envfile.get(lines, "CII_ACCESS_TOKEN") == CII_TOKEN
                   and envfile.get(lines, "CII_API_URL") == SECRETS["pseudoco-lab5-cii-api-url"]
-                  and envfile.get(lines, "IDENTITY_ALLOWED_USERS") == "marcus.bell,elena.sousa,grace.lin,avery.kim")
+                  and envfile.get(lines, "IDENTITY_ALLOWED_USERS")
+                  == "marcus.bell,elena.sousa,grace.lin,avery.kim,ravi.patel,dana.lee,sam.ortiz")
             check(f"[{nn}] the CII API client never reaches the box (S16: a pushed token instead)",
                   not any(envfile.get(lines, k) for k in ls.CII_CLIENT_KEYS)
                   and SECRETS["pseudoco-lab5-cii-client-secret"] not in new_env)
@@ -942,6 +943,45 @@ def test_example_yaml() -> None:
     check("Keychain defaults are the pseudoco-lab5-* items",
           ws.keychain["DUO_CLIENT_SECRET"] == "pseudoco-lab5-duo-websdk-client-secret"
           and ws.cloudflare_item == "pseudoco-lab5-cloudflare")
+
+
+def test_patch_ops_users() -> None:
+    print("== room.patch_ops: the Agentic Patch Ops users on IDENTITY_ALLOWED_USERS ==")
+    import yaml
+    base = yaml.safe_load(WORKSHOP_YAML)
+    ws = ls.workshop_from_dict(base)
+    box = ws.boxes[0]
+    check("default: ravi.patel, dana.lee and sam.ortiz", ws.patch_ops == ["ravi.patel", "dana.lee", "sam.ortiz"],
+          repr(ws.patch_ops))
+    check("...after the controls and the victim",
+          ls.allowed_users(ws, box) == ["marcus.bell", "elena.sousa", "grace.lin", "avery.kim",
+                                        "ravi.patel", "dana.lee", "sam.ortiz"], repr(ls.allowed_users(ws, box)))
+    with_part = dict(base, participants={"enabled": True})
+    ws_part = ls.workshop_from_dict(with_part)
+    check("...and after the participant account",
+          ls.allowed_users(ws_part, box)[3:] == ["avery.kim", "l5-acme-01", "ravi.patel", "dana.lee", "sam.ortiz"],
+          repr(ls.allowed_users(ws_part, box)))
+    off = ls.workshop_from_dict(dict(base, room=dict(base["room"], patch_ops=[])))
+    check("patch_ops: [] leaves them off", off.patch_ops == []
+          and ls.allowed_users(off, box) == ["marcus.bell", "elena.sousa", "grace.lin", "avery.kim"],
+          repr(ls.allowed_users(off, box)))
+    dup = ls.workshop_from_dict(dict(base, room=dict(base["room"], patch_ops=["sam.ortiz", "marcus.bell"])))
+    check("a user already on the list is not repeated",
+          ls.allowed_users(dup, box) == ["marcus.bell", "elena.sousa", "grace.lin", "avery.kim", "sam.ortiz"],
+          repr(ls.allowed_users(dup, box)))
+    for label, room, words in (
+            ("not a list", dict(base["room"], patch_ops="sam.ortiz"), "must be a list of usernames"),
+            ("a bad username", dict(base["room"], patch_ops=["Sam Ortiz"]), "Patch Ops username 'Sam Ortiz'"),
+            ("the victim", dict(base["room"], patch_ops=["avery.kim"]), "cannot also be a Patch Ops user"),
+            ("the fallback", dict(base["room"], patch_ops=["jordan.reyes"]), "cannot also be a Patch Ops user")):
+        try:
+            ls.workshop_from_dict(dict(base, room=room))
+            check(f"refused: {label}", False, "loaded")
+        except Lab5Error as exc:
+            check(f"refused: {label}", words in str(exc), str(exc))
+    text = (LAB5 / "workshop.example.yaml").read_text()
+    check("workshop.example.yaml documents it, commented out at its default",
+          "  # patch_ops: [ravi.patel, dana.lee, sam.ortiz]\n" in text)
 
 
 def test_cloudflare_client() -> None:
@@ -2212,7 +2252,7 @@ def main() -> int:
                  test_down_without_record, test_preflight_gate_and_unreachable, test_failed_up_resumes,
                  test_wrong_password_and_cli, test_down_failures_are_failures, test_identity_values_and_rollback,
                  test_diff_on_long_env,
-                 test_example_yaml, test_cloudflare_client, test_remote_helpers, test_settings_code_header,
+                 test_example_yaml, test_patch_ops_users, test_cloudflare_client, test_remote_helpers, test_settings_code_header,
                  test_status_victim_check,
                  test_shared_victim_refused, test_victim_clash_after_down, test_workshop_file_recorded,
                  test_victim_swap_in_progress, test_lost_session_is_a_lab5_error):
