@@ -45,6 +45,9 @@ settings.database_url = f"sqlite:///{os.path.join(_TMP, 'gate.db')}"
 settings.debug = False
 KEY = "identity-gate-test-access-key"
 settings.access_key = KEY
+# No Settings code, whatever .env holds: PROBE (/api/hec/stats) tests the identity
+# middleware, not the credential routes' second gate.
+settings.settings_access_code = ""
 settings.prewarm_llm = False
 settings.hec_host = ""
 for _rate in ("pii_injection_rate", "toxic_injection_rate", "hallucination_injection_rate",
@@ -1469,8 +1472,8 @@ def test_rules() -> None:
     check("UI: the Unblock me toggle sits in #identityBanner (never the Demo Controls drawer), green accent",
           'id="identityUnblockToggle"' in banner and "peer-checked:bg-green-600" in banner
           and "identityUnblockToggle" not in drawer and "unblock" not in drawer.lower())
-    check("UI: the toggle calls /api/identity/unblock and /reblock; chat.js?v=43",
-          "'/api/identity/unblock' : '/api/identity/reblock'" in js and "/static/js/chat.js?v=43" in page)
+    check("UI: the toggle calls /api/identity/unblock and /reblock; chat.js?v=44",
+          "'/api/identity/unblock' : '/api/identity/reblock'" in js and "/static/js/chat.js?v=44" in page)
     banners = _banner_for({
         "fail_closed": {"signed_in": True, "username": "nina.osei", "verdict": "block", "identity_check": "unavailable",
                         "reasons": ["identity_unavailable"], "reasons_text": "your identity could not be verified"},

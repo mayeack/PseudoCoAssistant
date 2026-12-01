@@ -297,12 +297,19 @@ When a block or a revocation happens, the banner explains it and shows an
 
 ## Sign-in safeguards
 
-- **The allowlist, then the rate limit.** `POST /auth/duo/start` checks
-  `IDENTITY_ALLOWED_USERS` before it takes a rate slot (30 starts per
-  username per 5 minutes, never per IP). A name that is not on the list never
-  enters the rate table, and a full table evicts the least recently used name,
-  one at a time and never all at once. A flood of made-up names therefore
-  can't reset a real user's spent budget.
+- **The allowlist, then the rate limits.** `POST /auth/duo/start` checks
+  `IDENTITY_ALLOWED_USERS` before it takes a rate slot. Then come two limits,
+  never per IP (a room shares one NAT address): 10 starts per browser per 5
+  minutes, keyed on a random cookie set on the first start
+  (`__Secure-pseudoco_assistant_signin_browser`, `Path=/auth/duo/`), and 200
+  starts per username per 5 minutes, well above a room signing in as one
+  persona (it was 30 up to 4.27). A browser over its cap spends none of the
+  persona's budget. A name that is not on the list never enters the rate
+  table, and a full table evicts the least recently used name, one at a time
+  and never all at once. A flood of made-up names therefore can't reset a real
+  user's spent budget. A start counts when it is taken and stays counted. The
+  pending table holds every start the budgets allow and never evicts a live
+  sign-in; when it is full, a new start is refused instead.
 - **What a refused start records.** `POST /auth/duo/start` checks the
   `duo_signin` gate first, so with Duo sign-in off it writes no identity
   event at all. An `identity_signin_failure` names the user only once the

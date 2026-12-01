@@ -14,6 +14,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from backend.database.db import get_db_context
 from backend.hec.config import HECConfig
@@ -178,6 +179,47 @@ _PROVIDER_FIELDS: Dict[str, List[_CredField]] = {
 INTEGRATION_CHOICES: List[str] = ["ai_defense", "splunk_o11y", "agent_observability", "nemo_guardrails"]
 
 
+#: A Splunk Observability Cloud realm (us0, us1, eu0, jp0, ...). Both realm
+#: fields become part of a hostname (ingest.<realm>.observability.splunkcloud.com,
+#: app.<realm>...), so anything else could point a token at another host.
+_REALM_RE = re.compile(r"^[a-z0-9]+$")
+#: An AI Defense region; it becomes the first label of the inspection host.
+_AI_DEFENSE_REGION_RE = re.compile(r"^[a-z0-9-]+$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9.-]+$")
+
+
+def _validate_realm(value: str) -> None:
+    if not _REALM_RE.fullmatch(value):
+        raise ValueError("realm must be lowercase letters and digits only, such as us1")
+
+
+def _validate_ai_defense_region(value: str) -> None:
+    if not _AI_DEFENSE_REGION_RE.fullmatch(value):
+        raise ValueError("region must be lowercase letters, digits and hyphens only, such as us")
+
+
+def _validate_https_url(value: str, what: str) -> None:
+    """An https URL on a plain host name: no credentials, query or fragment."""
+    try:
+        parts = urlsplit(value)
+        port = parts.port  # ValueError for a bad port
+    except ValueError:
+        raise ValueError(f"{what} must be an https URL") from None
+    del port
+    if (parts.scheme != "https" or not parts.hostname or not _HOST_RE.fullmatch(parts.hostname)
+            or "@" in parts.netloc or parts.query or parts.fragment
+            or any(ch.isspace() for ch in value)):
+        raise ValueError(f"{what} must be an https URL, such as https://us.api.inspect.aidefense.security.cisco.com")
+
+
+def _validate_ai_defense_endpoint(value: str) -> None:
+    _validate_https_url(value, "the AI Defense endpoint override")
+
+
+def _validate_console_url(value: str) -> None:
+    _validate_https_url(value, "the Agent Control console URL")
+
+
 def _validate_optional_nim_url(value: str) -> None:
     """An optional second local NIM (NemoGuard content safety) obeys the same
     local-only rule as the inference NIM. Blank never reaches here."""
@@ -222,9 +264,10 @@ _INTEGRATION_FIELDS: Dict[str, List[_CredField]] = {
         _CredField("api_key", "Inspection API key", secret=True, settings_attr="ai_defense_api_key",
                    placeholder="paste the SCC connection key"),
         _CredField("region", "Region", settings_attr="ai_defense_region",
-                   placeholder="us"),
+                   placeholder="us", validate=_validate_ai_defense_region),
         _CredField("endpoint", "Endpoint override", settings_attr="ai_defense_endpoint",
-                   placeholder="https://us.api.inspect.aidefense.security.cisco.com"),
+                   placeholder="https://us.api.inspect.aidefense.security.cisco.com",
+                   validate=_validate_ai_defense_endpoint),
     ],
     # .env only — every one of these is read by a DIFFERENT process (the OTel
     # collector via run-collector.sh, or run.sh deciding whether to re-exec the app
@@ -232,7 +275,7 @@ _INTEGRATION_FIELDS: Dict[str, List[_CredField]] = {
     # nothing to apply live.
     "splunk_o11y": [
         _CredField("realm", "Realm", env="SPLUNK_REALM", env_file=True, restart="collector",
-                   placeholder="us1"),
+                   placeholder="us1", validate=_validate_realm),
         _CredField("access_token", "Ingest access token", secret=True, env="O11Y_INGEST",
                    env_file=True, restart="collector",
                    help="INGEST authorization. Not the API token — they are different."),
@@ -263,7 +306,7 @@ _INTEGRATION_FIELDS: Dict[str, List[_CredField]] = {
                    settings_attr="galileo_agent_control_enabled",
                    help="Master switch for the per-chat Agent Observability Controls toggle."),
         _CredField("realm", "Realm", env="SPLUNK_AO_REALM", env_file=True, restart="collector",
-                   placeholder="us1",
+                   placeholder="us1", validate=_validate_realm,
                    help="Splunk Observability Cloud realm of the Agent Observability org "
                         "(ingest.<realm>.observability.splunkcloud.com) — normally the same "
                         "as the card above."),
@@ -291,7 +334,7 @@ _INTEGRATION_FIELDS: Dict[str, List[_CredField]] = {
                    help="Only for the Agent Observability Controls guardrail — independent of "
                         "trace logging."),
         _CredField("agent_control_console_url", "Agent Control console URL",
-                   env="AGENT_CONTROL_CONSOLE_URL",
+                   env="AGENT_CONTROL_CONSOLE_URL", validate=_validate_console_url,
                    placeholder="https://console.multitenant.galileocloud.io"),
         # Which Agent Control server the guardrail talks to. splunk_ao is the one
         # hosted inside this realm's Agent Observability: controls are attached
@@ -404,12 +447,47 @@ def _persist(data: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Log directory
 # ---------------------------------------------------------------------------
+def _logs_root() -> Path:
+    from backend.config import BASE_DIR
+
+    return (Path(BASE_DIR) / "logs").resolve()
+
+
+def confine_logs_directory(path: str) -> str:
+    """``path`` normalized, if it is the app's logs folder or a folder inside
+    it; ``ValueError`` otherwise (SEC-06). Anywhere else could be a folder the
+    app serves (``frontend/`` is mounted at /static) or one outside the
+    checkout. Relative paths hang off BASE_DIR, as the log handler reads them.
+    Returns the form to store: relative to BASE_DIR ("logs", "logs/run2")."""
+    from backend.config import BASE_DIR
+
+    raw = (path or "").strip() or "logs"
+    base = Path(BASE_DIR).resolve()
+    candidate = Path(raw)
+    resolved = (candidate if candidate.is_absolute() else base / candidate).resolve()
+    root = _logs_root()
+    if resolved != root and root not in resolved.parents:
+        raise ValueError("logs_directory must be the logs folder or a folder inside it, "
+                         "such as logs or logs/run2")
+    try:
+        return str(resolved.relative_to(base))
+    except ValueError:  # logs/ is a link to another disk: keep the absolute form
+        return str(resolved)
+
+
 def get_logs_directory() -> str:
-    return load().get("logs_directory") or "logs"
+    """The log directory in effect: the stored one when it is inside the logs
+    folder, else "logs" (a value stored before 4.28.0 may point elsewhere)."""
+    stored = load().get("logs_directory") or "logs"
+    try:
+        return confine_logs_directory(stored)
+    except ValueError:
+        logger.warning("ignoring the stored logs_directory: it is outside the logs folder")
+        return "logs"
 
 
 def set_logs_directory(path: str) -> str:
-    path = (path or "").strip() or "logs"
+    path = confine_logs_directory(path)  # ValueError -> 422, nothing written
     data = load()
     data["logs_directory"] = path
     _persist(data)
@@ -765,6 +843,7 @@ def set_provider_creds(provider: str, fields: Dict[str, str]) -> None:
             if f.validate:
                 f.validate(val)  # ValueError -> 422, nothing written
         pending.append((f, val))
+    _check_provider_secret_destinations(provider, pending)
 
     data = load()
     store = dict(data.get("ai_provider_creds") or {})
@@ -789,6 +868,25 @@ def set_provider_creds(provider: str, fields: Dict[str, str]) -> None:
             llm.clear_caches()  # rebuild provider clients with the new creds
         except Exception:
             logger.exception("failed to clear LLM caches after credential change")
+
+
+def _submitted(pending: List[tuple]) -> Dict[str, str]:
+    return {f.key: val for f, val in pending}
+
+
+def _check_provider_secret_destinations(provider: str, pending: List[tuple]) -> None:
+    """Never send a stored API key to a base URL it was not entered for: a new
+    OpenAI base URL needs the key again in the same save (ValueError -> 422)."""
+    from backend.config import settings
+
+    if provider != "openai":
+        return
+    sub = _submitted(pending)
+    new_url = sub.get("base_url")
+    if (new_url is not None and new_url.rstrip("/") != (settings.openai_base_url or "").strip().rstrip("/")
+            and (settings.openai_api_key or "").strip() and not sub.get("api_key")):
+        raise ValueError("A new base URL would send the stored OpenAI API key to a new host. "
+                         "Enter the API key again in the same save.")
 
 
 def apply_provider_creds_from_store() -> None:
@@ -950,6 +1048,57 @@ def _reconfigure_integration(integration: str) -> None:
         nemo_guardrails_client.reconfigure()
 
 
+def _check_integration_secret_destinations(integration: str, pending: List[tuple]) -> None:
+    """Never reuse a stored secret when its destination changes (D-01 A).
+
+    A save that moves where a stored secret is sent must carry that secret
+    again, or it is refused (ValueError -> 422) before anything is applied:
+
+    - AI Defense: a new endpoint override, or a new region while no override is
+      set, moves the inspection URL that receives the API key;
+    - Agent Observability: a new realm moves the Agent Control server that
+      receives the AO control token (or the API token it falls back to);
+    - Agent Control (galileo backend): a new console URL moves the token
+      exchange that receives the Agent Control API key.
+    """
+    from backend.config import settings
+
+    sub = _submitted(pending)
+    if integration == "ai_defense":
+        if not (settings.ai_defense_api_key or "").strip() or sub.get("api_key"):
+            return
+        changes = {k: sub[k] for k in ("endpoint", "region") if k in sub}
+        if not changes:
+            return
+        after = settings.model_copy(update={
+            "ai_defense_endpoint": changes.get("endpoint", settings.ai_defense_endpoint),
+            "ai_defense_region": changes.get("region", settings.ai_defense_region),
+        }).ai_defense_chat_inspect_url
+        if after != settings.ai_defense_chat_inspect_url:
+            raise ValueError("This change moves where the stored AI Defense API key is sent. "
+                             "Enter the API key again in the same save.")
+    elif integration == "agent_observability":
+        realm = sub.get("realm")
+        if realm is not None and realm != (os.environ.get("SPLUNK_AO_REALM") or "").strip():
+            if (os.environ.get("SPLUNK_AO_CONTROL_TOKEN") or "").strip():
+                carried = bool(sub.get("splunk_ao_control_token"))
+            elif (os.environ.get("SPLUNK_AO_O11Y_API_TOKEN") or "").strip():
+                # The control path falls back to the API token (sessions).
+                carried = bool(sub.get("splunk_ao_control_token") or sub.get("o11y_api_token"))
+            else:
+                carried = True  # no stored control credential to move
+            if not carried:
+                raise ValueError("A new realm moves where the stored AO control token is sent. "
+                                 "Enter the AO control token again in the same save.")
+        console = sub.get("agent_control_console_url")
+        if (console is not None
+                and console.rstrip("/") != (os.environ.get("AGENT_CONTROL_CONSOLE_URL") or "").strip().rstrip("/")
+                and (os.environ.get("AGENT_CONTROL_API_KEY") or "").strip()
+                and not sub.get("agent_control_api_key")):
+            raise ValueError("A new console URL moves where the stored Agent Control API key is sent. "
+                             "Enter the Agent Control API key again in the same save.")
+
+
 def set_integration_creds(integration: str, fields: Dict[str, str]) -> List[str]:
     """Apply + persist integration fields. Returns the processes that still need a
     restart for the change to take effect (empty when everything applied live).
@@ -979,11 +1128,15 @@ def set_integration_creds(integration: str, fields: Dict[str, str]) -> List[str]
             val = (raw or "").strip()
             if not val:  # blank = keep existing (never wipe)
                 continue
-            if f.validate:
+            # A card saves every field, prefilled with its current value: only
+            # a changed value is validated, so a value stored before a rule
+            # existed (an http endpoint, say) never blocks saving the card.
+            if f.validate and val != _field_current(f):
                 f.validate(val)  # ValueError -> 422, nothing written
         if f.env_file and not f.env:
             raise ValueError(f"{f.key}: env_file field needs an env var name")
         pending.append((f, val))
+    _check_integration_secret_destinations(integration, pending)
 
     data = load()
     store = dict(data.get("integration_creds") or {})
@@ -1116,12 +1269,30 @@ def add_destination(patch: Dict[str, Any]) -> Dict[str, Any]:
     return record
 
 
+def _moves_stored_token(dest: Dict[str, Any], patch: Dict[str, Any]) -> bool:
+    """Whether ``patch`` would send ``dest``'s stored token somewhere new: a
+    different URL, or TLS verification turned off (any listener could then
+    answer for the host), without a new token in the same patch."""
+    if not (dest.get("token") or "") or (patch.get("token") or "").strip():
+        return False
+    if "url" in patch and (patch.get("url") or "").strip() != (dest.get("url") or "").strip():
+        return True
+    return patch.get("verify_tls") is False and dest.get("verify_tls", True) is not False
+
+
 def update_destination(dest_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Apply ``patch`` to one destination. ``ValueError`` (nothing written) when
+    it would reuse the stored token at a new URL or without TLS verification:
+    such a change must carry the token again (D-01 A)."""
     data = load()
     dests = list(data.get("hec_destinations") or [])
     updated = None
     for d in dests:
         if d.get("id") == dest_id:
+            if _moves_stored_token(d, patch or {}):
+                raise ValueError("Changing this destination's URL, or turning TLS verification off, "
+                                 "would send its stored HEC token somewhere new. "
+                                 "Enter the token again in the same save.")
             for k, v in (patch or {}).items():
                 if k == "id":
                     continue

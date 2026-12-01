@@ -1,21 +1,47 @@
 import base64
 import binascii
 import hashlib
+import hmac
+import os
 import re
 import secrets
 import logging
+import threading
+import time
+from pathlib import Path
+from typing import Optional
 from urllib.parse import quote
 
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, HTMLResponse, PlainTextResponse
 
-from backend.config import settings
+from backend.config import BASE_DIR, settings
 
 logger = logging.getLogger(__name__)
 
 # Cookie set after a successful POST /login.
 COOKIE_NAME = "md_access"
+#: How long a room-key cookie is good for after /login (SEC-14): it carries its
+#: issue time, signed, and is refused after this. Matches the cookie's Max-Age.
+COOKIE_MAX_AGE = 60 * 60 * 12  # 12 hours
+#: A cookie dated this far in the future still passes (clock steps); further is forged.
+_CLOCK_SKEW_S = 300
+_COOKIE_RE = re.compile(r"v2\.([0-9]{1,12})\.([0-9a-f]{64})", re.ASCII)
+_COOKIE_CONTEXT = b"pseudoco-assistant-access-cookie-v2\0"
+#: The server-side cookie secret: 32 random bytes, made on first use, 0600,
+#: gitignored. It survives restarts, so a restart signs nobody out; deleting
+#: the file signs everyone out.
+COOKIE_SECRET_FILE = Path(BASE_DIR) / ".access-cookie-secret"
+_secret_lock = threading.Lock()
+_secret: Optional[bytes] = None
+
+#: SEC-19: a host published on the internet (PUBLIC_BASE_URL set) with no
+#: ACCESS_KEY answers every request with this, instead of serving the app openly.
+PUBLISHED_WITHOUT_KEY_MESSAGE = (
+    "This host is published (PUBLIC_BASE_URL is set) but has no ACCESS_KEY, so it "
+    "refuses every request. Set ACCESS_KEY in .env and restart the app."
+)
 
 # Reachable without the key: the health check and the login page itself
 # (otherwise an unauthenticated user could never reach the form to log in).
@@ -53,18 +79,100 @@ def keys_match(presented: str, expected: str) -> bool:
     return secrets.compare_digest(presented.encode("utf-8"), expected.encode("utf-8"))
 
 
-def session_token() -> str:
-    """Opaque cookie value derived from the access key.
+def published_without_key() -> bool:
+    """True on a host that is published (PUBLIC_BASE_URL) but has no ACCESS_KEY."""
+    return bool((settings.public_base_url or "").strip()) and not settings.access_key
 
-    Storing the hash (not the raw key) keeps the secret itself out of the
-    browser, while remaining stateless — no server-side session store needed.
+
+def _load_or_create_secret() -> bytes:
+    """The cookie secret from COOKIE_SECRET_FILE, made (0600, exclusively) on
+    first use. If the file cannot be written, a per-process secret: the app
+    still works, and a restart signs everyone out."""
+    path = COOKIE_SECRET_FILE
+    try:
+        data = path.read_bytes()
+        if len(data) >= 32:
+            return data
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.warning("access cookie secret unreadable; using a per-process secret")
+        return secrets.token_bytes(32)
+    fresh = secrets.token_bytes(32)
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:   # another process made it first, or a short file
+        try:
+            data = path.read_bytes()
+            if len(data) >= 32:
+                return data
+        except OSError:
+            pass
+        logger.warning("access cookie secret file is unusable; using a per-process secret")
+        return fresh
+    except OSError:
+        logger.warning("access cookie secret could not be saved; using a per-process secret")
+        return fresh
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(fresh)
+    return fresh
+
+
+def _cookie_secret() -> bytes:
+    global _secret
+    if _secret is None:
+        with _secret_lock:
+            if _secret is None:
+                _secret = _load_or_create_secret()
+    return _secret
+
+
+def _cookie_mac(issued: int) -> str:
+    """HMAC-SHA256, under the server secret, of the access key's hash and the
+    issue time: a new ACCESS_KEY voids every cookie, and nobody can mint or
+    re-date one without the secret."""
+    key_digest = hashlib.sha256(settings.access_key.encode("utf-8")).digest()
+    message = _COOKIE_CONTEXT + key_digest + b"\0" + str(issued).encode("ascii")
+    return hmac.new(_cookie_secret(), message, hashlib.sha256).hexdigest()
+
+
+def session_token(now: Optional[float] = None) -> str:
+    """A fresh room-key cookie value: ``v2.<issued>.<hmac>`` (SEC-14).
+
+    The browser never holds the key itself, the value expires
+    ``COOKIE_MAX_AGE`` after it was issued, and it cannot be forged or re-dated
+    without the server secret. Before 4.28.0 the cookie was an unsalted sha256
+    of the key, valid until the key changed; that form is no longer accepted,
+    so every browser signs in once more after the upgrade.
     """
-    return hashlib.sha256(settings.access_key.encode("utf-8")).hexdigest()
+    issued = int(time.time() if now is None else now)
+    return f"v2.{issued}.{_cookie_mac(issued)}"
+
+
+def cookie_is_valid(value: str, now: Optional[float] = None) -> bool:
+    match = _COOKIE_RE.fullmatch(value or "")
+    if not match or not settings.access_key:
+        return False
+    issued = int(match.group(1))
+    current = time.time() if now is None else now
+    if issued > current + _CLOCK_SKEW_S or current - issued > COOKIE_MAX_AGE:
+        return False
+    return keys_match(match.group(2), _cookie_mac(issued))
+
+
+def secure_request(request: Request) -> bool:
+    """Whether the browser reached us over https, directly or through the
+    tunnel (cloudflared sends X-Forwarded-Proto). Decides the cookies' Secure
+    flag only: a client that lies about it only changes its own cookie, and a
+    plain-http Show box keeps a cookie it can send back."""
+    if request.url.scheme == "https":
+        return True
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return proto == "https"
 
 
 def _has_valid_cookie(request: Request) -> bool:
-    cookie = request.cookies.get(COOKIE_NAME, "")
-    return bool(cookie) and keys_match(cookie, session_token())
+    return cookie_is_valid(request.cookies.get(COOKIE_NAME, ""))
 
 
 def _has_valid_basic_auth(request: Request) -> bool:
@@ -98,7 +206,8 @@ class AccessKeyMiddleware(BaseHTTPMiddleware):
       * API/curl -> HTTP Basic Auth  (curl -u x:$ACCESS_KEY ...).
       * API      -> an ``X-Access-Key: $ACCESS_KEY`` header.
     No-op when settings.access_key is empty (local development), apart from
-    refusing a malformed Host header.
+    refusing a malformed Host header, unless PUBLIC_BASE_URL says the host is
+    published: then every request gets a 503 until ACCESS_KEY is set (SEC-19).
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -113,6 +222,12 @@ class AccessKeyMiddleware(BaseHTTPMiddleware):
             return PlainTextResponse("Bad Request", status_code=400)
 
         path = routed_path(request)
+
+        # SEC-19: a published host never serves without a key. Checked per
+        # request (not only at startup), so a key blanked in tests or by a bad
+        # reload cannot open the site either.
+        if published_without_key():
+            return PlainTextResponse(PUBLISHED_WITHOUT_KEY_MESSAGE, status_code=503)
 
         # CORS preflights pass through. This middleware is added last, so it
         # wraps CORSMiddleware and sees the request first; a preflight carries

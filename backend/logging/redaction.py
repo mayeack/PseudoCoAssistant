@@ -125,7 +125,7 @@ SENSITIVE_PARAMS: Tuple[str, ...] = (
 #: Headers whose values are credentials, in every logger's records.
 SENSITIVE_HEADERS: Tuple[str, ...] = (
     "authorization", "proxy-authorization", "cookie", "set-cookie",
-    "x-access-key", "x-api-key", "x-auth-token",
+    "x-access-key", "x-settings-code", "x-api-key", "x-auth-token",
 )
 #: This app's cookies: middleware.access_key, middleware.settings_gate,
 #: middleware.identity and routers.identity_auth (tests/test_duo_signin.py

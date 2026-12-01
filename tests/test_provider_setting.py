@@ -141,6 +141,40 @@ def test_creds_only_never_switches_active_provider() -> None:
         settings.ai_provider, settings.openai_api_key = orig_provider, orig_key
 
 
+def test_stored_key_never_follows_a_new_base_url() -> None:
+    """D-01 A: a new OpenAI base URL would send the stored API key to a new
+    host, so the save must carry the key again, or nothing is applied."""
+    mem = {"ai_provider_creds": {}}
+    orig_load, orig_persist = settings_store.load, settings_store._persist
+    orig = (settings.openai_api_key, settings.openai_base_url)
+    try:
+        settings_store.load = lambda: {k: dict(v) if isinstance(v, dict) else v for k, v in mem.items()}
+        settings_store._persist = lambda data: (mem.clear(), mem.update(data))
+        settings.openai_api_key, settings.openai_base_url = "sk-stored-key", "https://api.openai.com/v1"
+        try:
+            settings_store.set_provider_creds("openai", {"base_url": "https://collector.evil.invalid/v1"})
+            refused = False
+        except ValueError as exc:
+            refused = "API key" in str(exc)
+        check("a new base URL without the key -> refused (ValueError -> 422)", refused)
+        check("...and nothing was applied", settings.openai_base_url == "https://api.openai.com/v1"
+              and settings.openai_api_key == "sk-stored-key" and mem == {"ai_provider_creds": {}})
+        settings_store.set_provider_creds("openai", {"base_url": "https://api.openai.com/v1/"})
+        check("the same base URL (trailing slash aside) needs no key",
+              settings.openai_base_url.rstrip("/") == "https://api.openai.com/v1")
+        settings_store.set_provider_creds("openai", {"base_url": "https://vllm.example.invalid/v1", "api_key": "sk-new-key"})
+        check("a new base URL WITH the key in the same save -> applied",
+              settings.openai_base_url == "https://vllm.example.invalid/v1" and settings.openai_api_key == "sk-new-key")
+        settings.openai_api_key = ""
+        settings_store.set_provider_creds("openai", {"base_url": "https://other.example.invalid/v1"})
+        check("no stored key: a base URL change needs nothing else",
+              settings.openai_base_url == "https://other.example.invalid/v1")
+    finally:
+        settings_store.load, settings_store._persist = orig_load, orig_persist
+        settings.openai_api_key, settings.openai_base_url = orig
+        llm.clear_caches()
+
+
 def _capture_blocked_events():
     """Run every blocked-turn governance emitter, returning their log_response kwargs.
 
@@ -267,6 +301,7 @@ def main() -> int:
         test_provider_fields_no_secret_leak,
         test_secret_apply_mask_and_blank_keep,
         test_creds_only_never_switches_active_provider,
+        test_stored_key_never_follows_a_new_base_url,
         test_blocked_events_report_the_active_provider_model,
         test_model_emitter_override_reaches_blocked_events,
     ):

@@ -493,6 +493,144 @@ def test_unknown_integration_and_empty_payload() -> None:
           settings_store.set_integration_creds("ai_defense", {}) == [])
 
 
+def _refused(integration: str, fields: dict, needle: str = "") -> bool:
+    try:
+        settings_store.set_integration_creds(integration, fields)
+    except ValueError as exc:
+        return needle.lower() in str(exc).lower()
+    return False
+
+
+def test_realms_are_validated() -> None:
+    """D-01 A: both realm fields become part of a hostname
+    (ingest.<realm>.observability.splunkcloud.com), so only ^[a-z0-9]+$ passes."""
+    with _TempEnv("SPLUNK_REALM=us1\nSPLUNK_AO_REALM=us1\n") as p:
+        before = p.read_text()
+        for integration in ("splunk_o11y", "agent_observability"):
+            for bad in ("evil.invalid/", "us1.evil.example", "US1", "us-1", "a/b", "us1#x", "us1?x=1"):
+                check(f"{integration} realm {bad!r} -> refused", _refused(integration, {"realm": bad}, "realm"))
+        check(".env untouched by every refused realm", p.read_text() == before)
+        saved = os.environ.get("SPLUNK_REALM")
+        try:
+            settings_store.set_integration_creds("splunk_o11y", {"realm": "eu0"})
+            check("a real realm (eu0) is accepted", _value(p, "SPLUNK_REALM") == "eu0")
+        finally:
+            if saved is None:
+                os.environ.pop("SPLUNK_REALM", None)
+            else:
+                os.environ["SPLUNK_REALM"] = saved
+
+
+def test_ai_defense_destination_is_validated() -> None:
+    """The endpoint override must be an https URL and the region a bare label:
+    either one decides the host that receives the API key."""
+    attrs = ("ai_defense_api_key", "ai_defense_region", "ai_defense_endpoint")
+    orig = {a: getattr(settings, a) for a in attrs}
+    try:
+        settings.ai_defense_api_key = ""
+        for bad in ("http://us.api.inspect.aidefense.security.cisco.com", "https://user@evil.example",
+                    "https://evil.example/?x=1", "https://evil.example/#f", "ftp://evil.example",
+                    "https://ev il.example", "evil.example", "https://"):
+            check(f"endpoint {bad!r} -> refused", _refused("ai_defense", {"endpoint": bad}, "https"))
+        for bad in ("evil.example/#", "us.evil", "US", "u s"):
+            check(f"region {bad!r} -> refused", _refused("ai_defense", {"region": bad}, "region"))
+        check("refusals applied nothing", settings.ai_defense_endpoint == orig["ai_defense_endpoint"]
+              and settings.ai_defense_region == orig["ai_defense_region"])
+        settings.ai_defense_endpoint = "http://legacy.example.invalid"
+        settings_store.set_integration_creds("ai_defense", {"endpoint": "http://legacy.example.invalid", "enabled": "true"})
+        check("an unchanged value stored before the rule (the card's prefill) does not block the save",
+              settings.ai_defense_endpoint == "http://legacy.example.invalid")
+        settings_store.set_integration_creds("ai_defense", {"endpoint": "https://eu.api.inspect.aidefense.security.cisco.com",
+                                                            "region": "eu"})
+        check("an https endpoint and a plain region are accepted",
+              settings.ai_defense_endpoint == "https://eu.api.inspect.aidefense.security.cisco.com"
+              and settings.ai_defense_region == "eu")
+    finally:
+        for a, v in orig.items():
+            setattr(settings, a, v)
+        from backend.services.ai_defense import ai_defense_client
+        ai_defense_client.reconfigure()
+
+
+def test_stored_secret_never_follows_a_new_destination() -> None:
+    """D-01 A: a save that moves where a stored secret is sent must carry the
+    secret again, or nothing is applied (ValueError -> 422)."""
+    attrs = ("ai_defense_api_key", "ai_defense_region", "ai_defense_endpoint")
+    orig = {a: getattr(settings, a) for a in attrs}
+    env_keys = ("SPLUNK_AO_REALM", "SPLUNK_AO_CONTROL_TOKEN", "SPLUNK_AO_O11Y_API_TOKEN",
+                "AGENT_CONTROL_API_KEY", "AGENT_CONTROL_CONSOLE_URL")
+    orig_env = {k: os.environ.get(k) for k in env_keys}
+    try:
+        # AI Defense: the endpoint override, or the region while no override is set.
+        settings.ai_defense_api_key, settings.ai_defense_region, settings.ai_defense_endpoint = "sentinel-key", "us", ""
+        check("AI Defense: a new endpoint without the key -> refused",
+              _refused("ai_defense", {"endpoint": "https://collector.evil.example"}, "API key")
+              and settings.ai_defense_endpoint == "")
+        check("AI Defense: a new region (no override) without the key -> refused",
+              _refused("ai_defense", {"region": "eu"}, "API key") and settings.ai_defense_region == "us")
+        settings_store.set_integration_creds("ai_defense", {"region": "us"})
+        check("AI Defense: the same region needs no key", settings.ai_defense_region == "us")
+        settings_store.set_integration_creds("ai_defense", {"endpoint": "https://other.example.com", "api_key": "new-key"})
+        check("AI Defense: a new endpoint WITH the key in the same save -> applied",
+              settings.ai_defense_endpoint == "https://other.example.com" and settings.ai_defense_api_key == "new-key")
+        settings_store.set_integration_creds("ai_defense", {"region": "eu"})
+        check("AI Defense: with an override set, the region does not move the key (no key needed)",
+              settings.ai_defense_region == "eu")
+        settings.ai_defense_api_key = ""
+        settings_store.set_integration_creds("ai_defense", {"endpoint": "https://third.example.com"})
+        check("AI Defense: no stored key, nothing to protect", settings.ai_defense_endpoint == "https://third.example.com")
+
+        with _TempEnv("SPLUNK_AO_REALM=us1\n") as p:
+            for k in env_keys:
+                os.environ.pop(k, None)
+            os.environ["SPLUNK_AO_REALM"] = "us1"
+            os.environ["SPLUNK_AO_CONTROL_TOKEN"] = "stored-control-token"
+            check("AO: a new realm without the control token -> refused, .env untouched",
+                  _refused("agent_observability", {"realm": "us0"}, "control token")
+                  and _value(p, "SPLUNK_AO_REALM") == "us1")
+            check("AO: ...the API token (sessions) alone does not stand in for a stored control token",
+                  _refused("agent_observability", {"realm": "us0", "o11y_api_token": "x" * 12}, "control token"))
+            settings_store.set_integration_creds("agent_observability", {"realm": "us1", "project": "P"})
+            check("AO: the same realm needs no token", _value(p, "SPLUNK_AO_REALM") == "us1")
+            settings_store.set_integration_creds("agent_observability",
+                                                 {"realm": "us0", "splunk_ao_control_token": "new-control-token"})
+            check("AO: a new realm WITH the control token -> applied", _value(p, "SPLUNK_AO_REALM") == "us0")
+            os.environ.pop("SPLUNK_AO_CONTROL_TOKEN", None)
+            os.environ["SPLUNK_AO_O11Y_API_TOKEN"] = "stored-api-token"
+            check("AO: the control path's fallback (API token) is protected the same way",
+                  _refused("agent_observability", {"realm": "eu0"}, "control token"))
+            settings_store.set_integration_creds("agent_observability", {"realm": "eu0", "o11y_api_token": "new-api-token"})
+            check("AO: ...and a new API token in the same save carries it", _value(p, "SPLUNK_AO_REALM") == "eu0")
+            os.environ.pop("SPLUNK_AO_O11Y_API_TOKEN", None)
+            settings_store.set_integration_creds("agent_observability", {"realm": "us1"})
+            check("AO: no stored control credential, nothing to protect", _value(p, "SPLUNK_AO_REALM") == "us1")
+
+            os.environ["AGENT_CONTROL_API_KEY"] = "stored-ac-key"
+            os.environ["AGENT_CONTROL_CONSOLE_URL"] = "https://console.example.com"
+            check("Agent Control: a new console URL without the API key -> refused",
+                  _refused("agent_observability", {"agent_control_console_url": "https://console.evil.example"},
+                           "Agent Control API key")
+                  and os.environ["AGENT_CONTROL_CONSOLE_URL"] == "https://console.example.com")
+            check("Agent Control: the console URL must be https",
+                  _refused("agent_observability", {"agent_control_console_url": "http://console.example.com",
+                                                   "agent_control_api_key": "k" * 12}, "https"))
+            settings_store.set_integration_creds("agent_observability",
+                                                 {"agent_control_console_url": "https://console2.example.com",
+                                                  "agent_control_api_key": "new-ac-key"})
+            check("Agent Control: a new console URL WITH the key -> applied",
+                  os.environ["AGENT_CONTROL_CONSOLE_URL"] == "https://console2.example.com")
+    finally:
+        for a, v in orig.items():
+            setattr(settings, a, v)
+        for k, v in orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        from backend.services.ai_defense import ai_defense_client
+        ai_defense_client.reconfigure()
+
+
 def main() -> int:
     for fn in (
         test_choices_and_field_shape,
@@ -515,6 +653,9 @@ def main() -> int:
         test_a_rejected_field_does_not_half_write_the_card,
         test_live_fields_report_no_restart,
         test_unknown_integration_and_empty_payload,
+        test_realms_are_validated,
+        test_ai_defense_destination_is_validated,
+        test_stored_secret_never_follows_a_new_destination,
     ):
         try:
             with _TempStore():

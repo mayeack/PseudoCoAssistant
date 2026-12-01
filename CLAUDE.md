@@ -220,7 +220,7 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   as `urllib3.connectionpool` are covered) redacts every record by pattern:
   - the `duo_code`, `code`, `state`, `client_assertion`, `assertion` and token
     query parameters;
-  - Authorization, Cookie, Set-Cookie and X-Access-Key values, the app's own
+  - Authorization, Cookie, Set-Cookie, X-Access-Key and X-Settings-Code values, the app's own
     cookies, Bearer tokens and JWT-shaped strings;
   - the exact values of the configured secrets (`DUO_CLIENT_SECRET`,
     `DUO_ADMIN_SKEY`, `CII_CLIENT_SECRET`, `CII_ACCESS_TOKEN`,
@@ -239,6 +239,10 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   `DUO_ENABLED` off, Labs 0-4 send no identity request.
 - **Bounded Duo.** `begin()` checks the allowlist before it takes a rate
   slot; the rate table evicts least-recently-used names, never all at once.
+  Starts are capped per browser (10 per 5 minutes, keyed on a random
+  `/auth/duo/` cookie, never the IP: a room shares one NAT) before the
+  per-username budget (200 per 5 minutes, well above a room). The pending
+  table holds every start the budgets allow and never evicts a live entry.
   Every Duo call has a deadline that gives its slot back even if Duo never
   answers, and the SDK's sockets get `DUO_HTTP_TIMEOUT` (duo_universal takes
   no timeout). The `duo_signin` gate re-checks Duo's health every 5 minutes
@@ -356,14 +360,51 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   the `/mcp/patchbot/...` catalogue) gates the vendor server; a changed
   catalogue voids its scan. Default analyzer `yara`; never default `llm` on the
   box model (false positives). The scanner subprocess gets a minimal env.
+- **The three pages carry a Content-Security-Policy** (`backend/main.py`
+  `page_csp`, since 4.28.0), built from the page served: inline `<script>`
+  blocks by sha256, the Tailwind play script and Google Fonts only where the
+  page loads them, fetches to this origin only. Never add an inline event
+  handler attribute (`onclick=`) or a new external origin without updating
+  `page_csp`; `tests/test_api.py` checks both.
 - Extend `tests/test_patchbot.py` in the same PR as any PatchBot change, and
   re-run `tests/manual/probe_patchbot.py` against a live model after any
   prompt or tool change.
 
 ## Settings code
 
-The second gate, in front of `/settings-ui` and the AI Trust Console
-(`backend/middleware/settings_gate.py`). The repository is public, so:
+The second gate (`backend/middleware/settings_gate.py`, `docs/settings-code.md`),
+in front of `/settings-ui`, the AI Trust Console and, since 4.28.0, the
+credential routes behind the page:
+
+- **The credential routes need Settings access** on a host with a code:
+  `PUT /api/settings`, `PUT /api/settings/integration-creds`,
+  `PUT /api/settings/provider-creds`, a `PUT /api/settings/ai-provider` that
+  carries `fields`, and every `/api/hec/*` route, reads included
+  (`Depends(settings_gate.require_settings_access)`). A browser passes with the
+  `md_settings` cookie, a script with the code in an `X-Settings-Code` header;
+  the room key alone gets 403. A new route that writes a credential, a
+  destination URL or a log path goes behind the same dependency. What the chat
+  page drives (provider and model without `fields`, emit-model, mcp-thrash,
+  demo-controls, blueprint, its GET reads) stays on the room key.
+- **No code on the host: the credential routes stay on the room key**, as
+  before 4.28.0 (older Show boxes, presenter scripts seeding HEC), with one
+  startup warning. Never make the gate fail closed there without the user's
+  call.
+- **A stored secret never follows a new destination**
+  (`settings_store._check_*_secret_destinations`, `_moves_stored_token`): a
+  save that changes where a stored token or key is sent (a HEC URL or
+  `verify_tls` off, the AI Defense endpoint or region, the AO realm, the
+  Agent Control console URL, the OpenAI base URL) must carry the secret again,
+  or it is refused with 422. Fields that name a host are validated (realms
+  `^[a-z0-9]+$`, https URLs). The log directory stays inside `logs/`.
+- **The Settings page is served by `/settings-ui` only**
+  (`backend/pages/settings.html`); never put it back in `frontend/`, which
+  `/static` serves whole.
+- **The chat page's Provider / Model / Static emission dropdowns** show only
+  while `GET /api/server-info` `settings_access` is true (unlocked Settings, or
+  a host with no code).
+
+The repository is public, so:
 
 - **Never hard-code a Settings code**, not as a default in source, config or
   a deploy script. It comes only from `SETTINGS_ACCESS_CODE` in `.env`. Unset or

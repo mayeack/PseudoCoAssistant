@@ -688,8 +688,11 @@
                         <span class="text-xs text-gray-400">Session ID: <span id="sessionId" class="font-mono"></span></span>
                     </span>
                 </div>
-                <!-- Interactive active-LLM controls: Provider → filtered Model; Static emission (Emit Actual by default). -->
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mt-3">
+                <!-- Interactive active-LLM controls: Provider → filtered Model; Static emission (Emit Actual by default).
+                     Box-wide settings, so hidden until GET /api/server-info says this browser has
+                     Settings access (settings_access: unlocked Settings, or a host with no Settings
+                     code). chat.js applyLlmControls. The routes stay on the room key for scripts. -->
+                <div id="llmControls" class="hidden flex flex-wrap items-center gap-x-4 gap-y-2 mt-3">
                     <!-- No Blueprint picker: chat turns always run the PseudoCo Assistant Multi-Agent
                          core (ACTIVE_BLUEPRINT / ChatRequest.blueprint still override it for
                          non-UI callers). Every guardrail, toggle and governance field is shared
@@ -842,6 +845,6 @@
         </div>
     </div>
 
-    <script src="/static/js/chat.js?v=43"></script>
+    <script src="/static/js/chat.js?v=44"></script>
 </body>
 </html>

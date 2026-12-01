@@ -989,6 +989,49 @@ def test_remote_helpers() -> None:
     check("header injection refused", ok)
 
 
+def test_settings_code_header() -> None:
+    print("== the Settings code on /api/hec (PseudoCo Assistant 4.28.0) ==")
+
+    class _Box:
+        def __init__(self, status=200):
+            self.log, self.status = [], status
+
+        def http(self, method, path, headers=None, body=None, port=8001, timeout=20.0):
+            self.log.append((path, dict(headers or {})))
+            return remote.HttpResult(status=self.status, body=b'{"destinations": []}')
+
+    box = _Box()
+    app = remote.AppClient(box, "room-key-123456", 8001, settings_code="SETT-CODE-TEST-0001-ABCD")
+    app.destinations()
+    app.server_info()
+    check("the box's Settings code goes on /api/hec/* only, as X-Settings-Code",
+          box.log[0][1].get("X-Settings-Code") == "SETT-CODE-TEST-0001-ABCD"
+          and "X-Settings-Code" not in box.log[1][1], str([h.keys() for _, h in box.log]))
+    box2 = _Box()
+    remote.AppClient(box2, "room-key-123456", 8001).destinations()
+    check("no code: no header (a box without a Settings code is unchanged)", "X-Settings-Code" not in box2.log[0][1])
+    try:
+        remote.AppClient(_Box(status=403), "room-key-123456", 8001).destinations()
+        msg = ""
+    except remote.AppHttpError as exc:
+        msg = str(exc)
+    check("a 403 on /api/hec says the box needs its Settings code", "Settings code" in msg, msg)
+    saved = os.environ.pop("PSEUDOCO_SETTINGS_CODE", None)
+    try:
+        check("the code comes from the box's own .env",
+              ls._settings_code(envfile.split_lines("ACCESS_KEY=k\nSETTINGS_ACCESS_CODE=BOX-CODE-0000-AAAA-BBBB\n"))
+              == "BOX-CODE-0000-AAAA-BBBB")
+        check("no code anywhere: empty", ls._settings_code(envfile.split_lines("ACCESS_KEY=k\n")) == "")
+        os.environ["PSEUDOCO_SETTINGS_CODE"] = "ENV-CODE-0000-AAAA-BBBB"
+        check("else from PSEUDOCO_SETTINGS_CODE", ls._settings_code(envfile.split_lines("ACCESS_KEY=k\n")) == "ENV-CODE-0000-AAAA-BBBB")
+        check("the box's own code wins over the shell's",
+              ls._settings_code(envfile.split_lines("SETTINGS_ACCESS_CODE=BOX-CODE-0000-AAAA-BBBB\n")) == "BOX-CODE-0000-AAAA-BBBB")
+    finally:
+        os.environ.pop("PSEUDOCO_SETTINGS_CODE", None)
+        if saved is not None:
+            os.environ["PSEUDOCO_SETTINGS_CODE"] = saved
+
+
 def _host(box: FakeBox) -> str:
     return next(d["host"] for d in box.destinations if d["id"] == "show-stack")
 
@@ -2169,7 +2212,8 @@ def main() -> int:
                  test_down_without_record, test_preflight_gate_and_unreachable, test_failed_up_resumes,
                  test_wrong_password_and_cli, test_down_failures_are_failures, test_identity_values_and_rollback,
                  test_diff_on_long_env,
-                 test_example_yaml, test_cloudflare_client, test_remote_helpers, test_status_victim_check,
+                 test_example_yaml, test_cloudflare_client, test_remote_helpers, test_settings_code_header,
+                 test_status_victim_check,
                  test_shared_victim_refused, test_victim_clash_after_down, test_workshop_file_recorded,
                  test_victim_swap_in_progress, test_lost_session_is_a_lab5_error):
         try:

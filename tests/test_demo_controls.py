@@ -49,7 +49,7 @@ settings.prewarm_llm = False
 AUTH = {"Authorization": "Basic " + base64.b64encode(f"x:{KEY}".encode()).decode()}
 INDEX = (ROOT / "frontend" / "index.html").read_text()
 CHAT_JS = (ROOT / "frontend" / "js" / "chat.js").read_text()
-SETTINGS_HTML = (ROOT / "frontend" / "settings.html").read_text()
+SETTINGS_HTML = (ROOT / "backend" / "pages" / "settings.html").read_text()
 SETTINGS_JS = (ROOT / "frontend" / "js" / "settings.js").read_text()
 DRAWER = INDEX[INDEX.index('id="settingsDrawer"'):INDEX.index('id="drawerToggle"')]
 # The card container (CLAUDE.md): the class string is the identity of a card.

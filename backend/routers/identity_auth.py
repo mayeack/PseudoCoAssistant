@@ -19,7 +19,9 @@ identity cookie (``REDIRECT_EXEMPT``), so a user can always sign in again.
   back).
 - ``POST /auth/duo/start`` - username in, 303 to Duo's prompt out, with the
   single-use state bound to this browser by a ``Secure; HttpOnly;
-  SameSite=Lax; Path=/auth/duo/`` cookie.
+  SameSite=Lax; Path=/auth/duo/`` cookie. A second cookie on that path
+  (``BROWSER_COOKIE``, a random id set the first time and kept a day) keys the
+  per-browser start cap (SEC-04): never the IP, since a room shares one NAT.
 - ``GET /auth/duo/callback`` - Duo's redirect. The state must equal the
   cookie's; the username is the pending sign-in's, never the query's. Not
   gated: a sign-in already at Duo finishes even if the ``duo_signin`` gate
@@ -57,7 +59,7 @@ from __future__ import annotations
 import html
 import logging
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Form, Request
@@ -86,6 +88,12 @@ _LOGIN_DUO_HTML = Path(__file__).parent.parent.parent / "frontend" / "login-duo.
 STATE_COOKIE = "__Secure-pseudoco_assistant_duo_state"
 STATE_COOKIE_PATH = "/auth/duo/"
 _STATE_COOKIE_ATTRS = {"path": STATE_COOKIE_PATH, "secure": True, "httponly": True, "samesite": "lax"}
+
+#: The per-browser start cap's key (identity_signin.BROWSER_LIMIT_STARTS): a
+#: random id, set on the first start and kept a day. It carries no identity and
+#: authorizes nothing; a browser that drops it just gets a new one.
+BROWSER_COOKIE = "__Secure-pseudoco_assistant_signin_browser"
+BROWSER_COOKIE_MAX_AGE = 24 * 60 * 60
 
 CALLBACK_PATH = "/auth/duo/callback"
 SIGNED_IN_REDIRECT = "/app?signin=ok"
@@ -199,6 +207,19 @@ def delete_state_cookie(response) -> None:
     response.delete_cookie(NEXT_COOKIE, **_STATE_COOKIE_ATTRS)
 
 
+def browser_id(request: Request) -> Tuple[str, bool]:
+    """``(id, new)``: this browser's per-browser cap id from its cookie, or a
+    fresh one (``new``) when it has none or a malformed one."""
+    current = request.cookies.get(BROWSER_COOKIE, "")
+    if identity_signin.valid_browser_id(current):
+        return current, False
+    return identity_signin.new_browser_id(), True
+
+
+def set_browser_cookie(response, value: str) -> None:
+    response.set_cookie(BROWSER_COOKIE, value, max_age=BROWSER_COOKIE_MAX_AGE, **_STATE_COOKIE_ATTRS)
+
+
 def set_next_cookie(response, next_path: str) -> None:
     """Remember where this sign-in goes back to, or forget an earlier one."""
     if _return_path(next_path):
@@ -248,20 +269,28 @@ def duo_start(request: Request, username: str = Form(""), next_path: str = Form(
     if target:
         return RedirectResponse(target, status_code=303, headers=_NO_STORE)
     client = _client_address(request)
+    browser, new_browser = browser_id(request)
+
+    def _keep_browser(response):
+        if new_browser:
+            set_browser_cookie(response, browser)
+        return response
+
     try:
         # begin() refuses a closed gate first (unaudited: with Duo sign-in off
         # this route writes no identity event), then a cross-site post.
-        url, state = identity_signin.begin(username, client_address=client, cross_site=_cross_site(request))
+        url, state = identity_signin.begin(username, client_address=client, cross_site=_cross_site(request),
+                                           browser=browser)
     except SigninError as err:
         identity_signin.record_failure(err, client_address=client)
-        return _to_login(error=err.code, next_path=next_path)
+        return _keep_browser(_to_login(error=err.code, next_path=next_path))
     except Exception as exc:  # noqa: BLE001 - never a traceback page
         logger.warning("Duo sign-in start failed (%s)", type(exc).__name__)
-        return _to_login(error=identity_signin.FAILED, next_path=next_path)
+        return _keep_browser(_to_login(error=identity_signin.FAILED, next_path=next_path))
     response = RedirectResponse(url, status_code=303, headers=_NO_STORE)
     set_state_cookie(response, state)
     set_next_cookie(response, next_path)
-    return response
+    return _keep_browser(response)
 
 
 @router.get(CALLBACK_PATH)
