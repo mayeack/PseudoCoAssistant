@@ -160,6 +160,10 @@ class Settings(BaseSettings):
     # as keep_alive). Without this the 5GB model unloads on its 5-minute default
     # and the next turn pays a cold reload. "30m" / "-1" (never) / seconds.
     ollama_keep_alive: str = "30m"
+    # Client timeout (seconds) on every ChatOllama request. Without one, a call
+    # queued behind a busy Ollama held its thread forever (PatchBot's model pool
+    # and the request pool filled up behind it: LOG-11 / SEC-08).
+    ollama_request_timeout_s: float = 300.0
     # Model the NON-user-facing internal agents (coordinator + specialists) run on
     # when ai_provider="ollama". Kept on the CLEAN base so that selecting a
     # tampered/poisoned model as `ollama_model` only affects the user-facing
@@ -651,6 +655,10 @@ class Settings(BaseSettings):
     # Splunk SOAR → PatchBot (docs/patchbot-automation-api.md). No token = automation off.
     patchbot_automation_token: str = ""
     patchbot_automation_owner: str = "pseudoco"
+    # The Perimeter Firewall SOAR connector's own token for /api/perimeter/*
+    # (X-Perimeter-Automation-Token). Empty = PATCHBOT_AUTOMATION_TOKEN, as before
+    # 4.27.0, so a box whose firewall asset holds the PatchBot token keeps working.
+    perimeter_automation_token: str = ""
     # What a Change Board approval does to a normal change that Splunk SOAR opened:
     #   True (default) — the approval itself runs the change's production patches.
     #   False — the approval is only recorded. Splunk SOAR's "apply change" action

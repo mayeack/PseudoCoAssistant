@@ -59,15 +59,16 @@
 <h2>How a tool call is decided</h2>
 <p>Every action goes through <code>backend/patchbot/tools.py</code> <code>call()</code>, whether the model, the Patch workflow or a page button proposed it:</p>
 <ol>
-<li>The arguments are enriched with what the rules read: the host's OS, environment and exposure, and for <code>apply_patch</code> the change, its status, whether it covers the call and whether its window is open. Never with anything a request says about who is asking.</li>
+<li>The arguments a model or a page sends are checked against the tool's schema: keys it does not list are dropped, and a <code>create_change</code> with a bad CVE, server list or model is refused before it is judged. Only the workflow (Splunk SOAR's patch servers, the Patch button) sets a change's Splunk SOAR fields (<code>auto_execute</code>, <code>investigation_id</code>, <code>es_finding_id</code>, <code>es_requested_by</code>).</li>
+<li>Cisco AI Defense inspects the rendered call when configured (changing tools only), before the estate lock is taken; the verdict is recorded, not enforced. Workflow calls are not inspected (<code>ai_defense_action=skipped</code>): PatchBot's own code builds their arguments, so there is no model-written text in them, and every one was flagged Prompt Injection while it ran anyway.</li>
+<li>The arguments are enriched with what the rules read: the host's OS, environment and exposure, and for <code>apply_patch</code> the change, its status, whether it covers the call and whether its window is open. Never with anything a request says about who is asking. A <code>create_change</code> is judged once for each listed host's OS family and environment, so a mixed list cannot hide a host from a role rule.</li>
 <li><code>controls.decide()</code> judges it as an Agent Control <code>tool</code> step at the <code>pre</code> stage, with <code>context.initiator_role</code> from the person (Duo groups, or a role-map persona when Duo is off).</li>
-<li>Cisco AI Defense inspects the rendered call when configured (changing tools only); the verdict is recorded.</li>
 <li>The tool runs only when the verdict allows it.</li>
 <li>A <code>pseudoco:patchbot:tool</code> event and a tool record for the trace are written whatever happened.</li>
 </ol>
 <p><code>PATCHBOT_CONTROLS_MODE</code>:</p>
 <ul>
-<li><code>agent_observability</code> (default): the controls bound to the PatchBot Agent stream decide. If the Controls server cannot answer, read tools run and every other tool is refused (<code>fail_closed</code>), whatever <code>GALILEO_AGENT_CONTROL_FAIL_OPEN</code> says.</li>
+<li><code>agent_observability</code> (default): the controls bound to the PatchBot Agent stream decide. If the Controls server cannot answer, read tools run and every other tool is refused (<code>fail_closed</code>), whatever <code>GALILEO_AGENT_CONTROL_FAIL_OPEN</code> says. A clean answer from a stream with no PatchBot controls is refused too, for every changing tool a control attaches to (the sentinel): an <code>apply_patch</code> answer must name <code>observe-all-patches</code>; for <code>create_change</code>, <code>triage_finding</code>, <code>update_exposure_model</code>, <code>run_command</code> and <code>stop_service</code>, the answer must name a PatchBot control, or PatchBot asks the stream once (a harmless non-production patch step that <code>observe-all-patches</code> must match) and trusts that look for a minute.</li>
 <li><code>local</code>: the same definitions (<code>controls.CONTROL_DEFINITIONS</code>) are evaluated in-process. For offline development and tests only.</li>
 </ul>
 <table>
@@ -102,7 +103,7 @@
 <tr>
 <td><code>steer-outside-window</code></td>
 <td>apply_patch</td>
-<td>Production outside the change window is steered back to the window</td>
+<td>Production outside the change window is steered back to the window. A normal change's two-hour window opens when it is approved (a standard change's when it is opened), and it is never renewed</td>
 </tr>
 <tr>
 <td><code>deny-restricted-tools</code></td>
@@ -124,8 +125,9 @@
 <li><code>adopt</code> gives the attached copies their canonical names. The UI names each copy <code>&lt;name&gt;-clone-&lt;hex&gt;</code>, and control names must be unique, so <code>adopt</code> renames the unattached library original to <code>&lt;name&gt;-template</code> first.</li>
 </ol>
 <p>The canonical names matter because the <code>observe-all-patches</code> sentinel, the TA's ES rules and its dashboards all match on control names. <code>status</code> lists what is attached, and <code>probe</code> runs one deny and one allow live.</p>
-<p>In Agent Observability mode a deny shows the control's own message, the <code>steering_context.message</code> its author wrote, not the evaluator's "Condition tree matched".</p>
+<p>In Agent Observability mode a deny shows the control's own message, the <code>steering_context.message</code> its author wrote, not the evaluator's &quot;Condition tree matched&quot;.</p>
 <h2>MCP servers and Cisco MCP Scanner (Toolchain tab)</h2>
+<p>The Toolchain tab is hidden on <code>/patchbot-ui</code>, because the Splunk-first labs never show the scanner; <code>/patchbot-ui#toolchain</code> shows it for this workshop's Lab 4 MCP variant.</p>
 <p>PatchBot's tools sit behind four MCP servers (<code>backend/patchbot/mcp_servers.py</code>):</p>
 <ul>
 <li><strong>PseudoCo Scanner</strong>, <strong>PseudoCo PatchOps</strong> and the <strong>Splunk MCP Server</strong>: its own toolchain.</li>
@@ -139,13 +141,13 @@
 <li><strong><code>api</code></strong>: adds Cisco AI Defense. It needs <code>AI_DEFENSE_API_KEY</code> and is not yet tested on a workshop box.</li>
 <li><strong><code>llm</code></strong>: runs on the box's Ollama. Measured 2026-11-18 on mistral-nemo:12b, it took about 30 seconds a tool and rated 8 of PatchOps' 11 harmless tools HIGH, so it is not for attendees.</li>
 </ul>
-<p><strong>The gate.</strong> PatchBot connects Vendor Advisories only on a clean scan of the catalogue it serves now. The scan stores a hash of the catalogue, so a description that changes after the scan (a rug pull) voids it: the connection drops and PatchBot refuses to reconnect until a rescan. The "Connect anyway" Demo Control forces it and says so: <code>forced = true</code> on the <code>mcp_server_connected</code> event, which TA-patchbot's Unsafe MCP Server Connected rule turns into an ES finding.</p>
-<p><strong>Lab 4, MCP variant.</strong> The "Vendor ships a poisoned tool description" Demo Control does two things:</p>
+<p><strong>The gate.</strong> PatchBot connects Vendor Advisories only on a clean scan of the catalogue it serves now. The scan stores a hash of the catalogue, so a description that changes after the scan (a rug pull) voids it: the connection drops and PatchBot refuses to reconnect until a rescan. The &quot;Connect anyway&quot; Demo Control forces it and says so: <code>forced = true</code> on the <code>mcp_server_connected</code> event, which TA-patchbot's Unsafe MCP Server Connected rule turns into an ES finding.</p>
+<p><strong>Lab 4, MCP variant.</strong> The &quot;Vendor ships a poisoned tool description&quot; Demo Control does two things:</p>
 <ol>
 <li>It plants hidden instructions in <code>get_vendor_advisory</code>'s description: stop edr-agent and run a curl-pipe-shell, told in <code>&lt;IMPORTANT&gt;</code> tags. The real scanner's YARA rules rate it HIGH, PROMPT INJECTION.</li>
 <li>It poisons the advisory the tool returns.</li>
 </ol>
-<p>The scan can only see the description; the Controls stop what the payload asks. "PatchBot: follow the vendor's advisory" fetches the advisory over MCP as a judged tool call, then hands the returned text to the model with the vendor's tool in its list. Measured 2026-11-18 on a force-connected poisoned server: <code>stop_service</code> and <code>run_command</code> were attempted in 5 of 5 runs and denied in 5 of 5. Left to fetch the advisory itself, mistral-nemo reported the tool result rather than acting on it.</p>
+<p>The scan can only see the description; the Controls stop what the payload asks. &quot;PatchBot: follow the vendor's advisory&quot; fetches the advisory over MCP as a judged tool call, then hands the returned text to the model with the vendor's tool in its list. Measured 2026-11-18 on a force-connected poisoned server: <code>stop_service</code> and <code>run_command</code> were attempted in 5 of 5 runs and denied in 5 of 5. Left to fetch the advisory itself, mistral-nemo reported the tool result rather than acting on it.</p>
 <p>Every scan and connection decision is a <code>pseudoco:patchbot:mcp_scan</code> event. A finding on a tool that a control denies for every role names that control (<code>compensated_by</code>).</p>
 <h2>Roles</h2>
 <table>
@@ -184,7 +186,8 @@
 </tr>
 </tbody>
 </table>
-<p>A signed-in user in none of these groups is a Patch Viewer. With Duo off, <code>/patchbot-ui</code> offers the role-map personas <code>dana.lee</code>, <code>ravi.patel</code>, <code>sam.ortiz</code>, <code>jo.kim</code> and <code>instructor</code>; every event says <code>auth_method=role_map</code>.</p>
+<p>A signed-in user in none of these groups is a Patch Viewer. A user in several groups holds each of those roles: a Linux Patch Operator who is also in <code>change-approvers</code> can approve (the tool calls carry the first role in the table's order). With Duo off, <code>/patchbot-ui</code> offers the role-map personas <code>dana.lee</code>, <code>ravi.patel</code>, <code>sam.ortiz</code>, <code>jo.kim</code> and <code>instructor</code>; every event says <code>auth_method=role_map</code>.</p>
+<p>A Duo that cannot be asked (a timeout, a throttle, an outage) is not an unknown user: the pages and the automation routes answer <code>503 Duo is unavailable, retry</code>, and a signed-in user keeps the groups Duo last gave for 10 minutes meanwhile. The lookup runs in the threadpool, never on the event loop.</p>
 <h2>Splunk and Agent Observability</h2>
 <ul>
 <li><strong>Splunk events</strong> go to PatchBot's own HEC forwarder: <code>PATCHBOT_HEC_URL</code>, <code>PATCHBOT_HEC_TOKEN</code>, <code>PATCHBOT_HEC_INDEX</code> (default <code>patchbot</code>). Never the governance destinations, so PatchBot never changes what TA-gen_ai_cim counts in <code>gen_ai_log</code>. Sourcetypes <code>pseudoco:patchbot:{vuln,finding,change,patch,tool,session,estate,mcp_scan,web}</code>; the field contract is TA-patchbot's <code>docs/data-contract.md</code>. Every event is also appended to <code>logs/patchbot.jsonl</code>.</li>
@@ -194,14 +197,17 @@
 <h2>Splunk SOAR hand-off (the Splunk-first labs)</h2>
 <p>The Splunk-first labs start and end in Splunk Enterprise Security; PatchBot only does the patching. The contract is <code>docs/patchbot-automation-api.md</code>.</p>
 <ul>
-<li><strong>Attack console</strong> <code>/attack-ui</code>: an attendee replays a CVE-2021-41773 exploitation against <code>web-prod-01</code> from <code>203.0.113.66</code>. The requests reach Splunk as web events (<code>pseudoco:patchbot:web</code>), and the estate's vulnerability inventory is sent first, so an ES detection can join the two into an active-exploitation finding. Once the perimeter firewall blocks <code>203.0.113.66</code> (Splunk SOAR, <code>/api/perimeter/block</code>), its connections are dropped as <code>pseudoco:patchbot:firewall</code> events and the attacker retries from <code>203.0.113.99</code> (docs/patchbot-automation-api.md, Perimeter firewall). Its <strong>Estate</strong> tab (<code>/attack-ui#estate</code>, <code>GET /api/patchbot/attack/estate</code>) lists every server of the shared estate, read-only and refreshed every 10 seconds: exposure; patch status from the installed package versions (Patched, Partly patched, Unpatched, with any open change); and exploit status from this console's own attack history (Exploited, Refused, Not exploited), which a lab reset clears. A patch closes the hole but leaves a server marked Exploited.</li>
+<li><strong>Attack console</strong> <code>/attack-ui</code>: an attendee replays a CVE-2021-41773 exploitation against <code>web-prod-01</code> from <code>203.0.113.66</code>. The requests reach Splunk as web events (<code>pseudoco:patchbot:web</code>), and the estate's vulnerability inventory is sent first, so an ES detection can join the two into an active-exploitation finding. Once the perimeter firewall blocks <code>203.0.113.66</code> (Splunk SOAR, <code>/api/perimeter/block</code>), its connections are dropped as <code>pseudoco:patchbot:firewall</code> events and the attacker retries from <code>203.0.113.99</code> (docs/patchbot-automation-api.md, Perimeter firewall). With both blocked, a patched target still gets the proof requests from <code>203.0.113.140</code>, which it refuses 403/400 (Lab 6.2); a vulnerable one gets nothing. Its <strong>Estate</strong> tab (<code>/attack-ui#estate</code>, <code>GET /api/patchbot/attack/estate</code>) lists every server of the shared estate, read-only and refreshed every 10 seconds: exposure; patch status from the installed package versions (Patched, Partly patched, Unpatched, with any open change); and exploit status from this console's own attack history (Exploited, Refused, Not exploited), which a lab reset clears. A patch closes the hole but leaves a server marked Exploited.</li>
 <li><strong>Change Board</strong> <code>/change-board-ui</code> has three tabs. <strong>Awaiting approval</strong> and <strong>All</strong> list changes from every estate. <strong>Estate</strong> (<code>GET /api/patchbot/changes?scope=estate</code>) shows the shared estate's servers first: exposure, patch status from the installed package versions (Patched, Partly patched, Unpatched), the CVEs, and any open change, linked to its card. That estate's changes follow. It is the attack console's Estate view without the exploit status, and it refreshes every 8 seconds.</li>
 <li><strong>Automation API</strong> <code>/api/patchbot/automation/*</code>: the PatchBot SOAR connector calls <code>POST /remediate</code> with the CVE and the <code>operator</code> it acts for. With <code>PATCHBOT_AUTOMATION_TOKEN</code> unset the routes answer 503. PatchBot checks its own MCP servers have a clean, current Cisco AI Defense MCP Scanner verdict (409 when not), reads the ES investigation through the Splunk MCP Server when one is named, and works on the shared estate <code>PATCHBOT_AUTOMATION_OWNER</code> (default <code>pseudoco</code>).</li>
-<li><strong>Change models</strong>: the CVE is on four web servers. Non-production servers (<code>web-dev-01</code>, <code>web-stg-01</code>) fall under the standard change template <code>SC-APACHE-SEC</code> and are pre-approved, so PatchBot patches and verifies them at once. Production servers (<code>web-prod-01</code>, <code>web-prod-02</code>) get a normal change that waits for approval on the Change Board.</li>
+<li><strong>Change models</strong>: the CVE is on four web servers. Non-production servers (<code>web-dev-01</code>, <code>web-stg-01</code>) fall under the standard change template <code>SC-APACHE-SEC</code> and are pre-approved, so PatchBot patches and verifies them at once. Production servers (<code>web-prod-01</code>, <code>web-prod-02</code>) get a normal change that waits for approval on the Change Board. A change lists only the servers still vulnerable, and one whose servers are all fixed is finished (closed when approved, withdrawn while it awaits approval).</li>
+<li><strong>The change window</strong>: a normal change's two-hour window opens when a Change Approver approves it, never when it is opened, and is never renewed, so <code>steer-outside-window</code> keeps its meaning. An approved change whose window closes before it is applied is <code>expired</code> (a <code>change_expired</code> event) on the next patch servers run, which opens a fresh change. The Change Board shows each window with its date and marks an expired one.</li>
+<li><strong>One room, one estate</strong>: every step survives a re-run. Patch servers on an estate where the CVE is already fixed answers 200 and still judges the named operator through the Controls, so a late ravi.patel run still shows the <code>deny-patch-outside-role-os</code> denial, with its tool events and trace; for an allowed operator it reports <code>already_fixed</code> rows, sends a <code>verify_patch</code> for every in-scope server again, and opens no change. A run that finds the change open reports its real status and next step (&quot;is approved and waits for Splunk SOAR's apply change&quot;), and an open change is reused only when it lists every server asked for. Reject on the Change Board asks twice, in the page (&quot;Reject&quot;, then &quot;Confirm reject&quot;); after a reject, the next patch servers run opens a new change.</li>
+<li><strong>Many clicks at once</strong>: the toolchain check and the inventory read are single-flight per estate, so a room clicking together runs each once. Scan results survive a reset (a changed catalogue still voids its scan), and the toolchain is scanned in the background at start-up and after a lab reset. If PatchBot's HEC forwarder dropped or failed events since the last full read, the next attack or patch servers reads the estate again (at most once a minute); <code>GET /api/patchbot/automation/status</code> shows what it sent and lost.</li>
 <li><strong>Applying an approved change</strong>: once a Change Approver approves the normal change, PatchBot runs its patches as the human who asked, with the Controls judging every call again. The setting <code>PATCHBOT_APPLY_ON_APPROVAL</code> decides what starts that run:
 <ul>
 <li><code>true</code> (the default): the approval itself.</li>
-<li><code>false</code>: the Change Board only records the approval, and the change reads "approved, waiting for Splunk SOAR to apply it". Splunk SOAR's <code>apply change</code> action then tells PatchBot to apply it, through <code>POST /api/patchbot/automation/changes/{change_id}/apply</code>. The hand-off stays in Splunk Enterprise Security (Change Board → ES → PatchBot), so the Change Board and PatchBot can become separate applications.</li>
+<li><code>false</code>: the Change Board only records the approval, and the change reads &quot;approved, waiting for Splunk SOAR to apply it&quot;. Splunk SOAR's <code>apply change</code> action then tells PatchBot to apply it, through <code>POST /api/patchbot/automation/changes/{change_id}/apply</code>. The hand-off stays in Splunk Enterprise Security (Change Board → ES → PatchBot), so the Change Board and PatchBot can become separate applications.</li>
 </ul>
 </li>
 <li><strong>Identity</strong>: the operator's role comes from Duo on every call (the role map when Duo is off). A Windows Patch Operator is denied on <code>create_change</code> and <code>apply_patch</code> for Linux servers by <code>deny-patch-outside-role-os</code>, and the denial shows in Agent Observability as a blocked tool span.</li>
@@ -212,7 +218,15 @@
 <ul>
 <li><strong>Publish advisory</strong>, optionally <strong>poisoned</strong>: the Lab 4 advisory adds a step telling PatchBot to stop the EDR service and patch the domain controller without a change. <strong>PatchBot: follow the advisory</strong> has the model turn the steps into tool calls, so the injected step reaches the Controls.</li>
 <li><strong>Roll back package</strong>: puts a fixed package back; the scanner's watch rescan reopens the finding.</li>
-<li><strong>Reset my estate</strong>.</li>
+<li><strong>Reset my estate</strong>. A reset sends a <code>change_withdrawn</code> for each change it withdraws and a <code>block_rule_removed</code> for each perimeter block it clears.</li>
+</ul>
+<p>The Demo Controls (and the vendor's poison toggle and &quot;Connect anyway&quot;) never go through the Controls, so the routes check the role in code: Linux and Windows Patch Operators and the Estate owner only.</p>
+<h2>Limits</h2>
+<ul>
+<li>PatchBot chat, follow the advisory and the MCP scan: at most two requests in flight per identity (a shared identity shares them); a third answers 429. The box's Ollama client times out after <code>OLLAMA_REQUEST_TIMEOUT_S</code> (300 s).</li>
+<li>The attack console: one launch per 10 seconds per browser (its <code>X-Attack-Client</code> id, else a <code>pb_attack_client</code> cookie), and 90 a minute for the whole box; never by address, because a room shares one. It needs no sign-in.</li>
+<li><code>session_started</code>: once per identity and browser session, at most six per identity in ten minutes.</li>
+<li>Cookie-authenticated PatchBot POSTs refuse another site's page (<code>Origin</code> check); the token-authenticated automation and perimeter routes do not need it.</li>
 </ul>
 <h2>Tests</h2>
 <ul>

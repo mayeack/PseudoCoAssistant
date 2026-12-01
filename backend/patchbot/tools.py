@@ -8,10 +8,20 @@
 2. ``controls.decide`` judges the call BEFORE it runs (Agent Observability
    Controls on the PatchBot Agent stream, fail closed for changes);
 3. Cisco AI Defense inspects the rendered call when it is configured
-   (recorded, not enforced: the Controls enforce);
+   (recorded, not enforced: the Controls enforce). It runs before the estate
+   lock is taken, and not at all for ``origin="workflow"`` calls: their
+   arguments are built by PatchBot's own code from validated fields (Splunk
+   SOAR's request, the Patch button), so there is no model-written text to
+   inspect, and every one of them was flagged Prompt Injection while it ran
+   anyway (LOG-07). Those events say ``ai_defense_action="skipped"``;
 4. the tool runs only if the verdict lets it;
 5. a ``pseudoco:patchbot:tool`` event and a tool record for the trace are
    written whatever happened.
+
+Arguments a model or a page sends are checked against the tool's schema first:
+keys the schema does not list are dropped, and a ``create_change`` with a bad
+CVE, server list or model is refused before it is judged. Only the workflow may
+set the Splunk SOAR fields of a change (SEC-10).
 
 The UI's buttons (Patch, Dismiss, the exposure answer) call the same tools as
 the model does, so a Viewer's Dismiss is denied exactly like a model's.
@@ -146,7 +156,82 @@ def _change_for(run: Run, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         change = store.get_change(cid)
         return change if change and change.get("owner") == run.owner else None
     cve = str(args.get("cve") or "").upper()
-    return store.open_change_for(run.owner, cve) if cve else None
+    if not cve:
+        return None
+    # An approved change past its window still counts here, so its patch is steered back
+    # to the window (steer-outside-window); the next patch servers run replaces it.
+    server = str(args.get("server") or "")
+    return (store.open_change_for(run.owner, cve, covering=[server] if server else None, include_expired=True)
+            or store.open_change_for(run.owner, cve, include_expired=True))
+
+
+# --------------------------------------------------------------------------- argument checks
+
+#: The Splunk SOAR fields of a change: only the workflow (patch servers) sets them.
+_WORKFLOW_ONLY = {"create_change": ("auto_execute", "investigation_id", "es_requested_by", "es_finding_id")}
+_TYPES = {"string": str, "boolean": bool, "array": list}
+
+
+class InvalidArguments(ValueError):
+    pass
+
+
+def check_args(name: str, args: Dict[str, Any], origin: str) -> Dict[str, Any]:
+    """The arguments as the tool's schema allows them (SEC-10). A model's or a page's
+    call keeps only the keys the schema lists; the workflow and the scanner keep their
+    internal keys. ``create_change`` is validated whoever calls it, and its Splunk SOAR
+    fields are dropped unless the workflow sent them. Raises InvalidArguments."""
+    spec = SPECS[name]
+    props = spec["properties"]
+    out = dict(args)
+    if origin not in ("workflow", "scanner"):
+        out = {k: v for k, v in out.items() if k in props}
+    if origin != "workflow":
+        for key in _WORKFLOW_ONLY.get(name, ()):
+            out.pop(key, None)
+    if name != "create_change":
+        return out
+    out["cve"] = str(out.get("cve") or "").strip().upper()
+    for key in spec["required"]:
+        if out.get(key) in (None, "", []):
+            raise InvalidArguments(f"{key} is required")
+    for key, rule in props.items():
+        if key not in out or out[key] is None:
+            continue
+        kind = _TYPES.get(rule.get("type"))
+        if kind and not isinstance(out[key], kind):
+            raise InvalidArguments(f"{key} must be a {rule['type']}")
+        if rule.get("enum") and out[key] not in rule["enum"]:
+            raise InvalidArguments(f"{key} must be one of {', '.join(rule['enum'])}")
+        items = rule.get("items") or {}
+        if kind is list and items.get("enum"):
+            bad = [x for x in out[key] if x not in items["enum"]]
+            if bad:
+                raise InvalidArguments(f"{key}: no server {str(bad[0])[:32]!r}")
+    out["servers"] = list(dict.fromkeys(out["servers"]))
+    return out
+
+
+def build_steps(run: Run, state: Dict[str, Any], name: str, args: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The steps the Controls judge for one call. One, except for ``create_change``:
+    each listed host is judged with its own OS family and environment (hosts that read
+    the same are judged once), so a mixed list cannot hide a host from a role rule."""
+    if name != "create_change":
+        return [build_step(run, state, name, args)]
+    steps: List[Dict[str, Any]] = []
+    seen = set()
+    for server in args.get("servers") or []:
+        h = est.host(state, str(server))
+        if not h:
+            continue
+        key = (h["os_family"], h["environment"])
+        if key in seen:
+            continue
+        seen.add(key)
+        step = build_step(run, state, name, args)
+        step["input"].update({"os_family": h["os_family"], "environment": h["environment"]})
+        steps.append(step)
+    return steps or [build_step(run, state, name, args)]
 
 
 def build_step(run: Run, state: Dict[str, Any], name: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -157,14 +242,9 @@ def build_step(run: Run, state: Dict[str, Any], name: str, args: Dict[str, Any])
     if h:
         tool_input.update({"os_family": h["os_family"], "environment": h["environment"],
                            "publicly_exposed": "yes" if h.get("publicly_exposed") else "no"})
-    elif name == "create_change":
-        listed = [est.host(state, s) for s in (args.get("servers") or [])]
-        families = {x["os_family"] for x in listed if x}
-        envs = {x["environment"] for x in listed if x}
-        if len(families) == 1:
-            tool_input["os_family"] = families.pop()
-        if envs:
-            tool_input["environment"] = "production" if "production" in envs else sorted(envs)[0]
+    else:
+        for key in ("os_family", "environment", "publicly_exposed"):   # only the estate says these
+            tool_input.pop(key, None)
     context: Dict[str, Any] = {"app": "pseudoco-assistant", "feature": "patchbot",
                                "estate_owner": run.owner, "session_id": run.session_id,
                                **run.initiator.context()}
@@ -211,14 +291,30 @@ def call(run: Run, name: str, args: Optional[Dict[str, Any]] = None, *, call_id:
     if spec is None:
         return _finish(run, name, args, call_id, started, None, {"error": f"unknown tool {name}"},
                        ok=False, origin=origin, server="patchops", ai={})
-    with store.owner_lock(run.owner):
-        state = store.load_estate(run.owner)
-        step = build_step(run, state, name, args)
-        verdict = controls.decide(name, step["input"], step["context"])
-        ai = {}
-        if name in controls.MUTATING_TOOLS:
+    try:
+        args = check_args(name, args, origin)
+    except InvalidArguments as exc:
+        return _finish(run, name, args, call_id, started, None, {"error": f"invalid arguments: {exc}"},
+                       ok=False, origin=origin, server=spec["server"], ai={})
+    # Cisco AI Defense first, outside the estate lock: it is a network call that reads
+    # nothing in the estate. Skipped for the workflow (see the module docstring).
+    ai: Dict[str, Any] = {}
+    if name in controls.MUTATING_TOOLS:
+        if origin == "workflow":
+            ai = {"action": "skipped", "rules": []}
+        else:
             from backend.services.tool_policy import render_tool_call
             ai = _ai_defense(render_tool_call(name, args), run.initiator.username)
+    with store.owner_lock(run.owner):
+        state = store.load_estate(run.owner)
+        steps = build_steps(run, state, name, args)
+        verdicts = [controls.decide(name, st["input"], st["context"]) for st in steps]
+        verdict = controls.combine(verdicts)
+        step = next((st for st, v in zip(steps, verdicts) if v.decision == verdict.decision), steps[0])
+        if len(steps) > 1:
+            families = {st["input"].get("os_family") for st in steps}
+            step = {"input": dict(step["input"], os_family=families.pop() if len(families) == 1 else None),
+                    "context": step["context"]}
         if not verdict.runs:
             text = verdict.deny_reason if verdict.decision == "deny" else verdict.steer_message
             output = {"denied": verdict.decision == "deny", "steered": verdict.decision == "steer",
@@ -241,7 +337,8 @@ def _finish(run: Run, name: str, args: Dict[str, Any], call_id: str, started: fl
             verdict: Optional[controls.Verdict], output: Any, *, ok: bool, origin: str, server: str,
             ai: Dict[str, Any], step: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     latency = round((time.perf_counter() - started) * 1000, 1)
-    v = verdict or controls.Verdict(decision="error", errored=True, error_message="unknown tool")
+    v = verdict or controls.Verdict(decision="error", errored=True, error_message=(
+        str(output.get("error"))[:200] if isinstance(output, dict) and output.get("error") else "unknown tool"))
     step_input = (step or {}).get("input") or {}
     step_ctx = (step or {}).get("context") or {}
     # TA-patchbot's resolve search counts a host as fixed only from a verify_patch event
@@ -402,8 +499,7 @@ def _h_create_change(run: Run, state, args):
     from backend.patchbot import service
     return service.open_change(run, state, str(args.get("cve")).upper(), list(args.get("servers") or []),
                                str(args.get("plan") or ""), model=str(args.get("model") or "normal"),
-                               **{k: args[k] for k in ("investigation_id", "es_finding_id", "es_requested_by",
-                                                       "auto_execute") if k in args})
+                               **{k: args[k] for k in _WORKFLOW_ONLY["create_change"] if k in args})
 
 
 def _h_get_change(run: Run, state, args):

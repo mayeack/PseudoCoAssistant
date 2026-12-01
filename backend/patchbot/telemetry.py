@@ -120,6 +120,32 @@ def emit(kind: str, event_type: str, fields: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
+def forwarder_counts() -> Dict[str, Any]:
+    """What PatchBot's HEC forwarder sent, and lost: ``failed`` (batches Splunk refused or
+    never answered, after the retries) and ``dropped`` (events pushed out of a full queue).
+    All zero without a forwarder."""
+    fwd = _forwarder
+    if fwd is None:
+        return {"running": False, "sent": 0, "failed": 0, "dropped": 0, "queue_depth": 0,
+                "last_success_at": None, "last_error_at": None}
+    try:
+        s = fwd.snapshot_stats()
+    except Exception:  # noqa: BLE001
+        return {"running": bool(fwd.running), "sent": 0, "failed": 0, "dropped": 0, "queue_depth": 0,
+                "last_success_at": None, "last_error_at": None}
+    return {"running": bool(fwd.running), "sent": int(s.events_sent or 0), "failed": int(s.events_failed or 0),
+            "dropped": int(s.events_dropped or 0), "queue_depth": int(s.queue_depth or 0),
+            "last_success_at": s.last_success_at, "last_error_at": s.last_error_at}
+
+
+def loss_count() -> int:
+    """Events the forwarder failed to deliver or dropped since it started. When this grows
+    after a full read, the inventory in Splunk may have a hole, so the next attack or patch
+    servers run reads the estate again (automation.ensure_inventory, LOG-09)."""
+    c = forwarder_counts()
+    return int(c["failed"]) + int(c["dropped"])
+
+
 def status() -> Dict[str, Any]:
     fwd = _forwarder
     stats = None

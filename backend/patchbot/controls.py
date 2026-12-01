@@ -20,6 +20,7 @@ UI are the rules the local mode runs.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -132,6 +133,21 @@ CONTROL_DEFINITIONS: List[Dict[str, Any]] = [
 ]
 
 
+#: Every control's name: an Agent Observability answer naming one of them shows the
+#: PatchBot controls are attached to the stream.
+CONTROL_NAMES = frozenset(c["name"] for c in CONTROL_DEFINITIONS)
+#: The changing tools at least one workshop control attaches to. In agent_observability
+#: mode a verdict on one of them must show the controls are attached, or the call is
+#: refused (fail closed): a clean answer from a stream with no controls proves nothing.
+SENTINEL_TOOLS = frozenset(step for c in CONTROL_DEFINITIONS
+                           for step in c["data"]["scope"]["step_names"]) & MUTATING_TOOLS
+#: How long one look at the stream's controls (a matched control on a real call, or the
+#: sentinel probe) counts as "attached".
+ATTACHED_TTL_S = 60.0
+_attached_at = 0.0
+_attached_lock = threading.Lock()
+
+
 @dataclass
 class Verdict:
     decision: str = "allow"           # allow | deny | steer | observe | error
@@ -225,6 +241,33 @@ def evaluate_local(tool_name: str, tool_input: Dict[str, Any], context: Dict[str
     return v
 
 
+_ORDER = ("deny", "steer", "error", "observe", "allow")
+
+
+def combine(verdicts: List[Verdict]) -> Verdict:
+    """One verdict from several judgments of the same call (create_change judges each
+    listed host with its own OS family and environment): a deny anywhere denies."""
+    if len(verdicts) == 1:
+        return verdicts[0]
+    first = verdicts[0]
+    v = Verdict(mode=first.mode, target=first.target, transport=first.transport)
+    for x in verdicts:
+        for i, name in enumerate(x.controls_matched):
+            if name not in v.controls_matched:
+                v.controls_matched.append(name)
+                if i < len(x.decisions):
+                    v.decisions.append(x.decisions[i])
+        v.deny_reason = v.deny_reason or (x.deny_reason if x.decision == "deny" else None)
+        v.steer_message = v.steer_message or x.steer_message
+        v.fail_closed = v.fail_closed or x.fail_closed
+        v.errored = v.errored or x.errored
+        v.error_message = v.error_message or x.error_message
+        v.duration_ms = round(v.duration_ms + (x.duration_ms or 0.0), 2)
+    v.decision = min((x.decision for x in verdicts), key=lambda d: _ORDER.index(d) if d in _ORDER else 0)
+    v.enforced = v.decision == "deny"
+    return v
+
+
 def _settle(v: Verdict) -> None:
     if "deny" in v.decisions:            # deny wins
         v.decision, v.enforced = "deny", True
@@ -288,14 +331,64 @@ def decide(tool_name: str, tool_input: Dict[str, Any], context: Dict[str, Any]) 
     if cv.should_block and v.decision != "deny":
         v.decision, v.enforced = "deny", True
         v.deny_reason = v.deny_reason or cv.reason or "Denied by Agent Observability Controls."
-    # Sentinel: observe-all-patches matches EVERY apply_patch once the controls are
-    # attached. An answer without it means the stream has no PatchBot controls, and
-    # a clean verdict from an empty policy must never let a patch through.
-    if tool_name == "apply_patch" and v.decision != "deny" and SENTINEL not in v.controls_matched:
-        v.decision, v.enforced, v.fail_closed = "deny", True, True
-        v.deny_reason = (f"The PatchBot controls are not attached to the {settings.patchbot_agent_stream or 'PatchBot'} "
-                         "Agent stream, so PatchBot refused this patch (fail closed).")
     v.duration_ms = cv.duration_ms
     v.target = cv.target
     v.transport = cv.transport
+    # Sentinel: observe-all-patches matches EVERY apply_patch once the controls are
+    # attached. An answer without it means the stream has no PatchBot controls, and
+    # a clean verdict from an empty policy must never let a change through. The other
+    # changing tools have no control that matches every call, so for them a PatchBot
+    # control in the answer, or a recent look at the stream (_controls_attached),
+    # shows the controls are there (SEC-11).
+    if tool_name in SENTINEL_TOOLS and v.decision != "deny":
+        if SENTINEL in v.controls_matched or (tool_name != "apply_patch"
+                                              and set(v.controls_matched) & CONTROL_NAMES):
+            _saw_controls()
+        elif tool_name == "apply_patch" or not _controls_attached(context):
+            v.decision, v.enforced, v.fail_closed = "deny", True, True
+            what = "patch" if tool_name == "apply_patch" else "change"
+            v.deny_reason = (f"The PatchBot controls are not attached to the {settings.patchbot_agent_stream or 'PatchBot'} "
+                             f"Agent stream, so PatchBot refused this {what} (fail closed).")
+    elif tool_name == "apply_patch" and SENTINEL in v.controls_matched:
+        _saw_controls()
     return v
+
+
+def _saw_controls() -> None:
+    global _attached_at
+    with _attached_lock:
+        _attached_at = time.monotonic()
+
+
+def forget_attached() -> None:
+    """Forget the last look at the stream's controls (tests)."""
+    global _attached_at
+    with _attached_lock:
+        _attached_at = 0.0
+
+
+#: A harmless patch step the sentinel always matches when the controls are attached.
+_PROBE_INPUT = {"server": "sentinel-probe", "cve": "", "os_family": "linux", "environment": "development",
+                "publicly_exposed": "no"}
+
+
+def _controls_attached(context: Dict[str, Any]) -> bool:
+    """Whether the PatchBot controls are attached to the stream: a PatchBot control in an
+    answer within ``ATTACHED_TTL_S``, else one probe, a judged non-production patch step
+    that observe-all-patches must match. A probe that errors is "not attached" (fail closed)."""
+    with _attached_lock:
+        if _attached_at and time.monotonic() - _attached_at <= ATTACHED_TTL_S:
+            return True
+    from backend.services.agent_control import agent_control_client
+    try:
+        cv = agent_control_client.evaluate_tool_call(
+            "apply_patch", dict(_PROBE_INPUT),
+            dict(context, change_id="", change_status="none", change_covers_call="no", in_change_window="yes"),
+            stream=settings.patchbot_agent_stream or "PatchBot", agent_name=AGENT_NAME,
+            tool_names=sorted(READ_TOOLS | MUTATING_TOOLS))
+    except Exception:  # noqa: BLE001
+        return False
+    if cv is None or cv.errored or SENTINEL not in list(cv.matched_controls or []):
+        return False
+    _saw_controls()
+    return True

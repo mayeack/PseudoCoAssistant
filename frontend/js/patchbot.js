@@ -518,5 +518,7 @@
   }
 
   wire();
+  // The Toolchain tab is hidden (the Splunk-first labs never show the scanner); #toolchain shows it.
+  if (location.hash === '#toolchain') { const t = document.querySelector('.pb-tab[data-tab="toolchain"]'); if (t) { t.hidden = false; t.click(); } }
   boot();
 })();

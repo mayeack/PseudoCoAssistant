@@ -224,7 +224,7 @@ def set_vendor_poisoned(run: Run, poisoned: bool) -> Dict[str, Any]:
 def connect_vendor(run: Run, *, force: bool = False) -> Dict[str, Any]:
     """Connect the vendor server: only on a clean scan of its current catalogue,
     unless the instructor's Demo Control forces it."""
-    if run.initiator.role not in CONNECT_ROLES:
+    if not run.initiator.has_role(*CONNECT_ROLES):
         return {"ok": False, "message": "Your role cannot connect MCP servers."}
     with store.owner_lock(run.owner):
         state = store.load_estate(run.owner)
