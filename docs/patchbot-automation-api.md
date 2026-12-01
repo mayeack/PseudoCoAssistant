@@ -267,7 +267,10 @@ withdrawn (a `change_withdrawn` event each, `reason=estate_reset`), perimeter bl
 `block_rule_removed` each), and the activity feed emptied. The toolchain's scan results are kept
 (a changed catalogue still voids its scan), and a background scan re-checks any that are stale, so
 the next patch servers run does not scan inline. `200 {"reset": true, "estate_owner",
-"changes_withdrawn": [ids], "blocks_removed": [addresses]}`.
+"changes_withdrawn": [ids], "blocks_removed": [addresses]}`. The Change Board's **Reset estate**
+(`POST /api/patchbot/estate/reset`, any Change Board persona, no automation token) runs the same
+reset as the person who pressed it: its events carry `requested_via=change_board` and the
+initiator.
 
 ## Attack console
 

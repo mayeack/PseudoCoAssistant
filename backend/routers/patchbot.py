@@ -457,9 +457,10 @@ async def changes(request: Request,
         rows = await run_in_threadpool(store.list_changes)
     elif scope == "estate":
         # The board's Estate tab: the shared estate Splunk SOAR patches (every server and its
-        # patch status, read-only like the attack console's Estate tab), then its changes.
+        # patch status, read-only like the attack console's Estate tab). It lists no changes:
+        # a server's open changes ride on its row and link to their cards on the All tab.
         estate = await run_in_threadpool(automation.estate_view)
-        rows = await run_in_threadpool(lambda: store.list_changes(owner=estate["estate_owner"]))
+        rows = []
     else:
         rows = await run_in_threadpool(lambda: store.list_changes(owner=who.username))
     # apply_on_approval: who applies an approved change that Splunk SOAR opened (the board says so).
@@ -469,6 +470,16 @@ async def changes(request: Request,
     if estate is not None:
         out["estate"] = estate
     return out
+
+
+@router.post("/estate/reset")
+async def estate_reset(request: Request) -> Dict[str, Any]:
+    """The Change Board's Reset estate: the shared estate back to its seeded state (every server
+    unpatched, open changes withdrawn, perimeter blocks cleared), the same reset as the lab
+    reset. Open to every Change Board persona; the events name who reset it."""
+    from backend.patchbot import automation
+    run = await _run(request, "demo", owner=automation.owner())
+    return await run_in_threadpool(lambda: automation.reset_lab(run=run, via="change_board"))
 
 
 @router.post("/changes/{change_id}/decision")

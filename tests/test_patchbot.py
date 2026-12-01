@@ -599,7 +599,7 @@ check("standard patches carry the change model", any(
 st = soar.get(f"/api/patchbot/automation/changes/{nrm['change_id']}", headers=T).json() if nrm else {}
 check("change status: awaiting", st.get("status") == "awaiting_approval"
       and all(x["outcome"] == "awaiting_approval" for x in st.get("results") or []), st)
-# The Change Board's Estate tab (/changes?scope=estate): the shared estate's servers, then its changes.
+# The Change Board's Estate tab (/changes?scope=estate): the shared estate's servers, and no change list.
 bd = sam.get("/api/patchbot/changes?scope=estate", headers=H).json()
 ev = bd.get("estate") or {}
 eby = {s["name"]: s for s in ev.get("servers") or []}
@@ -611,9 +611,8 @@ check("Change Board estate: non-production patched under the standard change, pr
       and all("CVE-2021-41773" in eby[h]["open_cves"] for h in ("web-prod-01", "web-prod-02"))
       and nrm["change_id"] in [c["id"] for c in eby["web-prod-01"]["pending_changes"]],
       {h: (eby[h]["open_cves"], eby[h]["pending_changes"]) for h in est.APPLIES["CVE-2021-41773"]})
-check("Change Board estate: the shared estate's changes only",
-      bd.get("changes") and all(c["owner"] == "pseudoco" for c in bd["changes"])
-      and nrm["change_id"] in {c["id"] for c in bd["changes"]}, [(c["id"], c["owner"]) for c in bd.get("changes") or []])
+check("Change Board estate: the tab lists no changes (open ones ride on their server's row)",
+      bd.get("changes") == [], [c.get("id") for c in bd.get("changes") or []])
 check("Change Board estate: other tabs carry no estate",
       "estate" not in sam.get("/api/patchbot/changes?scope=all", headers=H).json()
       and "estate" not in sam.get("/api/patchbot/changes?scope=awaiting", headers=H).json())
@@ -1377,6 +1376,29 @@ check("estate_reset counts them", events("estate", "estate_reset")[-1].get("chan
 check("change_closed carries change_model",
       events("change", "change_closed") and all(e.get("change_model") for e in events("change", "change_closed")))
 
+print("Change Board: Reset estate, from any persona")
+fresh_round()
+fw("block", ip=automation.ATTACKER, **FW_IDS)
+_open_ids = [c["id"] for c in store.open_changes("pseudoco")]
+_before = {s["name"]: s["patch_status"] for s in automation.estate_view()["servers"]}
+check("before the reset: open changes, and a server patched", _open_ids and "patched" in _before.values(), (_open_ids, _before))
+check("Reset estate needs a persona", TestClient(main.app).post("/api/patchbot/estate/reset", headers=H).status_code == 401)
+_rr = jo.post("/api/patchbot/estate/reset", headers=H)
+_rj = _rr.json() if _rr.status_code == 200 else {}
+check("a Patch viewer can reset the shared estate from the Change Board",
+      _rr.status_code == 200 and _rj.get("estate_owner") == "pseudoco"
+      and sorted(_rj.get("changes_withdrawn") or []) == sorted(_open_ids)
+      and _rj.get("blocks_removed") == [automation.ATTACKER], (_rr.status_code, _rr.text[:300]))
+_after = sam.get("/api/patchbot/changes?scope=estate", headers=H).json()["estate"]
+check("every server is unpatched again, with no open change",
+      all(s["patch_status"] == "unpatched" and not s["pending_changes"] for s in _after["servers"])
+      and _after["totals"]["patched"] == 0 and not store.open_changes("pseudoco"), _after["totals"])
+_ev = events("estate", "estate_reset")[-1]
+check("estate_reset names who reset it, from the Change Board",
+      _ev.get("requested_via") == "change_board" and _ev.get("initiator") == "jo.kim"
+      and _ev.get("estate_owner") == "pseudoco" and _ev.get("changes_withdrawn") == len(_open_ids)
+      and _ev.get("blocks_removed") == 1, _ev)
+
 print("LOG-17: with both attacker addresses blocked, the proof still reaches a patched server")
 fw("block", ip=automation.ATTACKER)
 fw("block", ip=RETRY)
@@ -1773,7 +1795,7 @@ _board_estate = {"estate_owner": "pseudoco", "totals": {"servers": 4, "patched":
 _board = _board_cards({"on": {"apply_on_approval": True, "changes": _board_rows},
                        "off": {"apply_on_approval": False, "changes": _board_rows},
                        "older_server": {"changes": _board_rows},
-                       "estate": {"apply_on_approval": True, "changes": _board_rows[:1], "estate": _board_estate}})
+                       "estate": {"apply_on_approval": True, "changes": [], "estate": _board_estate}})
 _cards = _board and _board["cards"]
 if _cards is not None:
     on, off, older = _cards["on"], _cards["off"], _cards["older_server"]
@@ -1806,12 +1828,12 @@ if _cards is not None:
     check("estate: partly patched, internet-facing, with its open change linked to its card",
           _r[0][1] == "Internet-facing" and "Partly patched" in _r[0][2] and "1 of 2 CVEs open" in _r[0][2]
           and "CHG-1 awaiting approval" in _r[0][2] and _r[0][3] == "CVE-2021-41773CVE-2021-3156"
-          and _e["rows"][0]["links"] == ["#chg-CHG-1"], _e["rows"][0])
+          and _e["rows"][0]["links"] == ["#CHG-1"], _e["rows"][0])
     check("estate: patched, unpatched and CVE-free servers",
           _r[1][2].startswith("Patched") and "1 CVE fixed" in _r[1][2] and _r[1][1] == "Internal"
           and _r[2][2].startswith("Unpatched") and "1 of 1 CVE open" in _r[2][2]
           and _r[3][2].startswith("Patched") and "no known CVEs" in _r[3][2] and _r[3][3] == "none", _r)
-    check("estate: the estate's changes still draw below it", list(_cards["estate"]) == ["CHG-1"], _cards["estate"])
+    check("estate: no change list below the server table", _cards["estate"] == {}, _cards["estate"])
 
 print("Change Board: the window's date, an expired window, and Reject asks twice (D-03, D-04)")
 # Loads the real changeboard.js with a stub DOM whose listeners fire, draws one /changes answer,
@@ -1821,9 +1843,10 @@ const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const answer = JSON.parse(process.argv[3]);
+const scrolled = [], gets = [];
 function node(tag) {
   const n = { nodeType: 1, tag, className: '', attrs: {}, kids: [], hidden: false, _text: '', value: '', on: {},
-              setAttribute(k, v) { this.attrs[k] = v; }, scrollIntoView() {},
+              setAttribute(k, v) { this.attrs[k] = v; }, scrollIntoView() { scrolled.push(this.attrs.id); },
               addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f); },
               append(...kids) { this.kids.push(...kids); } };
   Object.defineProperty(n, 'textContent', {
@@ -1836,6 +1859,9 @@ const me = { initiator: { username: 'sam.ortiz', role_label: 'Change Approver', 
              duo_mode: false, personas: [] };
 const posts = [];
 let confirms = 0;
+// answer.by_scope: one /changes answer per tab; answer.post: what a POST returns.
+const pick = (url) => (answer.by_scope ? answer.by_scope[(/scope=(\w+)/.exec(url) || [])[1]] : answer);
+const tabs = ['awaiting', 'estate', 'all'].map((s) => Object.assign(node('button'), { dataset: { scope: s } }));
 (async () => {
   const byId = {};
   const ctx = {
@@ -1843,18 +1869,45 @@ let confirms = 0;
     window: { confirm() { confirms++; return true; } }, confirm() { confirms++; return true; },
     fetch: async (url, o) => {
       if (o && o.method === 'POST') posts.push({ url: String(url), body: JSON.parse(o.body) });
+      else gets.push(String(url));
+      if (o && o.method === 'POST' && answer.post) return { ok: true, status: 200, json: async () => answer.post };
       return { ok: true, status: 200, json: async () => (String(url).startsWith('/api/patchbot/me')
-        ? me : Object.assign({ initiator: me.initiator, can_decide: true }, answer)) };
+        ? me : Object.assign({ initiator: me.initiator, can_decide: true }, pick(String(url)))) };
     },
     document: { hidden: false, activeElement: null, createElement: node,
                 createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
-                getElementById: (id) => byId[id] || (byId[id] = node('div')), querySelectorAll: () => [] },
+                // a drawn card (or its note input) by its id first, like the browser; else a stub per id
+                getElementById: (id) => (byId.changes && all(byId.changes).find((n) => n.attrs && n.attrs.id === id))
+                  || byId[id] || (byId[id] = node('div')),
+                querySelectorAll: (sel) => (sel === '.pb-toggle button' ? tabs : []) },
     location: { hash: '' }, setInterval: () => 1, setTimeout: () => 1, Date,
   };
   vm.createContext(ctx);
   vm.runInContext(src, ctx, { filename: 'changeboard.js' });
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
   await settle();
+  if (answer.by_scope) {
+    // The Estate tab: no change list; a server's change link opens its card on the All tab;
+    // Reset estate asks once in the page, then posts.
+    tabs[1].on.click.forEach((f) => f());
+    await settle();
+    const estate = { cards: byId.changes.kids.length, empty_hidden: byId.emptyChanges.hidden };
+    const link = all(byId.estateRows).find((n) => n.tag === 'a');
+    let prevented = false;
+    link.on.click.forEach((f) => f({ preventDefault() { prevented = true; } }));
+    await settle();
+    const followed = { href: link.attrs.href, prevented, get: gets[gets.length - 1], scrolled: scrolled.slice(),
+                       pressed: tabs.map((t) => t.attrs['aria-pressed']), cards: byId.changes.kids.map((c) => c.attrs.id) };
+    const reset = byId.resetEstate, resetSteps = [];
+    reset.on.click.forEach((f) => f());
+    await settle();
+    resetSteps.push({ label: reset.textContent, posts: posts.length, note: byId.resetNote.textContent, hidden: byId.resetNote.hidden });
+    reset.on.click.forEach((f) => f());
+    await settle();
+    resetSteps.push({ label: reset.textContent, posts: posts.map((p) => p.url), note: byId.resetNote.textContent, get: gets[gets.length - 1] });
+    console.log(JSON.stringify({ estate, followed, resetSteps, confirms }));
+    return;
+  }
   const cards = (byId.changes || { kids: [] }).kids;
   const hosts = {};
   for (const card of cards) {
@@ -1919,6 +1972,31 @@ if _clicks is not None:
     check("never window.confirm()", _clicks["confirms"] == 0)
 check("changeboard.js has no window.confirm", "confirm(" not in _board_js.replace("Confirm reject", ""))
 
+print("Change Board: the Estate tab's change link opens the card on All, and Reset estate asks twice")
+_est_clicks = _board_clicks({
+    "by_scope": {"awaiting": {"apply_on_approval": True, "changes": []},
+                 "estate": {"apply_on_approval": True, "changes": [], "estate": _board_estate},
+                 "all": {"apply_on_approval": True, "changes": _board_rows[:2]}},
+    "post": {"reset": True, "estate_owner": "pseudoco", "changes_withdrawn": ["CHG-1", "CHG-2"], "blocks_removed": []}})
+if _est_clicks is not None:
+    _ef, _rs = _est_clicks["followed"], _est_clicks["resetSteps"]
+    check("estate tab: no cards and no empty-list line",
+          _est_clicks["estate"] == {"cards": 0, "empty_hidden": True}, _est_clicks["estate"])
+    check("the server's change link opens the All tab on that card",
+          _ef["href"] == "#CHG-1" and _ef["prevented"] and _ef["get"] == "/api/patchbot/changes?scope=all"
+          and _ef["pressed"] == ["false", "false", "true"] and "chg-CHG-1" in _ef["cards"]
+          and _ef["scrolled"][-1:] == ["chg-CHG-1"], _ef)
+    check("the first Reset estate click only asks, in the page, and nothing is sent",
+          _rs[0]["label"] == "Confirm reset" and _rs[0]["posts"] == 0 and not _rs[0]["hidden"]
+          and "for everyone" in _rs[0]["note"], _rs[0])
+    check("the second click resets the shared estate and says what it undid",
+          _rs[1]["label"] == "Reset estate" and _rs[1]["posts"] == ["/api/patchbot/estate/reset"]
+          and _rs[1]["note"] == "Estate reset: every server is unpatched, 2 open changes withdrawn, 0 firewall blocks cleared."
+          and _rs[1]["get"].startswith("/api/patchbot/changes?scope="), _rs[1])
+    check("never window.confirm() for a reset", _est_clicks["confirms"] == 0)
+check("changeboard.js has no window.confirm (reset either)",
+      "confirm(" not in _board_js.replace("Confirm reject", "").replace("Confirm reset", ""))
+
 print("Change Board tabs")
 _html = (_front / "changeboard.html").read_text()
 check("changeboard.html: Awaiting approval, Estate and All tabs",
@@ -1926,6 +2004,9 @@ check("changeboard.html: Awaiting approval, Estate and All tabs",
       and 'data-scope="mine"' not in _html and "My estate" not in _html)
 check("changeboard.html: the server table sits above the change list",
       'id="estateRows"' in _html and _html.index('id="estate"') < _html.index('id="changes"'))
+check("changeboard.html: the Estate tab has Reset estate and no change-list heading",
+      "Changes for this estate" not in _html
+      and _html.index('id="estate"') < _html.index('id="resetEstate"') < _html.index("</section>", _html.index('id="estate"')))
 check("changeboard.js: estate rows are built with textContent, never innerHTML", "innerHTML" not in _board_js)
 
 print("Attack console tabs")

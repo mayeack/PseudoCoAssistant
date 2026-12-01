@@ -862,13 +862,14 @@ def estate_view() -> Dict[str, Any]:
             "servers": servers, "totals": totals}
 
 
-def reset_lab() -> Dict[str, Any]:
+def reset_lab(run: Optional[Run] = None, via: str = "automation") -> Dict[str, Any]:
     """Instructor reset: the shared estate back to its vulnerable state (changes withdrawn and
     perimeter blocks cleared, each with its event). The toolchain's scans are kept, and a
     background scan re-checks any whose catalogue changed, so the next patch servers run
-    does not scan inline."""
+    does not scan inline. The Change Board's Reset estate passes the person's ``run`` (so the
+    events name who reset it) and ``via="change_board"``."""
     from backend.patchbot import service
-    out = service.reset_estate(owner(), via="automation")
+    out = service.reset_estate(owner(), run=run, via=via)
     prewarm()
     return out
 
