@@ -25,9 +25,10 @@ wheels/
 *.egg
 
 # Environment
-.env
-.env.local
-.env.bak.*
+# Every .env copy (backups such as .env.bak-<date> and .env.bak.<date> included)
+# holds secrets; only the committed templates are tracked.
+.env*
+!.env.example
 
 # Credentials (NEVER commit)
 splunk-aws-credentials.txt
