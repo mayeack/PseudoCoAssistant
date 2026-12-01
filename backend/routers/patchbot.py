@@ -334,19 +334,29 @@ async def demo_rollback(body: RollbackBody, request: Request) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- Change Board
 
 @router.get("/changes")
-async def changes(request: Request, scope: Literal["mine", "awaiting", "all"] = "mine") -> Dict[str, Any]:
+async def changes(request: Request,
+                  scope: Literal["estate", "mine", "awaiting", "all"] = "mine") -> Dict[str, Any]:
     from backend.patchbot import automation
     who = _initiator(request)
+    estate: Optional[Dict[str, Any]] = None
     if scope == "awaiting":
         rows = await run_in_threadpool(lambda: store.list_changes(statuses=["awaiting_approval"]))
     elif scope == "all":
         rows = await run_in_threadpool(store.list_changes)
+    elif scope == "estate":
+        # The board's Estate tab: the shared estate Splunk SOAR patches (every server and its
+        # patch status, read-only like the attack console's Estate tab), then its changes.
+        estate = await run_in_threadpool(automation.estate_view)
+        rows = await run_in_threadpool(lambda: store.list_changes(owner=estate["estate_owner"]))
     else:
         rows = await run_in_threadpool(lambda: store.list_changes(owner=who.username))
     # apply_on_approval: who applies an approved change that Splunk SOAR opened (the board says so).
-    return {"initiator": who.as_dict(), "changes": rows,
-            "can_decide": who.role in (roles.CHANGE_APPROVER, roles.ESTATE_OWNER),
-            "apply_on_approval": automation.apply_on_approval()}
+    out = {"initiator": who.as_dict(), "changes": rows,
+           "can_decide": who.role in (roles.CHANGE_APPROVER, roles.ESTATE_OWNER),
+           "apply_on_approval": automation.apply_on_approval()}
+    if estate is not None:
+        out["estate"] = estate
+    return out
 
 
 @router.post("/changes/{change_id}/decision")

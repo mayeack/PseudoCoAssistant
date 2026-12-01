@@ -47,11 +47,46 @@
     if (seq !== loadSeq) return;
     applyOnApproval = data.apply_on_approval !== false;
     $('boardHelp').textContent = data.can_decide ? 'You can approve or reject changes you did not request.' : 'Your role can read changes; a Change Approver decides them.';
+    drawEstate(data.estate);
     const ul = $('changes'); ul.textContent = '';
     data.changes.forEach((c) => ul.append(card(c, data.can_decide, data.initiator.username)));
     $('emptyChanges').hidden = data.changes.length > 0;
     const hash = decodeURIComponent((location.hash || '').slice(1));
     if (hash) { const t = document.getElementById('chg-' + hash); if (t) t.scrollIntoView({ block: 'center' }); }
+  }
+  // The Estate tab: every server of the shared estate Splunk SOAR patches, read live (/changes?scope=estate).
+  // Patch status comes from the installed package versions, so it shows before any scan.
+  const PATCH = { patched: ['pill-ok', 'Patched'], partial: ['pill-amber', 'Partly patched'], unpatched: ['pill-deny', 'Unpatched'] };
+  const OPEN_STATUS = { draft: 'drafted', awaiting_approval: 'awaiting approval', approved: 'approved, not applied yet' };
+  function drawEstate(view) {
+    $('estate').hidden = !view;
+    if (!view) return;
+    const t = view.totals || {};
+    const need = (t.partial || 0) + (t.unpatched || 0);
+    $('estateTitle').textContent = 'Shared estate · ' + view.estate_owner;
+    $('estateSummary').textContent = 'The servers Splunk SOAR patches: ' + (t.servers || 0) + ' servers, ' + (t.patched || 0)
+      + ' fully patched, ' + need + ' need patching, ' + (t.open_cves || 0) + ' open CVEs.';
+    const body = $('estateRows'); body.textContent = '';
+    (view.servers || []).forEach((s) => body.append(serverRow(s)));
+  }
+  function serverRow(s) {
+    const cves = s.cves || [];
+    const open = (s.open_cves || []).length;
+    const patch = PATCH[s.patch_status] || PATCH.unpatched;
+    const count = !cves.length ? 'no known CVEs'
+      : open ? open + ' of ' + cves.length + ' CVE' + (cves.length === 1 ? '' : 's') + ' open'
+        : (cves.length === 1 ? '1 CVE fixed' : 'all ' + cves.length + ' CVEs fixed');
+    return el('tr', {},
+      el('td', {}, el('b', { text: s.name }), el('div', { class: 'pb-small pb-muted', text: s.purpose + ' · ' + s.environment + ' · ' + s.os })),
+      el('td', {}, el('span', { class: 'pb-pill ' + (s.publicly_exposed ? 'pill-amber' : 'pill-grey'), text: s.publicly_exposed ? 'Internet-facing' : 'Internal' })),
+      el('td', {}, el('span', { class: 'pb-pill ' + patch[0], text: patch[1] }), el('div', { class: 'pb-small pb-muted', text: count }),
+        (s.pending_changes || []).map((c) => el('div', { class: 'pb-small' },
+          el('a', { href: '#chg-' + c.id, text: c.id }), ' ' + (OPEN_STATUS[c.status] || c.status.replace('_', ' '))))),
+      el('td', {}, cves.length
+        ? el('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' }, cves.map((c) => el('span', {
+          class: 'pb-pill ' + (c.open ? 'pill-deny' : 'pill-ok'), text: c.cve,
+          title: (c.short || c.cve) + ' · ' + c.package + ' ' + c.installed_version + (c.open ? ' (fixed in ' + c.fixed_version + ')' : ' (fixed)') })))
+        : el('span', { class: 'pb-small pb-muted', text: 'none' })));
   }
   // Standard changes are pre-approved by their template; normal changes wait for a Change Approver.
   const std = (c) => c.change_model === 'standard';
