@@ -7,7 +7,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import settings
-from backend.middleware.access_key import COOKIE_NAME, keys_match, session_token
+from backend.middleware.access_key import (
+    COOKIE_MAX_AGE, COOKIE_NAME, keys_match, secure_request, session_token,
+)
 from backend.middleware import identity as identity_mw
 from backend.middleware import settings_gate
 from backend.services import identity_store
@@ -18,7 +20,7 @@ router = APIRouter()
 _FRONTEND = Path(__file__).parent.parent.parent / "frontend"
 _LOGIN_HTML = _FRONTEND / "login.html"
 _SETTINGS_LOGIN_HTML = _FRONTEND / "settings-login.html"
-_COOKIE_MAX_AGE = 60 * 60 * 12  # 12 hours
+_COOKIE_MAX_AGE = COOKIE_MAX_AGE  # 12 hours; the cookie itself expires then too (SEC-14)
 
 
 def _safe_next(next_path: str, default: str = "/app") -> str:
@@ -44,12 +46,16 @@ async def login_page():
 
 @router.post("/login")
 async def login_submit(
+    request: Request,
     access_code: str = Form(""),
     next_path: str = Form("/app", alias="next"),
 ):
     target = _safe_next(next_path)
     if settings.access_key and keys_match(access_code, settings.access_key):
         response = RedirectResponse(url=target, status_code=303)
+        # A signed, dated value (access_key.session_token), Secure whenever the
+        # browser came over https (the tunnel included); a plain-http Show box
+        # keeps a cookie it can send back.
         response.set_cookie(
             COOKIE_NAME,
             session_token(),
@@ -57,6 +63,7 @@ async def login_submit(
             httponly=True,
             samesite="lax",
             path="/",
+            secure=secure_request(request),
         )
         return response
     logger.warning("Failed login attempt")
@@ -115,6 +122,7 @@ async def settings_login_page():
 
 @router.post("/settings-login")
 async def settings_login_submit(
+    request: Request,
     access_code: str = Form(""),
     next_path: str = Form("/settings-ui", alias="next"),
 ):
@@ -132,6 +140,7 @@ async def settings_login_submit(
             httponly=True,
             samesite="lax",
             path="/",
+            secure=secure_request(request),
         )
         return response
     logger.warning("Failed settings-login attempt")

@@ -29,6 +29,8 @@ wheels/
 # holds secrets; only the committed templates are tracked.
 .env*
 !.env.example
+# The server secret that signs the room-key cookie (backend/middleware/access_key.py).
+.access-cookie-secret
 
 # Credentials (NEVER commit)
 splunk-aws-credentials.txt

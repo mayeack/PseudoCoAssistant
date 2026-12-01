@@ -22,6 +22,11 @@ Guards:
       /api/chat/completions): the key passes a gated path and anything else is
       401; public paths ignore it; it unlocks what the router actually serves
       and never gets a malformed Host past the 400
+  G7  the md_access cookie (4.28.0, SEC-14): an HMAC under a server secret over
+      the key and an issue time, refused after 12 hours, re-dated, forged, on a
+      new key or in the old sha256 form; Secure when the browser came over https
+  G8  a published host (PUBLIC_BASE_URL) with no ACCESS_KEY refuses every
+      request with 503 (4.28.0, SEC-19); local development without either is open
 """
 import sys
 from pathlib import Path
@@ -39,6 +44,15 @@ settings.access_key = KEY
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+
+import tempfile  # noqa: E402
+
+from backend.middleware import access_key as access_mw  # noqa: E402
+
+# The cookie secret goes to a temp file, never the checkout's .access-cookie-secret.
+_SECRET_DIR = Path(tempfile.mkdtemp(prefix="pseudoco-access-gate-"))
+access_mw.COOKIE_SECRET_FILE = _SECRET_DIR / ".access-cookie-secret"
+access_mw._secret = None
 
 from backend.middleware.access_key import (  # noqa: E402
     ACCESS_KEY_HEADER, AccessKeyMiddleware, COOKIE_NAME, PUBLIC_PATHS, session_token,
@@ -285,6 +299,108 @@ _log.setLevel(_old_level)
 check("G6: an encoded CR/LF in the path stays on one log line",
       bool(_lines) and all("\r" not in m and "\n" not in m for m in _lines), repr(_lines))
 check("G6: the logged path is percent-encoded", any("%0D%0A" in m for m in _lines), repr(_lines))
+
+# --- G7: the signed, expiring room-key cookie (SEC-14) ----------------------
+import hashlib  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import stat  # noqa: E402
+import time  # noqa: E402
+
+from backend.routers import auth as auth_routes  # noqa: E402
+
+tok = session_token()
+check("G7: the cookie is v2.<issued>.<64 hex>, and never holds the key",
+      re.fullmatch(r"v2\.[0-9]+\.[0-9a-f]{64}", tok) is not None and KEY not in tok, tok)
+check("G7: a fresh cookie is valid", access_mw.cookie_is_valid(tok))
+check("G7: the secret file is made 0600 with 32 random bytes",
+      access_mw.COOKIE_SECRET_FILE.exists()
+      and stat.S_IMODE(access_mw.COOKIE_SECRET_FILE.stat().st_mode) == 0o600
+      and len(access_mw.COOKIE_SECRET_FILE.read_bytes()) == 32)
+access_mw._secret = None    # a restart: the same file, so the same cookies
+check("G7: a restart keeps every cookie valid (the secret is read back)", access_mw.cookie_is_valid(tok))
+now = time.time()
+check("G7: 11 hours old -> still valid", access_mw.cookie_is_valid(session_token(now - 11 * 3600)))
+check("G7: older than 12 hours -> refused",
+      access_mw.COOKIE_MAX_AGE == 12 * 3600 and not access_mw.cookie_is_valid(session_token(now - 12 * 3600 - 5)))
+check("G7: dated an hour ahead -> refused", not access_mw.cookie_is_valid(session_token(now + 3600)))
+_, issued, mac = tok.split(".")
+check("G7: re-dating a cookie (same MAC, later time) -> refused",
+      not access_mw.cookie_is_valid(f"v2.{int(issued) + 3600}.{mac}"))
+check("G7: a flipped MAC character -> refused",
+      not access_mw.cookie_is_valid(f"v2.{issued}.{mac[:-1]}{'0' if mac[-1] != '0' else '1'}"))
+old_form = hashlib.sha256(KEY.encode("utf-8")).hexdigest()
+check("G7: the pre-4.28.0 cookie (sha256 of the key) is no longer accepted",
+      not access_mw.cookie_is_valid(old_form))
+c.cookies.clear()
+c.cookies.set(COOKIE_NAME, old_form)
+r = get("/api/protected")
+check("G7: ... so a browser holding it gets 401 and signs in once more", r.status_code == 401, f"got {r.status_code}")
+c.cookies.clear()
+for junk in ("", "v2..", "v2.12.", f"v1.{issued}.{mac}", f"v2.{issued}.{mac.upper()}", f"v2.{issued}.{mac}x",
+             "v2.\u0661\u0662.{}".format(mac)):
+    check(f"G7: malformed cookie {junk[:24]!r} -> refused", not access_mw.cookie_is_valid(junk))
+_saved_key = settings.access_key
+settings.access_key = KEY + "-rotated"
+check("G7: a new ACCESS_KEY voids every cookie", not access_mw.cookie_is_valid(tok))
+settings.access_key = _saved_key
+_saved_secret = access_mw._secret
+access_mw._secret = b"another-host-secret-of-32-bytes!"
+check("G7: a cookie signed under another secret -> refused", not access_mw.cookie_is_valid(tok))
+access_mw._secret = _saved_secret
+
+login_app = FastAPI()
+login_app.include_router(auth_routes.router)
+lc = TestClient(login_app)
+
+
+def _login_cookie(headers=None, base="http://testserver"):
+    r = TestClient(login_app, base_url=base).post("/login", data={"access_code": KEY}, headers=headers or {},
+                                                  follow_redirects=False)
+    sc = [v.decode() for k, v in r.headers.raw if k.lower() == b"set-cookie" and v.decode().startswith(COOKIE_NAME + "=")]
+    return r, (sc[0] if sc else "")
+
+
+r, sc = _login_cookie()
+attrs = [a.strip().lower() for a in sc.split(";")]
+check("G7: /login sets a valid signed cookie, HttpOnly, SameSite=Lax, Max-Age 12 h",
+      r.status_code == 303 and access_mw.cookie_is_valid(sc.split(";")[0].split("=", 1)[1])
+      and "httponly" in attrs and "samesite=lax" in attrs and "max-age=43200" in attrs, sc)
+check("G7: over plain http (a Show box on :8001) the cookie is not Secure, so it comes back",
+      "secure" not in attrs, sc)
+_, sc = _login_cookie(headers={"X-Forwarded-Proto": "https"})
+check("G7: through the tunnel (X-Forwarded-Proto: https) the cookie is Secure",
+      "secure" in [a.strip().lower() for a in sc.split(";")], sc)
+_, sc = _login_cookie(base="https://testserver")
+check("G7: over https the cookie is Secure", "secure" in [a.strip().lower() for a in sc.split(";")], sc)
+r = lc.post("/login", data={"access_code": "wrong"}, follow_redirects=False)
+check("G7: a wrong code sets no cookie", COOKIE_NAME not in r.cookies)
+
+# --- G8: a published host never serves without a key (SEC-19) ---------------
+_saved = (settings.access_key, settings.public_base_url)
+try:
+    settings.access_key = ""
+    settings.public_base_url = ""
+    check("G8: no key, not published (local development): open",
+          get("/api/protected").status_code == 200 and not access_mw.published_without_key())
+    settings.public_base_url = "https://box.example.com"
+    check("G8: published with no key: published_without_key()", access_mw.published_without_key())
+    for path in ("/api/protected", "/health", "/login", "/anything"):
+        r = get(path)
+        check(f"G8: published with no key: GET {path} -> 503",
+              r.status_code == 503 and "ACCESS_KEY" in r.text, f"got {r.status_code}")
+    r = c.options("/api/protected", headers={"origin": "https://example.com", "access-control-request-method": "GET"})
+    check("G8: ... a preflight too", r.status_code == 503, f"got {r.status_code}")
+    settings.access_key = KEY
+    check("G8: published with a key: gated as usual",
+          get("/api/protected").status_code == 401 and get("/api/protected", headers={HDR: KEY}).status_code == 200
+          and not access_mw.published_without_key())
+finally:
+    settings.access_key, settings.public_base_url = _saved
+
+import shutil  # noqa: E402
+
+shutil.rmtree(_SECRET_DIR, ignore_errors=True)
 
 print()
 if _failures:
