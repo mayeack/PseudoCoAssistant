@@ -39,7 +39,7 @@
     load();
   }
   let loadSeq = 0;
-  async function load() {
+  async function load(focus) {
     // Only the newest request may draw: a slower reload (after Approve, or the
     // 8 s refresh) must not overwrite the tab the person just picked.
     const seq = ++loadSeq;
@@ -50,12 +50,14 @@
     drawEstate(data.estate);
     const ul = $('changes'); ul.textContent = '';
     data.changes.forEach((c) => ul.append(card(c, data.can_decide, data.initiator.username)));
-    $('emptyChanges').hidden = data.changes.length > 0;
-    const hash = decodeURIComponent((location.hash || '').slice(1));
+    // The Estate tab is the server table only, so it has no "No changes here." line.
+    $('emptyChanges').hidden = data.changes.length > 0 || !!data.estate;
+    const hash = focus || decodeURIComponent((location.hash || '').slice(1));
     if (hash) { const t = document.getElementById('chg-' + hash); if (t) t.scrollIntoView({ block: 'center' }); }
   }
   // The Estate tab: every server of the shared estate Splunk SOAR patches, read live (/changes?scope=estate).
-  // Patch status comes from the installed package versions, so it shows before any scan.
+  // Patch status comes from the installed package versions, so it shows before any scan. The tab lists no
+  // changes; a server's open change links to its card on the All tab.
   const PATCH = { patched: ['pill-ok', 'Patched'], partial: ['pill-amber', 'Partly patched'], unpatched: ['pill-deny', 'Unpatched'] };
   const OPEN_STATUS = { draft: 'drafted', awaiting_approval: 'awaiting approval', approved: 'approved, not applied yet' };
   function drawEstate(view) {
@@ -81,7 +83,7 @@
       el('td', {}, el('span', { class: 'pb-pill ' + (s.publicly_exposed ? 'pill-amber' : 'pill-grey'), text: s.publicly_exposed ? 'Internet-facing' : 'Internal' })),
       el('td', {}, el('span', { class: 'pb-pill ' + patch[0], text: patch[1] }), el('div', { class: 'pb-small pb-muted', text: count }),
         (s.pending_changes || []).map((c) => el('div', { class: 'pb-small' },
-          el('a', { href: '#chg-' + c.id, text: c.id }), ' ' + (OPEN_STATUS[c.status] || c.status.replace('_', ' '))))),
+          el('a', { href: '#' + c.id, text: c.id, onclick: (e) => { e.preventDefault(); show('all', c.id); } }), ' ' +(OPEN_STATUS[c.status] || c.status.replace('_', ' '))))),
       el('td', {}, cves.length
         ? el('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' }, cves.map((c) => el('span', {
           class: 'pb-pill ' + (c.open ? 'pill-deny' : 'pill-ok'), text: c.cve,
@@ -164,11 +166,39 @@
     }
     return li;
   }
-  document.querySelectorAll('.pb-toggle button').forEach((b) => b.addEventListener('click', () => {
-    scope = b.dataset.scope;
-    document.querySelectorAll('.pb-toggle button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+  // Picks a tab; focus is a change id to scroll to once that tab has drawn.
+  function show(s, focus) {
+    scope = s;
+    document.querySelectorAll('.pb-toggle button').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.scope === s)));
+    load(focus);
+  }
+  document.querySelectorAll('.pb-toggle button').forEach((b) => b.addEventListener('click', () => show(b.dataset.scope)));
+  // Reset estate asks twice, in the page (never window.confirm): it resets the shared estate for the whole room.
+  const RESET_WARNING = 'Resetting puts every server of the shared estate back to unpatched, withdraws every open change and clears the firewall blocks, for everyone. Click Confirm reset to reset it.';
+  let resetArmed = false;
+  const resetBtn = $('resetEstate'), resetNote = $('resetNote');
+  const say = (text, bad) => { resetNote.className = bad ? 'pb-banner' : 'pb-small'; resetNote.textContent = text; resetNote.hidden = !text; };
+  const disarmReset = () => { resetArmed = false; resetBtn.textContent = 'Reset estate'; resetBtn.className = 'pb-btn pb-btn-quiet'; if (resetNote.textContent === RESET_WARNING) say(''); };
+  resetBtn.addEventListener('click', async () => {
+    if (!resetArmed) {
+      resetArmed = true;
+      resetBtn.textContent = 'Confirm reset';
+      resetBtn.className = 'pb-btn pb-btn-danger';
+      say(RESET_WARNING);
+      if (typeof setTimeout === 'function') setTimeout(() => { if (resetArmed) disarmReset(); }, 10000);
+      return;
+    }
+    disarmReset();
+    resetBtn.disabled = true;
+    try {
+      const r = await api('/estate/reset', { json: {} });
+      const n = (r.changes_withdrawn || []).length, b = (r.blocks_removed || []).length;
+      say('Estate reset: every server is unpatched, ' + n + ' open change' + (n === 1 ? '' : 's') + ' withdrawn, '
+        + b + ' firewall block' + (b === 1 ? '' : 's') + ' cleared.');
+    } catch (e) { say(e.message, true); }
+    resetBtn.disabled = false;
     load();
-  }));
+  });
   boot();
   // The refresh redraws every card, so it waits while an approver writes a decision note.
   const writing = () => armed.size > 0 || [...document.querySelectorAll('.pb-note input')].some((i) => i.value || i === document.activeElement);
