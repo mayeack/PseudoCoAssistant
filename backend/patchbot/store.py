@@ -61,15 +61,39 @@ def save_estate(owner: str, state: Dict[str, Any]) -> None:
             row.updated_at = datetime.utcnow()
 
 
+# Kept across an estate reset: a scan holds only for the catalogue it scanned
+# (mcp_scan.scan_is_current compares the catalogue hash), so a stale one voids itself.
+_KEPT_ON_RESET = ("mcp_scans",)
+
+
 def reset_estate(owner: str) -> Dict[str, Any]:
-    state = est.seed_state()
-    save_estate(owner, state)
-    with get_db_context() as db:
-        db.query(PatchbotActivity).filter(PatchbotActivity.owner == owner).delete()
-        db.query(PatchbotChange).filter(PatchbotChange.owner == owner,
-                                        PatchbotChange.status.in_(("draft", "awaiting_approval", "approved"))) \
-            .update({"status": "withdrawn"}, synchronize_session=False)
-    return state
+    """The owner's estate back to its seeded, vulnerable state, under the owner lock
+    (a patch or a block committing at the same time cannot be half undone).
+
+    Returns ``{"state", "withdrawn", "blocks"}``: the new state, the changes the reset
+    withdrew (as they read afterwards) and the perimeter blocks it cleared, so the
+    caller can tell Splunk about each one. Scan results (``mcp_scans``) are kept."""
+    with owner_lock(owner):
+        with get_db_context() as db:
+            row = db.get(PatchbotEstate, owner)
+            old = dict(row.state) if row is not None and isinstance(row.state, dict) else {}
+        state = est.seed_state()
+        for key in _KEPT_ON_RESET:
+            if old.get(key):
+                state[key] = old[key]
+        save_estate(owner, state)
+        with get_db_context() as db:
+            db.query(PatchbotActivity).filter(PatchbotActivity.owner == owner).delete()
+            rows = db.query(PatchbotChange).filter(PatchbotChange.owner == owner,
+                                                   PatchbotChange.status.in_(OPEN_STATUSES)).all()
+            now = datetime.utcnow()
+            for r in rows:
+                r.status = "withdrawn"
+                r.updated_at = now
+            db.flush()
+            withdrawn = [_change_dict(r) for r in rows]
+    blocks = sorted((old.get("perimeter_blocks") or {}).values(), key=lambda r: r.get("blocked_at") or "")
+    return {"state": state, "withdrawn": withdrawn, "blocks": blocks}
 
 
 # --------------------------------------------------------------------------- activity
@@ -98,11 +122,19 @@ def list_activity(owner: str, *, finding_id: Optional[str] = None, kind: Optiona
 
 # --------------------------------------------------------------------------- changes
 
+#: A change that is not finished: it can still be approved or applied.
+OPEN_STATUSES = ("draft", "awaiting_approval", "approved")
+
+
 def _change_dict(r: PatchbotChange) -> Dict[str, Any]:
     iso = lambda d: (d.replace(microsecond=0).isoformat() + "Z") if d else None  # noqa: E731
     return {"id": r.id, "owner": r.owner, "requested_by": r.requested_by, "requester_role": r.requester_role,
             "status": r.status, "cve": r.cve, "finding_id": r.finding_id, "servers": list(r.servers or []),
             "environment": r.environment, "window_start": iso(r.window_start), "window_end": iso(r.window_end),
+            # An approved change whose window has closed: steer-outside-window refuses its production
+            # patches, and the next patch servers run replaces it (service.expire_passed_windows).
+            "window_expired": bool(r.status == "approved" and r.window_end is not None
+                                   and r.window_end < datetime.utcnow()),
             "plan": r.plan, "priority": r.priority, "investigation_id": r.investigation_id,
             "approver": r.approver, "approver_role": r.approver_role, "decided_at": iso(r.decided_at),
             "decision_note": r.decision_note, "created_at": iso(r.created_at), "updated_at": iso(r.updated_at),
@@ -136,6 +168,25 @@ def get_change(change_id: str) -> Optional[Dict[str, Any]]:
         return _change_dict(row) if row else None
 
 
+def transition(change_id: str, from_statuses: Any, **fields: Any) -> Optional[Dict[str, Any]]:
+    """Change a change only while its status is one of ``from_statuses``: one
+    ``UPDATE ... WHERE id = ? AND status IN (...)`` with a row-count check, so of two
+    racing decisions exactly one wins. Returns the updated change, or None when the
+    status had already moved on (or there is no such change)."""
+    froms = (from_statuses,) if isinstance(from_statuses, str) else tuple(from_statuses)
+    values = dict(fields)
+    values["updated_at"] = datetime.utcnow()
+    with get_db_context() as db:
+        n = db.query(PatchbotChange).filter(PatchbotChange.id == change_id,
+                                            PatchbotChange.status.in_(froms)) \
+            .update(values, synchronize_session=False)
+        if n != 1:
+            return None
+        db.expire_all()
+        row = db.get(PatchbotChange, change_id)
+        return _change_dict(row) if row else None
+
+
 def update_change(change_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
     with get_db_context() as db:
         row = db.get(PatchbotChange, change_id)
@@ -159,9 +210,37 @@ def list_changes(*, owner: Optional[str] = None, statuses: Optional[List[str]] =
         return [_change_dict(r) for r in q.order_by(PatchbotChange.created_at.desc()).limit(limit).all()]
 
 
-def open_change_for(owner: str, cve: str, environment: str = "production") -> Optional[Dict[str, Any]]:
-    """The newest change for this CVE that is not finished."""
-    for c in list_changes(owner=owner, statuses=["draft", "awaiting_approval", "approved"]):
-        if c["cve"] == cve and c["environment"] == environment:
-            return c
+def window_passed(change: Optional[Dict[str, Any]], now: Optional[datetime] = None) -> bool:
+    """An approved change whose change window has closed."""
+    if not change or change.get("status") != "approved" or not change.get("window_end"):
+        return False
+    try:
+        end = datetime.fromisoformat(str(change["window_end"]).replace("Z", ""))
+    except ValueError:
+        return False
+    return end < (now or datetime.utcnow())
+
+
+def open_changes(owner: str, cve: Optional[str] = None,
+                 environment: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Every unfinished change of this estate (for this CVE and environment), newest first."""
+    return [c for c in list_changes(owner=owner, statuses=list(OPEN_STATUSES))
+            if (cve is None or c["cve"] == cve) and (environment is None or c["environment"] == environment)]
+
+
+def open_change_for(owner: str, cve: str, environment: str = "production", *,
+                    covering: Optional[List[str]] = None,
+                    include_expired: bool = False) -> Optional[Dict[str, Any]]:
+    """The newest change for this CVE that is not finished.
+
+    An approved change whose window has passed does not count (the next patch servers
+    run replaces it) unless ``include_expired``: the Controls still see it, so a patch
+    under it is steered back to its window (steer-outside-window). With ``covering``,
+    only a change that lists every one of those servers counts."""
+    for c in open_changes(owner, cve, environment):
+        if not include_expired and window_passed(c):
+            continue
+        if covering and not set(covering) <= set(c.get("servers") or []):
+            continue
+        return c
     return None

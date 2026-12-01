@@ -101,6 +101,15 @@ def unblock(owner: str, ip: Any, *, reason: Optional[str] = None, requested_by: 
     return {"blocked": False, "rule": rule, "firewall": VENDOR_PRODUCT}
 
 
+def rule_removed_by_reset(owner: str, rule: Dict[str, Any]) -> None:
+    """A deny rule an estate reset cleared: the same ``block_rule_removed`` event an unblock
+    sends, marked ``requested_via=estate_reset``, so Splunk's view of the rules is not stale."""
+    if not rule.get("ip"):
+        return
+    _rule_event("block_rule_removed", owner, {**rule, "requested_by": "", "reason": "estate reset"},
+                blocked_at=rule.get("blocked_at"), action="allowed", requested_via="estate_reset")
+
+
 def list_blocks(owner: str) -> List[Dict[str, Any]]:
     return sorted(blocks(owner).values(), key=lambda r: r.get("blocked_at") or "")
 

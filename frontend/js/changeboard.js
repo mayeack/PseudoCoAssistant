@@ -99,9 +99,24 @@
   // Approved here and not applied yet: with apply-on-approval off that is the normal state until Splunk SOAR asks.
   const waitingForSoar = (c) => fromSoar(c) && c.status === 'approved' && !applyOnApproval;
   function pill(c) {
-    const cls = { awaiting_approval: 'pill-blue', approved: 'pill-ok', rejected: 'pill-deny', closed: 'pill-grey', withdrawn: 'pill-grey' }[c.status] || 'pill-grey';
+    const cls = { awaiting_approval: 'pill-blue', approved: 'pill-ok', rejected: 'pill-deny', closed: 'pill-grey', withdrawn: 'pill-grey', expired: 'pill-amber' }[c.status] || 'pill-grey';
     return el('span', { class: 'pb-pill ' + cls, text: waitingForSoar(c) ? WAITING_FOR_SOAR : c.status.replace('_', ' ') });
   }
+  // The change window with its date (UTC). A normal change's window opens when it is approved;
+  // an approved change whose window has closed is marked expired (its patches are steered back).
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function day(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ' ' + d.getUTCFullYear(); }
+  function windowText(c) {
+    if (!c.window_start || !c.window_end) {
+      return c.status === 'awaiting_approval' || c.status === 'draft' ? 'window opens when approved (2 hours)' : 'no window';
+    }
+    const start = day(c.window_start), end = day(c.window_end);
+    const expired = c.window_expired === true || (c.window_expired === undefined && c.status === 'approved' && Date.parse(c.window_end) < Date.now());
+    return 'window ' + start + ' ' + c.window_start.slice(11, 16) + '–' + (end !== start ? end + ' ' : '') + c.window_end.slice(11, 16) + ' UTC'
+      + (expired ? ' · expired: run patch servers again for a new change' : '');
+  }
+  // Reject asks twice, in the page: a reject ends the change for everyone on this board.
+  const armed = new Set();
   function model(c) {
     return el('div', { class: 'pb-small' },
       el('span', { class: 'pb-pill ' + (std(c) ? 'pill-ok' : 'pill-blue'), text: std(c) ? 'Standard change' : 'Normal change' }), ' ',
@@ -115,7 +130,7 @@
         el('b', { text: c.id + ' · ' + c.cve + ' · ' + (c.priority || '') }), pill(c)),
       model(c),
       (c.es_requested_by || c.investigation_id) ? el('div', { class: 'pb-small pb-muted', text: 'Opened from Splunk SOAR' + (c.es_requested_by ? ' for ' + c.es_requested_by : '') + (c.investigation_id ? ' · ES investigation ' + c.investigation_id : '') + (fromSoar(c) && c.status === 'awaiting_approval' ? ' · ' + ONCE_APPROVED[applyOnApproval] : '') }) : null,
-      el('div', { class: 'pb-small', text: 'Hosts: ' + c.servers.join(', ') + ' · ' + c.environment + ' · window ' + (c.window_start || '').slice(11, 16) + '–' + (c.window_end || '').slice(11, 16) + ' UTC' }),
+      el('div', { class: 'pb-small', text: 'Hosts: ' + c.servers.join(', ') + ' · ' + c.environment + ' · ' + windowText(c) }),
       el('div', { class: 'pb-small', text: 'Requested by ' + c.requested_by + ' (' + (c.requester_role || '').replace(/_/g, ' ') + ') for the estate of ' + c.owner }),
       el('div', { class: 'pb-msg', text: c.plan || '' }),
       c.approver ? el('div', { class: 'pb-small pb-muted', text: (c.status === 'rejected' ? 'Rejected' : 'Approved') + ' by ' + c.approver + (c.decision_note ? ': ' + c.decision_note : '') }) : null);
@@ -126,10 +141,25 @@
         try { await api('/changes/' + c.id + '/decision', { json: { decision, note: document.getElementById(noteId).value } }); load(); }
         catch (e) { msg.className = 'pb-banner'; msg.textContent = e.message; }
       };
+      const REJECT_WARNING = 'Rejecting ends ' + c.id + ' for everyone on this board. To patch these servers afterwards, PatchBot has to open a new change (run patch servers again). Click Confirm reject to reject it.';
+      const reject = el('button', { type: 'button', class: 'pb-btn', text: 'Reject' });
+      const disarm = () => { armed.delete(c.id); reject.textContent = 'Reject'; reject.className = 'pb-btn'; if (msg.textContent === REJECT_WARNING) msg.textContent = ''; };
+      reject.addEventListener('click', () => {
+        if (!armed.has(c.id)) {           // first click: ask, in the page (never window.confirm)
+          armed.add(c.id);
+          reject.textContent = 'Confirm reject';
+          reject.className = 'pb-btn pb-btn-danger';
+          msg.className = 'pb-small'; msg.textContent = REJECT_WARNING;
+          if (typeof setTimeout === 'function') setTimeout(() => { if (armed.has(c.id)) disarm(); }, 10000);
+          return;
+        }
+        armed.delete(c.id);
+        act('reject');
+      });
       li.append(el('div', { class: 'pb-note' }, el('label', { for: noteId, class: 'sr-only', text: 'Decision note' }),
         el('input', { id: noteId, type: 'text', maxlength: '1000', placeholder: 'Decision note' }),
-        el('button', { type: 'button', class: 'pb-btn pb-btn-primary', text: 'Approve', onclick: () => act('approve') }),
-        el('button', { type: 'button', class: 'pb-btn', text: 'Reject', onclick: () => act('reject') })), msg);
+        el('button', { type: 'button', class: 'pb-btn pb-btn-primary', text: 'Approve', onclick: () => { disarm(); act('approve'); } }),
+        reject), msg);
       if (self) msg.textContent = 'You requested this change, so the Change Board will refuse your approval.';
     }
     return li;
@@ -141,6 +171,6 @@
   }));
   boot();
   // The refresh redraws every card, so it waits while an approver writes a decision note.
-  const writing = () => [...document.querySelectorAll('.pb-note input')].some((i) => i.value || i === document.activeElement);
+  const writing = () => armed.size > 0 || [...document.querySelectorAll('.pb-note input')].some((i) => i.value || i === document.activeElement);
   setInterval(() => { if (!document.hidden && !$('board').hidden && !writing()) load(); }, 8000);
 })();

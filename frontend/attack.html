@@ -75,7 +75,7 @@
 </style>
 </head>
 <body>
-<header><b>PseudoCo Assistant · <span>Attack console</span></b><span class="dim note">Lab 1 · simulated</span></header>
+<header><b>PseudoCo Assistant · <span>Attack console</span></b><span class="dim note">simulated</span></header>
 <main>
   <nav class="tabs" role="tablist" aria-label="Attack console views">
     <button type="button" role="tab" id="tab-attack" aria-controls="panel-attack" aria-selected="true">Attack</button>
@@ -273,6 +273,16 @@
   // ------------------------------------------------------------------ attack
   const term = document.getElementById('term');
   const btn = document.getElementById('launch');
+  // This browser's id for the launch cooldown (one launch per 10 s per browser; the box
+  // never limits by address, because a room shares one).
+  let clientId = '';
+  try { clientId = localStorage.getItem('pb_attack_client') || ''; } catch (e) { clientId = ''; }
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) {
+    const bytes = new Uint8Array(12);
+    (window.crypto || window.msCrypto).getRandomValues(bytes);
+    clientId = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    try { localStorage.setItem('pb_attack_client', clientId); } catch (e) { /* the cookie fallback still keys it */ }
+  }
   function line(text, cls) { const s = document.createElement('span'); s.className = cls || ''; s.textContent = text + '\n'; term.append(s); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   btn.addEventListener('click', async () => {
@@ -282,8 +292,10 @@
     let data;
     try {
       const r = await fetch('/api/patchbot/attack/exploit', { method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ target }) });
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Attack-Client': clientId },
+        body: JSON.stringify({ target }) });
       data = await r.json();
+      if (r.status === 429) { line('# ' + ((data && data.detail) || 'Slow down: launch again in a few seconds.'), 'warn'); btn.disabled = false; return; }
       if (!r.ok) throw new Error((data && data.detail) || ('HTTP ' + r.status));
     } catch (e) { line('error: ' + e.message, 'bad'); btn.disabled = false; return; }
     if (data.inventory && data.inventory.full_read) line('# (the scheduled vulnerability scan ran first, so Splunk has the inventory)', 'dim');
