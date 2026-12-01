@@ -37,14 +37,25 @@
   <main id="board" class="pb-who" style="max-width:980px" hidden>
     <div class="pb-toggle" role="group" aria-label="Which changes">
       <button type="button" data-scope="awaiting" aria-pressed="true">Awaiting approval</button>
-      <button type="button" data-scope="mine" aria-pressed="false">My estate</button>
+      <button type="button" data-scope="estate" aria-pressed="false">Estate</button>
       <button type="button" data-scope="all" aria-pressed="false">All</button>
     </div>
     <p id="boardHelp" class="pb-muted pb-small"></p>
+    <section id="estate" aria-labelledby="estateTitle" hidden>
+      <h2 id="estateTitle" class="pb-h3">Shared estate</h2>
+      <p id="estateSummary" class="pb-muted pb-small"></p>
+      <div class="pb-card pb-tablewrap" style="padding:0 4px">
+        <table class="pb-table">
+          <thead><tr><th>Server</th><th>Exposure</th><th>Patch status</th><th>CVEs</th></tr></thead>
+          <tbody id="estateRows"></tbody>
+        </table>
+      </div>
+      <h2 class="pb-h3">Changes for this estate</h2>
+    </section>
     <ul id="changes" class="pb-rows"></ul>
     <p id="emptyChanges" class="pb-empty" hidden>No changes here.</p>
   </main>
   <script src="/static/js/pb-nav.js?v=2"></script>
-  <script src="/static/js/changeboard.js?v=7"></script>
+  <script src="/static/js/changeboard.js?v=8"></script>
 </body>
 </html>

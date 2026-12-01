@@ -579,6 +579,24 @@ check("standard patches carry the change model", any(
 st = soar.get(f"/api/patchbot/automation/changes/{nrm['change_id']}", headers=T).json() if nrm else {}
 check("change status: awaiting", st.get("status") == "awaiting_approval"
       and all(x["outcome"] == "awaiting_approval" for x in st.get("results") or []), st)
+# The Change Board's Estate tab (/changes?scope=estate): the shared estate's servers, then its changes.
+bd = sam.get("/api/patchbot/changes?scope=estate", headers=H).json()
+ev = bd.get("estate") or {}
+eby = {s["name"]: s for s in ev.get("servers") or []}
+check("Change Board estate: every server of the shared estate, for an approver",
+      ev.get("estate_owner") == "pseudoco" and set(eby) == set(est.HOSTS)
+      and all(s.get("patch_status") in ("patched", "partial", "unpatched") for s in eby.values()), ev)
+check("Change Board estate: non-production patched under the standard change, production waits on its change",
+      all("CVE-2021-41773" not in eby[h]["open_cves"] for h in ("web-dev-01", "web-stg-01"))
+      and all("CVE-2021-41773" in eby[h]["open_cves"] for h in ("web-prod-01", "web-prod-02"))
+      and nrm["change_id"] in [c["id"] for c in eby["web-prod-01"]["pending_changes"]],
+      {h: (eby[h]["open_cves"], eby[h]["pending_changes"]) for h in est.APPLIES["CVE-2021-41773"]})
+check("Change Board estate: the shared estate's changes only",
+      bd.get("changes") and all(c["owner"] == "pseudoco" for c in bd["changes"])
+      and nrm["change_id"] in {c["id"] for c in bd["changes"]}, [(c["id"], c["owner"]) for c in bd.get("changes") or []])
+check("Change Board estate: other tabs carry no estate",
+      "estate" not in sam.get("/api/patchbot/changes?scope=all", headers=H).json()
+      and "estate" not in sam.get("/api/patchbot/changes?scope=awaiting", headers=H).json())
 r = dana.post(f"/api/patchbot/changes/{nrm['change_id']}/decision", headers=H, json={"decision": "approve"})
 check("the requester cannot approve it", r.status_code >= 400, r.text[:200])
 r = sam.post(f"/api/patchbot/changes/{nrm['change_id']}/decision", headers=H, json={"decision": "approve", "note": "CAB ok"})
@@ -895,8 +913,9 @@ function node(tag) {
 }
 const me = { initiator: { username: 'sam.ortiz', role_label: 'Change Approver', auth_method: 'role_map' },
              duo_mode: false, personas: [] };
+function links(n) { return (n.tag === 'a' ? [n.attrs.href] : []).concat(...(n.kids || []).map(links)); }
 (async () => {
-  const out = {};
+  const out = {}, estates = {};
   for (const [name, answer] of Object.entries(scenarios)) {
     const byId = {};
     const ctx = {
@@ -917,8 +936,13 @@ const me = { initiator: { username: 'sam.ortiz', role_label: 'Change Approver', 
       out[name][card.attrs.id.slice(4)] = { status: card.kids[0].kids[1].textContent,
                                             soar: soar ? soar.textContent : null };
     }
+    const rows = (byId.estateRows || { kids: [] }).kids;
+    estates[name] = { hidden: !!(byId.estate && byId.estate.hidden),
+                      title: byId.estateTitle ? byId.estateTitle.textContent : null,
+                      summary: byId.estateSummary ? byId.estateSummary.textContent : null,
+                      rows: rows.map((tr) => ({ cells: tr.kids.map((td) => td.textContent), links: links(tr) })) };
   }
-  console.log(JSON.stringify(out));
+  console.log(JSON.stringify({ cards: out, estates }));
 })().catch((e) => { console.error(e && e.stack || e); process.exit(2); });
 """
 
@@ -956,9 +980,27 @@ _board_rows = [
     _board_change("CHG-4", "approved", auto_execute=False, es_requested_by=None, investigation_id=None),
     _board_change("CHG-5", "approved", change_model="standard", template="SC-APACHE-SEC", environment="non-production"),
 ]
-_cards = _board_cards({"on": {"apply_on_approval": True, "changes": _board_rows},
+def _board_server(name, status, cves, *, exposed=False, pending=()):
+    return {"name": name, "environment": "production", "role": "web", "os": "RHEL 9", "purpose": "Web server",
+            "publicly_exposed": exposed, "compensating_control": None, "patch_status": status,
+            "open_cves": [c for c, is_open in cves if is_open],
+            "cves": [{"cve": c, "short": c, "package": "httpd", "installed_version": "2.4.49",
+                      "fixed_version": "2.4.51", "open": is_open} for c, is_open in cves],
+            "pending_changes": [{"id": i, "status": s, "cve": "CVE-2021-41773"} for i, s in pending]}
+
+
+_board_estate = {"estate_owner": "pseudoco", "totals": {"servers": 4, "patched": 2, "partial": 1, "unpatched": 1, "open_cves": 2},
+                 "servers": [
+                     _board_server("web-prod-01", "partial", [("CVE-2021-41773", False), ("CVE-2021-3156", True)],
+                                   exposed=True, pending=[("CHG-1", "awaiting_approval")]),
+                     _board_server("web-dev-01", "patched", [("CVE-2021-41773", False)]),
+                     _board_server("dc-prod-01", "unpatched", [("CVE-2020-1472", True)]),
+                     _board_server("mon-prod-01", "patched", [])]}
+_board = _board_cards({"on": {"apply_on_approval": True, "changes": _board_rows},
                        "off": {"apply_on_approval": False, "changes": _board_rows},
-                       "older_server": {"changes": _board_rows}})
+                       "older_server": {"changes": _board_rows},
+                       "estate": {"apply_on_approval": True, "changes": _board_rows[:1], "estate": _board_estate}})
+_cards = _board and _board["cards"]
 if _cards is not None:
     on, off, older = _cards["on"], _cards["off"], _cards["older_server"]
     check("setting on: a normal change awaiting approval says PatchBot runs it once approved",
@@ -975,6 +1017,36 @@ if _cards is not None:
           off["CHG-4"]["status"] == "approved" and off["CHG-4"]["soar"] is None and off["CHG-5"]["status"] == "approved",
           off)
     check("a server that does not send the setting draws as today", older == on, older)
+
+    print("Change Board: the Estate tab draws the shared estate's servers")
+    _estates = _board["estates"]
+    check("tabs without an estate hide the server table",
+          all(_estates[n]["hidden"] for n in ("on", "off", "older_server")), _estates)
+    _e = _estates["estate"]
+    check("estate: shown, named and summed",
+          not _e["hidden"] and _e["title"] == "Shared estate · pseudoco"
+          and _e["summary"] == "The servers Splunk SOAR patches: 4 servers, 2 fully patched, 2 need patching, 2 open CVEs.", _e)
+    _r = [row["cells"] for row in _e["rows"]]
+    check("estate: one row per server, in order", [c[0].split("Web server")[0] for c in _r]
+          == ["web-prod-01", "web-dev-01", "dc-prod-01", "mon-prod-01"], _r)
+    check("estate: partly patched, internet-facing, with its open change linked to its card",
+          _r[0][1] == "Internet-facing" and "Partly patched" in _r[0][2] and "1 of 2 CVEs open" in _r[0][2]
+          and "CHG-1 awaiting approval" in _r[0][2] and _r[0][3] == "CVE-2021-41773CVE-2021-3156"
+          and _e["rows"][0]["links"] == ["#chg-CHG-1"], _e["rows"][0])
+    check("estate: patched, unpatched and CVE-free servers",
+          _r[1][2].startswith("Patched") and "1 CVE fixed" in _r[1][2] and _r[1][1] == "Internal"
+          and _r[2][2].startswith("Unpatched") and "1 of 1 CVE open" in _r[2][2]
+          and _r[3][2].startswith("Patched") and "no known CVEs" in _r[3][2] and _r[3][3] == "none", _r)
+    check("estate: the estate's changes still draw below it", list(_cards["estate"]) == ["CHG-1"], _cards["estate"])
+
+print("Change Board tabs")
+_html = (_front / "changeboard.html").read_text()
+check("changeboard.html: Awaiting approval, Estate and All tabs",
+      all(f'data-scope="{s}"' in _html for s in ("awaiting", "estate", "all"))
+      and 'data-scope="mine"' not in _html and "My estate" not in _html)
+check("changeboard.html: the server table sits above the change list",
+      'id="estateRows"' in _html and _html.index('id="estate"') < _html.index('id="changes"'))
+check("changeboard.js: estate rows are built with textContent, never innerHTML", "innerHTML" not in _board_js)
 
 print("Attack console tabs")
 _html = (_front / "attack.html").read_text()
