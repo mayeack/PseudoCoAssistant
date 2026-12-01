@@ -120,8 +120,9 @@ check("no code in source (no SETTINGS_ACCESS_CODE constant, no old code)",
 
 
 class _Req:
-    def __init__(self, cookie=""):
+    def __init__(self, cookie="", header=None):
         self.cookies = {settings_gate.COOKIE_NAME: cookie} if cookie else {}
+        self.headers = {settings_gate.HEADER_NAME: header} if header is not None else {}
 
 
 saved = settings.settings_access_code
@@ -152,6 +153,69 @@ finally:
 
 check("SETTINGS_ACCESS_CODE is one of the log-redaction secrets",
       "settings_access_code" in redaction.SECRET_SETTINGS)
+check("the X-Settings-Code header is a redacted credential header",
+      "x-settings-code" in redaction.SENSITIVE_HEADERS)
+
+print("backend/middleware/settings_gate.py: the credential routes (D-01 A, 4.28.0)")
+import logging  # noqa: E402
+
+from fastapi import HTTPException  # noqa: E402
+
+saved = settings.settings_access_code
+try:
+    settings.settings_access_code = code1
+    check("the header name is X-Settings-Code", settings_gate.HEADER_NAME == "X-Settings-Code")
+    check("the code in the header opens the credential routes",
+          settings_gate.header_has_settings_access(_Req(header=code1))
+          and settings_gate.request_has_settings_access(_Req(header=code1))
+          and settings_gate.credentials_open(_Req(header=code1)))
+    check("...and so does the md_settings cookie",
+          settings_gate.credentials_open(_Req(cookie=settings_gate.session_token())))
+    check("a wrong, empty, other-host or non-ASCII header does not",
+          not any(settings_gate.credentials_open(_Req(header=h))
+                  for h in (code2, "", code1.lower(), code1 + "x", "café", settings_gate.session_token())))
+    check("the room key alone (no cookie, no header) does not", not settings_gate.credentials_open(_Req()))
+    check("the header does not open the AI Trust Console (its guard reads the cookie only)",
+          not settings_gate.has_settings_access(_Req(header=code1)))
+    try:
+        settings_gate.require_settings_access(_Req())
+        raised = None
+    except HTTPException as exc:
+        raised = exc
+    check("require_settings_access: 403 whose detail names the X-Settings-Code header",
+          raised is not None and raised.status_code == 403 and "X-Settings-Code" in raised.detail
+          and code1 not in raised.detail, str(raised and raised.detail))
+    check("require_settings_access passes with the header", settings_gate.require_settings_access(_Req(header=code1)) is None)
+
+    settings.settings_access_code = ""
+    check("no code on the host: the credential routes stay on the room key",
+          settings_gate.credentials_open(_Req()) and settings_gate.require_settings_access(_Req()) is None)
+    check("no code on the host: no header value opens Settings itself",
+          not settings_gate.header_has_settings_access(_Req(header="")) and not settings_gate.header_has_settings_access(_Req(header="x" * 24)))
+
+    class _Cap(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    cap = _Cap()
+    gate_log = logging.getLogger("backend.middleware.settings_gate")
+    gate_log.addHandler(cap)
+    try:
+        warned_unset = settings_gate.warn_if_unconfigured()
+        settings.settings_access_code = code1
+        warned_set = settings_gate.warn_if_unconfigured()
+    finally:
+        gate_log.removeHandler(cap)
+    check("startup: one warning on a host without a code, none with one",
+          warned_unset is True and warned_set is False and len(cap.records) == 1
+          and cap.records[0].levelno == logging.WARNING and "/api/hec" in cap.records[0].getMessage(),
+          str([r.getMessage() for r in cap.records]))
+finally:
+    settings.settings_access_code = saved
 
 print()
 if _failures:

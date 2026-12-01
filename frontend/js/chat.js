@@ -467,6 +467,16 @@ function applyPatchbotPages(enabled) {
 // Show the facilitator's AI Trust Console in the theme picker only when this
 // browser may open it (GET /api/server-info trust_console): the server says
 // true only to a browser that unlocked Settings, on a host with a console.
+// Provider / Model / Static emission change the model for the whole box, so
+// the header shows them only to a browser with Settings access (GET
+// /api/server-info settings_access: it unlocked Settings, or the host has no
+// Settings code). Hidden by default, and hidden again if access goes.
+function applyLlmControls(enabled) {
+    const row = document.getElementById('llmControls');
+    if (!row) return;
+    row.classList.toggle('hidden', !enabled);
+}
+
 function applyFacilitatorPages(enabled) {
     const group = document.getElementById('themeFacilitator');
     if (!group) return;
@@ -681,6 +691,7 @@ async function refreshServerInfo() {
         applyAttachmentGate();
         applyPatchbotPages(data.patchbot_enabled === true);
         applyFacilitatorPages(data.trust_console === true);
+        applyLlmControls(data.settings_access === true);
         // Every poll, not only when /api/identity/me is asked: once the gate
         // closes nothing asks it any more, and the link must still go.
         renderSigninLink();

@@ -14,6 +14,7 @@ from backend.middleware.request_logging import RequestLoggingMiddleware
 from backend.middleware.access_key import AccessKeyMiddleware
 from backend.middleware.body_limit import ChatBodyLimitMiddleware
 from backend.middleware.identity import IdentityMiddleware
+from backend.middleware import settings_gate
 from backend.middleware.settings_gate import has_settings_access
 from backend.routers import chat, admin, auth, settings as settings_routes, incident, spray, toolguard, analytics, appointments, attachments, identity_auth
 from backend.routers import patchbot as patchbot_routes
@@ -33,12 +34,21 @@ logger = logging.getLogger(__name__)
 # settings.otel_enabled). Must run before the agentic graph is first invoked.
 otel.init_telemetry(settings)
 
-# Create FastAPI app
+# Create FastAPI app.
+#
+# The interactive API pages (/docs, /redoc) and /openapi.json are off on a host
+# with an ACCESS_KEY (SEC-24): every access-code holder could otherwise list
+# every route and drive it with "Try it out". Local development (no key) keeps
+# them. The key is read once, here: it changes only with a restart.
+_API_DOCS = not settings.access_key
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description="Medical guidance application with comprehensive AI governance logging",
-    debug=settings.debug
+    debug=settings.debug,
+    docs_url="/docs" if _API_DOCS else None,
+    redoc_url="/redoc" if _API_DOCS else None,
+    openapi_url="/openapi.json" if _API_DOCS else None,
 )
 
 # CORS middleware.
@@ -149,6 +159,13 @@ def _prewarm_llm_stack() -> None:
 async def startup_event():
     logger.info(f"Starting {settings.app_name} v{settings.app_version}")
     logger.info(f"Environment: {settings.environment}")
+    # A published host (PUBLIC_BASE_URL) without an ACCESS_KEY refuses every
+    # request (backend/middleware/access_key.py, SEC-19); say why, once.
+    from backend.middleware import access_key as access_key_mw
+    if access_key_mw.published_without_key():
+        logger.error(access_key_mw.PUBLISHED_WITHOUT_KEY_MESSAGE)
+    # No Settings code: the credential routes stay on the room key (D-01 A).
+    settings_gate.warn_if_unconfigured()
 
     try:
         init_db()
@@ -163,8 +180,10 @@ async def startup_event():
         from backend import settings_store
         from backend.logging.governance_logger import governance_logger
         from backend.hec.runtime import hec_runtime
-        app_cfg = settings_store.load()
-        governance_logger.set_logs_directory(app_cfg.get("logs_directory", "logs"))
+        settings_store.load()
+        # Only a folder inside logs/ (a value stored before 4.28.0 may point
+        # elsewhere, such as the /static folder: SEC-06).
+        governance_logger.set_logs_directory(settings_store.get_logs_directory())
         hec_runtime.configure(settings_store.all_configs())
         from backend.model_emitter import model_emitter
         _em = settings_store.get_emit_model()
@@ -298,6 +317,10 @@ async def root(request: Request):
 # Serve frontend (if running in production mode)
 try:
     frontend_dir = Path(__file__).parent.parent / "frontend"
+    # Pages served only by a gated route, never by the /static mount below
+    # (frontend/ is mounted there whole). The Settings page lives here so that
+    # /settings-ui, behind the Settings code, is its only door (SEC-21).
+    pages_dir = Path(__file__).parent / "pages"
     if frontend_dir.exists():
         app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
 
@@ -329,9 +352,10 @@ try:
             if not has_settings_access(request):
                 return RedirectResponse(url="/settings-login?next=/settings-ui",
                                         status_code=303)
-            settings_file = frontend_dir / "settings.html"
+            settings_file = pages_dir / "settings.html"
             if settings_file.exists():
-                return settings_file.read_text()
+                return HTMLResponse(settings_file.read_text(encoding="utf-8"),
+                                    headers={"Cache-Control": "no-store"})
             return "<h1>Settings UI not found</h1>"
 
         @app.get("/appointments-ui", response_class=HTMLResponse)

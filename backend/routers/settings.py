@@ -2,6 +2,13 @@
 
 Auto-gated by the access-key middleware (not in PUBLIC_PATHS). Tokens are
 accepted on write but never returned — reads surface only token_present/last4.
+
+The credential routes also need Settings access on a host with a Settings code
+(``settings_gate.require_settings_access``, docs/settings-code.md): the
+md_settings cookie or the ``X-Settings-Code`` header. They are PUT /settings,
+PUT /settings/integration-creds, PUT /settings/provider-creds, a PUT
+/settings/ai-provider that carries ``fields``, and every /hec/* route, reads
+included. Everything the chat page drives stays on the room key.
 """
 from __future__ import annotations
 
@@ -9,16 +16,20 @@ import asyncio
 import socket
 from typing import Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from backend import settings_store
 from backend.config import settings
 from backend.hec.runtime import hec_runtime
+from backend.middleware import settings_gate
 from backend.model_emitter import MODEL_CHOICES, model_emitter
 from backend.trust_console import guard as trust_console_guard
 
 router = APIRouter(prefix="/api", tags=["settings"])
+
+#: The credential routes: Settings access on a host with a Settings code.
+_SETTINGS_ACCESS = [Depends(settings_gate.require_settings_access)]
 
 
 # ---------------------------------------------------------------------------
@@ -67,9 +78,12 @@ async def get_settings():
     return {"logs_directory": settings_store.get_logs_directory()}
 
 
-@router.put("/settings")
+@router.put("/settings", dependencies=_SETTINGS_ACCESS)
 async def update_settings(body: LogsSettings):
-    path = settings_store.set_logs_directory(body.logs_directory)
+    try:
+        path = settings_store.set_logs_directory(body.logs_directory)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return {"logs_directory": path}
 
 
@@ -129,9 +143,14 @@ async def get_ai_provider():
 
 
 @router.put("/settings/ai-provider")
-async def update_ai_provider(body: AiProviderSettings):
+async def update_ai_provider(body: AiProviderSettings, request: Request):
     from backend import model_catalog
 
+    # Switching provider / model stays on the room key (the chat page's
+    # dropdowns and the presenter scripts). Credential fields are the
+    # provider-creds route's business and need Settings access, like it.
+    if body.fields:
+        settings_gate.require_settings_access(request)
     provider = body.provider.strip().lower()
     if provider not in settings_store.AI_PROVIDER_CHOICES:
         raise HTTPException(
@@ -165,7 +184,7 @@ class ProviderCredsSettings(BaseModel):
     fields: Dict[str, str] = Field(default_factory=dict)
 
 
-@router.put("/settings/provider-creds")
+@router.put("/settings/provider-creds", dependencies=_SETTINGS_ACCESS)
 async def update_provider_creds(body: ProviderCredsSettings):
     """Update one provider's access creds (API key / base URL / region) WITHOUT
     changing the active provider — unlike PUT /settings/ai-provider, which also
@@ -181,7 +200,10 @@ async def update_provider_creds(body: ProviderCredsSettings):
             status_code=422,
             detail=f"unknown provider: {provider}. Valid: {', '.join(settings_store.AI_PROVIDER_CHOICES)}",
         )
-    settings_store.set_provider_creds(provider, body.fields or {})
+    try:
+        settings_store.set_provider_creds(provider, body.fields or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     await asyncio.to_thread(model_catalog.refresh)
     return _provider_payload()
 
@@ -269,7 +291,7 @@ async def get_integrations():
     return {"integrations": settings_store.get_integration_fields()}
 
 
-@router.put("/settings/integration-creds")
+@router.put("/settings/integration-creds", dependencies=_SETTINGS_ACCESS)
 async def update_integration_creds(body: IntegrationCredsSettings):
     """Update one integration's credentials + identity fields.
 
@@ -309,21 +331,23 @@ async def update_emit_model(body: EmitModelSettings):
 
 
 # ---------------------------------------------------------------------------
-# HEC destinations
+# HEC destinations (every route, reads included, needs Settings access on a
+# host with a Settings code: the reads list URLs and token_last4, and /test
+# sends the stored token)
 # ---------------------------------------------------------------------------
-@router.get("/hec/destinations")
+@router.get("/hec/destinations", dependencies=_SETTINGS_ACCESS)
 async def list_hec_destinations():
     return {"destinations": [settings_store.mask(d) for d in settings_store.list_destinations()]}
 
 
-@router.post("/hec/destinations")
+@router.post("/hec/destinations", dependencies=_SETTINGS_ACCESS)
 async def create_hec_destination(body: HECDestinationWrite):
     record = settings_store.add_destination(body.model_dump(exclude_unset=True))
     await settings_store.reconfigure_hec()
     return settings_store.mask(record)
 
 
-@router.get("/hec/destinations/{dest_id}")
+@router.get("/hec/destinations/{dest_id}", dependencies=_SETTINGS_ACCESS)
 async def get_hec_destination(dest_id: str):
     dest = settings_store.get_destination(dest_id)
     if dest is None:
@@ -331,16 +355,19 @@ async def get_hec_destination(dest_id: str):
     return settings_store.mask(dest)
 
 
-@router.put("/hec/destinations/{dest_id}")
+@router.put("/hec/destinations/{dest_id}", dependencies=_SETTINGS_ACCESS)
 async def update_hec_destination(dest_id: str, body: HECDestinationWrite):
-    record = settings_store.update_destination(dest_id, body.model_dump(exclude_unset=True))
+    try:
+        record = settings_store.update_destination(dest_id, body.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     if record is None:
         raise HTTPException(status_code=404, detail="destination not found")
     await settings_store.reconfigure_hec()
     return settings_store.mask(record)
 
 
-@router.delete("/hec/destinations/{dest_id}")
+@router.delete("/hec/destinations/{dest_id}", dependencies=_SETTINGS_ACCESS)
 async def delete_hec_destination(dest_id: str):
     if not settings_store.delete_destination(dest_id):
         raise HTTPException(status_code=404, detail="destination not found")
@@ -348,7 +375,7 @@ async def delete_hec_destination(dest_id: str):
     return {"removed": True, "id": dest_id}
 
 
-@router.post("/hec/destinations/{dest_id}/test")
+@router.post("/hec/destinations/{dest_id}/test", dependencies=_SETTINGS_ACCESS)
 async def test_hec_destination(dest_id: str):
     dest = settings_store.get_destination(dest_id)
     if dest is None:
@@ -365,12 +392,12 @@ async def test_hec_destination(dest_id: str):
 # ---------------------------------------------------------------------------
 # Live forwarder stats
 # ---------------------------------------------------------------------------
-@router.get("/hec/stats")
+@router.get("/hec/stats", dependencies=_SETTINGS_ACCESS)
 async def hec_stats():
     return {"destinations": [vars(s) for s in hec_runtime.stats()]}
 
 
-@router.get("/hec/stats/{dest_id}")
+@router.get("/hec/stats/{dest_id}", dependencies=_SETTINGS_ACCESS)
 async def hec_stats_for(dest_id: str):
     snap = hec_runtime.stats_for(dest_id)
     if snap is None:
@@ -423,6 +450,12 @@ def _server_info(request: Optional[Request] = None) -> dict:
         # like identity_session: every other browser is told false, so the
         # picker and the Settings link never offer it a page it cannot open.
         "trust_console": trust_console_guard.reachable(request),
+        # Settings access (docs/settings-code.md): true for a browser that
+        # unlocked Settings, and on a host with no Settings code (where the
+        # credential routes stay on the room key). Per request, like
+        # trust_console. The chat page shows its Provider, Model and Static
+        # emission dropdowns only while this is true.
+        "settings_access": settings_gate.credentials_open(request) if request is not None else False,
     }
 
 

@@ -467,7 +467,7 @@ check("the picker lists the console in its own group, hidden until the server al
 check("the group sits after the PatchBot pages", INDEX.index('id="themePages"') < INDEX.index('id="themeFacilitator"'))
 check("the group follows server-info trust_console",
       "applyFacilitatorPages(data.trust_console === true)" in CHAT_JS and "getElementById('themeFacilitator')" in CHAT_JS)
-SETTINGS_HTML = (ROOT / "frontend" / "settings.html").read_text()
+SETTINGS_HTML = (ROOT / "backend" / "pages" / "settings.html").read_text()
 SETTINGS_JS = (ROOT / "frontend" / "js" / "settings.js").read_text()
 _header = SETTINGS_HTML[SETTINGS_HTML.index('href="/settings-logout"'):]
 _header = _header[:_header.index("</div>")]

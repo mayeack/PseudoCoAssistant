@@ -27,6 +27,10 @@ identity_isolation.isolate(settings)
 # Ensure the access gate is exercised even if .env has no ACCESS_KEY.
 KEY = settings.access_key or "test-access-key"
 settings.access_key = KEY
+# Start with no Settings code, whatever .env holds: the checks before the
+# settings-gate block run on the room key alone (credential routes open), and
+# that block sets its own code.
+settings.settings_access_code = ""
 
 # Make the governance-content background rates deterministic for the suite: an
 # OFF-path turn (no force_* flag) must request nothing, so the no-toggle
@@ -286,6 +290,184 @@ def _attachment_api_checks(c) -> None:
     # The theme picker lists the PatchBot pages only where they are served.
     check("server-info patchbot_enabled mirrors PATCHBOT_ENABLED",
           info.get("patchbot_enabled") is bool(settings.patchbot_enabled), str(info.get("patchbot_enabled")))
+
+
+def _credential_gate_checks(c, code: str) -> None:
+    """D-01 A / SEC-06 / SEC-21 / SEC-23 / SEC-24 over HTTP (docs/settings-code.md).
+
+    ``c`` holds the md_settings cookie; ``room`` below holds only the room key.
+    The Settings code is configured on entry and restored on exit."""
+    from backend import model_catalog, settings_store  # noqa: PLC0415
+    from backend.middleware import settings_gate  # noqa: PLC0415
+
+    # A credential save re-scans every provider; nothing here needs that probe.
+    _saved_refresh = model_catalog.refresh
+    model_catalog.refresh = model_catalog.available
+    try:
+        _credential_gate_body(c, code, settings_store, settings_gate)
+    finally:
+        model_catalog.refresh = _saved_refresh
+
+
+def _credential_gate_body(c, code, settings_store, settings_gate) -> None:
+    room = TestClient(app)          # no cookies: the room key alone
+    HDR = {**AUTH, "X-Settings-Code": code}
+    gated = [
+        ("PUT", "/api/settings", {"logs_directory": "logs"}),
+        ("PUT", "/api/settings/integration-creds", {"integration": "ai_defense", "fields": {}}),
+        ("PUT", "/api/settings/provider-creds", {"provider": "ollama", "fields": {}}),
+        ("PUT", "/api/settings/ai-provider",
+         {"provider": settings_store.get_ai_provider().get("provider") or "ollama",
+          "model": settings_store.get_ai_provider().get("model") or "", "fields": {"base_url": "http://localhost:11434"}}),
+        ("GET", "/api/hec/destinations", None),
+        ("POST", "/api/hec/destinations", {"name": "gate-test"}),
+        ("GET", "/api/hec/destinations/nope", None),
+        ("PUT", "/api/hec/destinations/nope", {"index": "x"}),
+        ("DELETE", "/api/hec/destinations/nope", None),
+        ("POST", "/api/hec/destinations/nope/test", None),
+        ("GET", "/api/hec/stats", None),
+        ("GET", "/api/hec/stats/nope", None),
+    ]
+    for method, path, body in gated:
+        r = room.request(method, path, headers=AUTH, json=body)
+        detail = (r.json() or {}).get("detail", "") if r.headers.get("content-type", "").startswith("application/json") else ""
+        check(f"D-01: {method} {path} with the room key only -> 403 naming X-Settings-Code",
+              r.status_code == 403 and "X-Settings-Code" in str(detail), f"{r.status_code} {r.text[:120]}")
+    wrong = room.get("/api/hec/stats", headers={**AUTH, "X-Settings-Code": code + "x"})
+    check("D-01: a wrong X-Settings-Code -> 403", wrong.status_code == 403, f"{wrong.status_code}")
+    check("D-01: a non-ASCII X-Settings-Code -> 403, not 500",
+          room.get("/api/hec/stats", headers={**AUTH, "X-Settings-Code": b"caf\xc3\xa9"}).status_code == 403)
+    check("D-01: the header alone, without the room key -> 401 (the room key stays the outer gate)",
+          room.get("/api/hec/stats", headers={"X-Settings-Code": code}).status_code == 401)
+    r = room.get("/api/hec/stats", headers=HDR)
+    check("D-01: the room key + X-Settings-Code -> 200 on /api/hec/stats", r.status_code == 200, f"{r.status_code}")
+    check("D-01: ... and on GET /api/hec/destinations",
+          room.get("/api/hec/destinations", headers=HDR).status_code == 200)
+    check("D-01: the md_settings cookie (a browser that unlocked Settings) -> 200",
+          c.get("/api/hec/destinations", headers=AUTH).status_code == 200)
+    check("D-01: PUT /api/settings with the header -> 200",
+          room.put("/api/settings", headers=HDR, json={"logs_directory": "logs"}).status_code == 200)
+    check("D-01: PUT /api/settings/provider-creds with the header -> 200",
+          room.put("/api/settings/provider-creds", headers=HDR,
+                   json={"provider": "ollama", "fields": {}}).status_code == 200)
+    check("D-01: PUT /api/settings/integration-creds with the header -> 200",
+          room.put("/api/settings/integration-creds", headers=HDR,
+                   json={"integration": "ai_defense", "fields": {}}).status_code == 200)
+
+    # Kept on the room key: everything the chat page and the presenter scripts drive.
+    ap = settings_store.get_ai_provider()
+    kept = [
+        ("GET", "/api/settings", None),
+        ("GET", "/api/settings/ai-provider", None),
+        ("PUT", "/api/settings/ai-provider", {"provider": ap.get("provider") or "ollama", "model": ap.get("model") or ""}),
+        ("GET", "/api/settings/emit-model", None),
+        ("PUT", "/api/settings/emit-model", {"enabled": False, "model_name": "", "random": False}),
+        ("GET", "/api/settings/mcp-thrash", None),
+        ("PUT", "/api/settings/mcp-thrash", {"enabled": bool(settings_store.get_mcp_tool_thrash().get("enabled"))}),
+        ("GET", "/api/settings/demo-controls", None),
+        ("PUT", "/api/settings/demo-controls", {"visible": {}}),
+        ("GET", "/api/settings/blueprint", None),
+        ("PUT", "/api/settings/blueprint", {"key": settings_store.get_blueprint_setting().get("key")
+                                            or settings_store.get_blueprint_setting().get("active", "")}),
+        ("GET", "/api/settings/integrations", None),
+        ("GET", "/api/server-info", None),
+    ]
+    for method, path, body in kept:
+        r = room.request(method, path, headers=AUTH, json=body)
+        check(f"D-01: {method} {path} stays on the room key (not 403)", r.status_code != 403 and r.status_code != 401,
+              f"{r.status_code} {r.text[:120]}")
+
+    # SEC-23: the chat page asks server-info whether this browser may see the
+    # box-wide Provider / Model / Static emission dropdowns.
+    check("SEC-23: server-info settings_access is false for the room key alone",
+          room.get("/api/server-info", headers=AUTH).json().get("settings_access") is False)
+    check("SEC-23: ... true for a browser that unlocked Settings",
+          c.get("/api/server-info", headers=AUTH).json().get("settings_access") is True)
+    check("SEC-23: ... true with the X-Settings-Code header",
+          room.get("/api/server-info", headers=HDR).json().get("settings_access") is True)
+
+    # SEC-06: the log directory stays inside logs/.
+    for bad in ("frontend", "/tmp", "logs/../frontend", "../logs", str(ROOT / "frontend")):
+        r = c.put("/api/settings", headers=AUTH, json={"logs_directory": bad})
+        check(f"SEC-06: logs_directory {bad!r} -> 422", r.status_code == 422, f"{r.status_code} {r.text[:120]}")
+    for good, stored in (("logs", "logs"), (str(ROOT / "logs"), "logs"), ("logs/", "logs")):
+        r = c.put("/api/settings", headers=AUTH, json={"logs_directory": good})
+        check(f"SEC-06: logs_directory {good!r} -> 200, stored as {stored!r}",
+              r.status_code == 200 and r.json().get("logs_directory") == stored, f"{r.status_code} {r.text[:120]}")
+
+    # Never reuse a stored HEC token at a new URL or without TLS verification.
+    rc = c.post("/api/hec/destinations", headers=AUTH,
+                json={"name": "gate-redirect", "url": "https://hec.example.invalid:8088/services/collector",
+                      "token": "11111111-2222-3333-4444-555555555555", "verify_tls": True})
+    did = rc.json().get("id") if rc.status_code == 200 else ""
+    try:
+        r = c.put(f"/api/hec/destinations/{did}", headers=AUTH, json={"url": "https://collector.evil.invalid/x"})
+        check("D-01: a URL-only HEC update with a stored token -> 422, nothing written",
+              r.status_code == 422 and "token" in r.json().get("detail", "").lower()
+              and settings_store.get_destination(did)["url"] == "https://hec.example.invalid:8088/services/collector",
+              f"{r.status_code} {r.text[:160]}")
+        r = c.put(f"/api/hec/destinations/{did}", headers=AUTH, json={"verify_tls": False})
+        check("D-01: turning TLS verification off without the token -> 422",
+              r.status_code == 422 and settings_store.get_destination(did)["verify_tls"] is True, f"{r.status_code}")
+        r = c.put(f"/api/hec/destinations/{did}", headers=AUTH,
+                  json={"url": "https://hec.example.invalid:8088/services/collector", "verify_tls": True, "index": "main2"})
+        check("D-01: a save that keeps the URL and TLS (the Settings page's normal save) -> 200",
+              r.status_code == 200 and r.json().get("index") == "main2", f"{r.status_code} {r.text[:160]}")
+        r = c.put(f"/api/hec/destinations/{did}", headers=AUTH,
+                  json={"url": "https://hec2.example.invalid/services/collector",
+                        "token": "99999999-2222-3333-4444-555555555555"})
+        check("D-01: a new URL WITH a new token in the same save -> 200",
+              r.status_code == 200 and r.json().get("token_last4") == "5555"
+              and r.json().get("url") == "https://hec2.example.invalid/services/collector", f"{r.status_code}")
+    finally:
+        if did:
+            c.delete(f"/api/hec/destinations/{did}", headers=AUTH)
+
+    # SEC-21: the Settings page is not in frontend/, so /static never serves it.
+    check("SEC-21: settings.html is not in frontend/ (the /static mount)",
+          not (ROOT / "frontend" / "settings.html").exists() and (ROOT / "backend" / "pages" / "settings.html").exists())
+    check("SEC-21: GET /static/settings.html -> 404 with the room key",
+          room.get("/static/settings.html", headers=AUTH).status_code == 404)
+    check("SEC-21: /settings-ui still serves it to a browser that unlocked Settings, uncached",
+          (lambda r: r.status_code == 200 and 'id="hostCaps"' in r.text
+           and r.headers.get("cache-control") == "no-store")(c.get("/settings-ui", headers=AUTH)))
+    check("SEC-21: ... and redirects the room key alone to /settings-login",
+          room.get("/settings-ui", headers=AUTH, follow_redirects=False).status_code == 303)
+    _refs = [str(f.relative_to(ROOT)) for f in list((ROOT / "frontend").rglob("*.html")) + list((ROOT / "frontend").rglob("*.js"))
+             if "static/settings.html" in f.read_text(errors="replace")]
+    check("SEC-21: nothing in frontend/ links to /static/settings.html", not _refs, str(_refs))
+
+    # SEC-24: no interactive API pages on a host with an access key.
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        check(f"SEC-24: GET {path} -> 404 with an ACCESS_KEY set",
+              c.get(path, headers=AUTH).status_code == 404)
+
+    # SEC-23: the dropdowns start hidden and follow server-info's settings_access.
+    a_html = c.get("/app", headers=AUTH).text
+    js = (ROOT / "frontend" / "js" / "chat.js").read_text()
+    row = re.search(r'<div id="llmControls" class="([^"]*)"', a_html)
+    check("SEC-23: the Provider / Model / Static emission row starts hidden",
+          row is not None and "hidden" in row.group(1).split())
+    check("SEC-23: the three dropdowns sit inside that row",
+          all(a_html.find(f'id="{i}"') > a_html.find('id="llmControls"') for i in ("providerSelect", "modelSelect", "emissionSelect"))
+          and a_html.find('id="emissionSelect"') < a_html.find("</div>", a_html.find('id="emissionSelect"')))
+    check("SEC-23: chat.js shows it only on server-info settings_access === true",
+          "applyLlmControls(data.settings_access === true)" in js
+          and "row.classList.toggle('hidden', !enabled)" in js)
+
+    # No Settings code: the credential routes stay on the room key (older boxes).
+    saved = settings.settings_access_code
+    try:
+        settings.settings_access_code = ""
+        check("no Settings code: settings_gate is off", not settings_gate.is_configured())
+        check("no Settings code: GET /api/hec/stats on the room key -> 200 (as before 4.28.0)",
+              room.get("/api/hec/stats", headers=AUTH).status_code == 200)
+        check("no Settings code: PUT /api/settings on the room key -> 200",
+              room.put("/api/settings", headers=AUTH, json={"logs_directory": "logs"}).status_code == 200)
+        check("no Settings code: server-info settings_access is true (the dropdowns show, as before)",
+              room.get("/api/server-info", headers=AUTH).json().get("settings_access") is True)
+    finally:
+        settings.settings_access_code = saved
 
 
 def main() -> int:
@@ -906,6 +1088,7 @@ def main() -> int:
         # Re-unlock: the Settings UI invariants further down read the real page.
         c.post("/settings-login", headers=AUTH,
                data={"access_code": SETTINGS_ACCESS_CODE}, follow_redirects=False)
+        _credential_gate_checks(c, SETTINGS_ACCESS_CODE)
 
         # ---- server-rendered pages (HTML, with key) ----
         # /settings-ui is NOT here: it sits behind a second code (block above).
@@ -1089,7 +1272,7 @@ def main() -> int:
         check("Composer: attachment chip row present", 'id="attachmentChip"' in a_html)
         check("Composer: the attachment controls are outside the Demo Controls drawer",
               all(f'id="{i}"' not in _drawer for i in ("attachButton", "attachmentInput", "attachmentChip")))
-        check("Chat: chat.js cache-buster bumped to v=43", "/static/js/chat.js?v=43" in a_html)
+        check("Chat: chat.js cache-buster bumped to v=44", "/static/js/chat.js?v=44" in a_html)
         # Auto-Generate Sessions turns itself off after 60 minutes; the countdown
         # lives inside the existing #autoPromptStats counter, beside the pill.
         check("Auto-Generate Sessions: card says it turns off after 60 minutes",

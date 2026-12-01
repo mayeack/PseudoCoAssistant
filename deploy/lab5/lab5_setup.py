@@ -41,6 +41,7 @@ import csv
 import getpass
 import http.client
 import json
+import os
 import re
 import secrets
 import socket
@@ -927,6 +928,13 @@ def _db_path(checkout: str, env_lines: List[str]) -> str:
     return f"{checkout}/{path[2:] if path.startswith('./') else path}"
 
 
+def _settings_code(lines: Any) -> str:
+    """The box's own SETTINGS_ACCESS_CODE (from its .env, read over SSH), else
+    PSEUDOCO_SETTINGS_CODE from this shell; "" when neither is set. A 4.28.0+
+    box with a code answers /api/hec/* only with it; it is never printed."""
+    return (envfile.get(lines, "SETTINGS_ACCESS_CODE") or os.environ.get("PSEUDOCO_SETTINGS_CODE", "")).strip()
+
+
 def inspect_box(ctx: Ctx, rem: Any, box: BoxSpec, rep: BoxReport, full: bool = True) -> Facts:
     """Read-only facts about one box. Anything that makes `up` unsafe is a
     blocker on the report; nothing here changes the box."""
@@ -942,10 +950,12 @@ def inspect_box(ctx: Ctx, rem: Any, box: BoxSpec, rep: BoxReport, full: bool = T
     lines = envfile.split_lines(facts.env_text)
     facts.access_key = envfile.get(lines, "ACCESS_KEY") or ""
     ctx.redactor.add(facts.access_key)
+    settings_code = _settings_code(lines)
+    ctx.redactor.add(settings_code)
     facts.env_pin = envfile.get(lines, "APP_VERSION")
     facts.db_path = _db_path(box.checkout, lines)
     facts.code_version = _code_version(rem.read_file(f"{box.checkout}/backend/config.py"))
-    facts.app = remote.AppClient(rem, facts.access_key, box.app_port)
+    facts.app = remote.AppClient(rem, facts.access_key, box.app_port, settings_code=settings_code)
 
     try:
         facts.health_version = str(facts.app.health().get("version") or "")
@@ -1657,9 +1667,12 @@ def _down_on_box(ctx: Ctx, rem: Any, box: BoxSpec, record: Dict[str, Any], rep: 
         if env_rec:
             env_rec["reverted"] = True
             ctx.state.save_box(box.nn, record)
-    key = envfile.get(envfile.split_lines(facts.env_text or ""), "ACCESS_KEY") or ""
+    env_lines = envfile.split_lines(facts.env_text or "")
+    key = envfile.get(env_lines, "ACCESS_KEY") or ""
     ctx.redactor.add(key)
-    app = remote.AppClient(rem, key, box.app_port)
+    settings_code = _settings_code(env_lines)
+    ctx.redactor.add(settings_code)
+    app = remote.AppClient(rem, key, box.app_port, settings_code=settings_code)
     scrubbed = []
     for backup in record.get("backups") or []:
         path = backup.get("env")

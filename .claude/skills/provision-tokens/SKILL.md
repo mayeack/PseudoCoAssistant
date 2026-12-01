@@ -220,19 +220,24 @@ Use `python3` (not `sed`) for the substitution so token characters like `&`, `/`
 can't corrupt the replacement.
 
 ### HEC token (#3) — SQLite plane, via the API
-Create the destination (non-secret), then inject the token machine-to-machine:
+Create the destination (non-secret), then inject the token machine-to-machine. Since 4.28.0
+every `/api/hec/*` route on a host with a `SETTINGS_ACCESS_CODE` also needs that code in an
+`X-Settings-Code` header (docs/settings-code.md); `SC` below is empty on a host without one:
 ```bash
 KEY=$(grep '^ACCESS_KEY=' .env | cut -d= -f2-)
-curl -s -u x:"$KEY" -X POST http://localhost:8001/api/hec/destinations -H 'Content-Type: application/json' \
+SC=$(grep '^SETTINGS_ACCESS_CODE=' .env | cut -d= -f2-)
+curl -s -u x:"$KEY" -H "X-Settings-Code: $SC" -X POST http://localhost:8001/api/hec/destinations -H 'Content-Type: application/json' \
   -d '{"name":"Splunk Core (local)","url":"https://localhost:8088/services/collector/event","index":"main","source":"medadvice","sourcetype":"gen_ai:json","host":"'"$(hostname)"'","verify_tls":false,"enabled":false}'
 
 # token straight from the authoritative source — never echoed
 T=$(sudo awk '/^\[http:\/\/pseudoco-assistant-governance\]/{f=1} f&&/^token *=/{sub(/^token *= */,""); gsub(/[[:space:]]/,""); print; exit}' \
      /opt/splunk/etc/apps/splunk_httpinput/local/inputs.conf)
-curl -s -u x:"$KEY" -X PUT http://localhost:8001/api/hec/destinations/splunk-core-ec2-local \
+curl -s -u x:"$KEY" -H "X-Settings-Code: $SC" -X PUT http://localhost:8001/api/hec/destinations/splunk-core-ec2-local \
   -H 'Content-Type: application/json' -d "{\"token\":\"$T\",\"enabled\":true}" >/dev/null
-unset T
+unset T SC
 ```
+A token-only `PUT` is fine; a `PUT` that changes the destination's `url` or turns
+`verify_tls` off must carry the token in the same request, or it is refused (422).
 `PUT` triggers `reconfigure_hec()` → the forwarder hot-restarts. **No app restart needed.**
 (Substitute `aws ssm get-parameter --name /pseudoco-assistant/HEC_TOKEN` for the `awk` when the token
 comes from SSM instead of a co-located Splunk.)

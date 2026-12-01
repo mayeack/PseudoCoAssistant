@@ -304,23 +304,41 @@ class AppHttpError(Lab5Error):
         self.status = status
 
 
+#: Routes a 4.28.0+ box with a Settings code answers only with that code
+#: (backend/middleware/settings_gate.py): every /api/hec/* route among them.
+SETTINGS_CODE_HEADER = "X-Settings-Code"
+
+
+def needs_settings_code(path: str) -> bool:
+    bare = path.split("?", 1)[0]
+    return bare == "/api/hec" or bare.startswith("/api/hec/") or bare in (
+        "/api/settings", "/api/settings/integration-creds", "/api/settings/provider-creds")
+
+
 class AppClient:
     """The box's own PseudoCo Assistant API, authenticated with the box's own
-    ACCESS_KEY (read from its .env over SSH)."""
+    ACCESS_KEY (read from its .env over SSH), plus its SETTINGS_ACCESS_CODE on
+    the routes that need it (4.28.0+), when the box has one."""
 
-    def __init__(self, box, access_key: str, port: int) -> None:
+    def __init__(self, box, access_key: str, port: int, settings_code: str = "") -> None:
         self.box, self.port = box, port
         self._headers = {"X-Access-Key": access_key} if access_key else {}
+        self._settings_code = settings_code or ""
 
     def _call(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None,
               auth: bool = True) -> Any:
         body = json.dumps(payload).encode() if payload is not None else None
         headers = dict(self._headers) if auth else {}
+        if auth and self._settings_code and needs_settings_code(path):
+            headers[SETTINGS_CODE_HEADER] = self._settings_code
         if body is not None:
             headers["Content-Type"] = "application/json"
         res = self.box.http(method, path, headers=headers, body=body, port=self.port)
         if res.status == 401:
             raise AppHttpError(f"{method} {path}: 401, the box rejected its own ACCESS_KEY", 401)
+        if res.status == 403 and needs_settings_code(path):
+            raise AppHttpError(f"{method} {path}: 403, the box needs its Settings code "
+                               "(SETTINGS_ACCESS_CODE in its .env, or PSEUDOCO_SETTINGS_CODE)", 403)
         if not 200 <= res.status < 300:
             raise AppHttpError(f"{method} {path}: HTTP {res.status}", res.status)
         try:
