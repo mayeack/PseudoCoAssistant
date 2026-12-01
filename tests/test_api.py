@@ -292,6 +292,51 @@ def _attachment_api_checks(c) -> None:
           info.get("patchbot_enabled") is bool(settings.patchbot_enabled), str(info.get("patchbot_enabled")))
 
 
+def _patchbot_csp_checks(c) -> None:
+    """SEC-18: the PatchBot, Change Board and attack pages carry a
+    Content-Security-Policy that allows what each page loads and no more."""
+    import base64 as _b64  # noqa: PLC0415
+    import hashlib as _hl  # noqa: PLC0415
+
+    saved = settings.patchbot_enabled
+    settings.patchbot_enabled = True
+    try:
+        for path, page in (("/patchbot-ui", "patchbot.html"), ("/change-board-ui", "changeboard.html"),
+                           ("/attack-ui", "attack.html")):
+            r = c.get(path, headers=AUTH)
+            csp = r.headers.get("content-security-policy", "")
+            html = (ROOT / "frontend" / page).read_text()
+            d = {part.split(" ", 1)[0]: part.split(" ", 1)[1] if " " in part else "" for part in csp.split("; ")}
+            check(f"SEC-18: GET {path} -> 200 with a Content-Security-Policy", r.status_code == 200 and bool(csp),
+                  f"{r.status_code} {csp[:80]}")
+            inline = re.findall(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", r.text, re.S | re.I)
+            hashes = ["'sha256-" + _b64.b64encode(_hl.sha256(b.encode()).digest()).decode() + "'" for b in inline]
+            check(f"SEC-18: {path}: every inline script is allowed by its sha256 ({len(inline)})",
+                  bool(inline) and all(h in d.get("script-src", "") for h in hashes), d.get("script-src", ""))
+            check(f"SEC-18: {path}: scripts are never 'unsafe-inline' or 'unsafe-eval'",
+                  "'unsafe-inline'" not in d.get("script-src", "") and "unsafe-eval" not in csp)
+            check(f"SEC-18: {path}: no framing, plugins, <base> or off-site fetches",
+                  d.get("frame-ancestors") == "'none'" and d.get("object-src") == "'none'"
+                  and d.get("base-uri") == "'none'" and d.get("connect-src") == "'self'"
+                  and d.get("default-src") == "'self'" and d.get("form-action") == "'self'")
+            tailwind = 'src="https://cdn.tailwindcss.com"' in html
+            check(f"SEC-18: {path}: the Tailwind play script is allowed only where the page loads it ({tailwind})",
+                  ("https://cdn.tailwindcss.com" in d.get("script-src", "")) == tailwind)
+            fonts = "https://fonts.googleapis.com/css" in html
+            check(f"SEC-18: {path}: Google Fonts allowed only where linked ({fonts})",
+                  ("https://fonts.googleapis.com" in d.get("style-src", "")) == fonts
+                  and ("https://fonts.gstatic.com" in d.get("font-src", "")) == fonts)
+            externals = set(re.findall(r'(?:src|href)="(https?://[^/"]+)', html)) - {
+                "https://cdn.tailwindcss.com", "https://fonts.googleapis.com", "https://fonts.gstatic.com"}
+            check(f"SEC-18: {path}: the page loads nothing else from another origin", not externals, str(externals))
+            check(f"SEC-18: {path}: no inline event-handler attributes (the policy would block them)",
+                  re.search(r"<[^>]+\son[a-z]+\s*=", html, re.I) is None)
+        check("SEC-18: the chat page is unchanged (no CSP added there)",
+              "content-security-policy" not in c.get("/app", headers=AUTH).headers)
+    finally:
+        settings.patchbot_enabled = saved
+
+
 def _credential_gate_checks(c, code: str) -> None:
     """D-01 A / SEC-06 / SEC-21 / SEC-23 / SEC-24 over HTTP (docs/settings-code.md).
 
@@ -1095,6 +1140,7 @@ def main() -> int:
         for path in ("/app", "/admin-ui", "/governance-ui", "/appointments-ui"):
             r = c.get(path, headers=AUTH)
             check(f"GET {path} -> 200 HTML", r.status_code == 200 and "<html" in r.text.lower(), f"{r.status_code}")
+        _patchbot_csp_checks(c)
 
         # ---- appointment scheduling, end to end through the API (docs/scheduling.md) ----
         # The stubbed LLM answers LOW, so medadvice offers on the first answer.

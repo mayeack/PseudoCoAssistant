@@ -3,7 +3,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, RedirectResponse
 import asyncio
+import base64
+import hashlib
 import logging
+import re
 import threading
 from pathlib import Path
 
@@ -314,6 +317,52 @@ async def root(request: Request):
         }
     }
 
+# Content-Security-Policy for the PatchBot pages (SEC-18): /patchbot-ui,
+# /change-board-ui and /attack-ui. Built from the page being served, so it
+# allows exactly what that page loads and follows an edit to it:
+# - scripts: this origin, the Tailwind play script where the page loads it,
+#   and each inline <script> by its sha256 (never 'unsafe-inline' or
+#   'unsafe-eval' for scripts: an injected script does not run);
+# - styles: this origin, Google Fonts' stylesheet where linked, and
+#   'unsafe-inline' (the Tailwind play script injects a <style>; the pages use
+#   style attributes);
+# - fonts from fonts.gstatic.com where Google Fonts is linked; fetches to this
+#   origin only; no framing, plugins, <base> or off-site form posts.
+_TAILWIND_PLAY = "https://cdn.tailwindcss.com"
+_GOOGLE_FONTS_CSS = "https://fonts.googleapis.com"
+_GOOGLE_FONTS_FILES = "https://fonts.gstatic.com"
+_INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", re.S | re.I)
+
+
+def page_csp(page: str) -> str:
+    """The Content-Security-Policy for one PatchBot page's HTML."""
+    hashes = [
+        "'sha256-" + base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode("ascii") + "'"
+        for body in _INLINE_SCRIPT.findall(page)
+    ]
+    scripts = ["'self'"] + ([_TAILWIND_PLAY] if f'src="{_TAILWIND_PLAY}' in page else []) + hashes
+    fonts_linked = f'href="{_GOOGLE_FONTS_CSS}/css' in page
+    styles = ["'self'", "'unsafe-inline'"] + ([_GOOGLE_FONTS_CSS] if fonts_linked else [])
+    font_src = ["'self'"] + ([_GOOGLE_FONTS_FILES] if fonts_linked else [])
+    return "; ".join([
+        "default-src 'self'",
+        "script-src " + " ".join(scripts),
+        "style-src " + " ".join(styles),
+        "font-src " + " ".join(font_src),
+        "img-src 'self' data:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'",
+    ])
+
+
+def _patchbot_page(page: Path) -> HTMLResponse:
+    text = page.read_text(encoding="utf-8")
+    return HTMLResponse(text, headers={"Content-Security-Policy": page_csp(text)})
+
+
 # Serve frontend (if running in production mode)
 try:
     frontend_dir = Path(__file__).parent.parent / "frontend"
@@ -369,21 +418,21 @@ try:
         async def serve_patchbot():
             page = frontend_dir / "patchbot.html"
             if settings.patchbot_enabled and page.exists():
-                return page.read_text()
+                return _patchbot_page(page)
             return "<h1>PatchBot is not enabled</h1>"
 
         @app.get("/attack-ui", response_class=HTMLResponse)
         async def serve_attack_console():
             page = frontend_dir / "attack.html"
             if settings.patchbot_enabled and page.exists():
-                return page.read_text()
+                return _patchbot_page(page)
             return "<h1>The attack console is not enabled</h1>"
 
         @app.get("/change-board-ui", response_class=HTMLResponse)
         async def serve_change_board():
             page = frontend_dir / "changeboard.html"
             if settings.patchbot_enabled and page.exists():
-                return page.read_text()
+                return _patchbot_page(page)
             return "<h1>PatchBot is not enabled</h1>"
 
         # AI Trust Console (docs/trust-console.md). The page is not in frontend/,

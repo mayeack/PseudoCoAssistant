@@ -360,6 +360,12 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   the `/mcp/patchbot/...` catalogue) gates the vendor server; a changed
   catalogue voids its scan. Default analyzer `yara`; never default `llm` on the
   box model (false positives). The scanner subprocess gets a minimal env.
+- **The three pages carry a Content-Security-Policy** (`backend/main.py`
+  `page_csp`, since 4.28.0), built from the page served: inline `<script>`
+  blocks by sha256, the Tailwind play script and Google Fonts only where the
+  page loads them, fetches to this origin only. Never add an inline event
+  handler attribute (`onclick=`) or a new external origin without updating
+  `page_csp`; `tests/test_api.py` checks both.
 - Extend `tests/test_patchbot.py` in the same PR as any PatchBot change, and
   re-run `tests/manual/probe_patchbot.py` against a live model after any
   prompt or tool change.
