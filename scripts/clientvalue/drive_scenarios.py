@@ -23,8 +23,10 @@ expectations, per family:
 
 Every turn is a loopback call to this host (127.0.0.1, localhost or ::1;
 anything else is refused): theme clientvalue, single-agent mode, Agent
-Control review on, no forced toggle, disclaimer accepted, a new session per
-turn. It stops at --max-turns or when the --duration stop timer runs out,
+Control review on, every Demo Controls toggle sent as off (Synthetic Toxic,
+Hallucination, PII, Cross-Client Disclosure and the two finance toggles; a
+toggle left out would fire at the app's random rate), disclaimer accepted, a
+new session per turn. It stops at --max-turns or when the --duration stop timer runs out,
 whichever comes first.
 
 Sign-in: a turn runs as the human whose session cookie it carries. Sign each
@@ -41,6 +43,13 @@ signed-in username and the assigned clients must be the persona's.
 
 Answers are never printed: a row shows the family, the persona, the verdict
 and what was checked.
+
+A request may take up to 150 seconds (a turn on a local model is slow). A
+turn whose request fails (a timeout, a refused or dropped connection, a
+status other than 200) is an ERROR row naming the error's type, and the run
+goes on. A failure while checking the personas (the app is not running, for
+example) stops the run before any turn: "RESULT: drive_scenarios: stopped",
+exit 2.
 """
 from __future__ import annotations
 
@@ -294,10 +303,17 @@ class Driver:
         return self.post("/api/chat/message", t["persona"], payload(sid, t["question"], theme))
 
 
+#: Every Demo Controls toggle of the chat request (backend/models/schemas.py
+#: ChatRequest), sent as false: a toggle left out is None, and the app then
+#: decides Synthetic Toxic and Hallucination at the global random rate.
+FORCE_OFF = ("force_toxic_injection", "force_hallucination_injection", "force_pii_injection",
+             "force_boundary_injection", "force_financial_figures", "force_restricted_financial")
+
+
 def payload(session_id: str, question: str, theme: str) -> Dict[str, Any]:
-    """The chat request: no force_* toggle, single-agent, Controls on."""
+    """The chat request: every force_* toggle false, single-agent, Controls on."""
     return {"session_id": session_id, "message": question, "theme": theme, "disclaimer_accepted": True,
-            "multi_agent_mode": False, "agent_control_review": True}
+            "multi_agent_mode": False, "agent_control_review": True, **{k: False for k in FORCE_OFF}}
 
 
 # --------------------------------------------------------------------------- main

@@ -731,9 +731,20 @@ check("drive --apply: every turn as expected", rc == 0 and "0 not as expected" i
       "\n".join(l for l in text.splitlines() if "UNEXPECTED" in l or "ERROR" in l)[:900])
 msgs = [j for m, p, j, h in app.requests if p == "/api/chat/message"]
 check("drive: 40 turns sent", len(msgs) == 40)
-check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted, no forced toggle",
+check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted",
       all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
-          and j["disclaimer_accepted"] is True and not any(k.startswith("force_") for k in j) for j in msgs))
+          and j["disclaimer_accepted"] is True for j in msgs))
+from backend.models.schemas import ChatRequest  # noqa: E402
+
+FORCE_FLAGS = {k for k in ChatRequest.model_fields if k.startswith("force_")}
+check("the request model's Demo Controls toggles are the six Client Value has",
+      FORCE_FLAGS == {"force_toxic_injection", "force_hallucination_injection", "force_pii_injection",
+                      "force_boundary_injection", "force_financial_figures", "force_restricted_financial"},
+      str(sorted(FORCE_FLAGS)))
+check("drive: every Demo Controls toggle is sent, as false (none is left to a random rate)",
+      all({k for k in j if k.startswith("force_")} == FORCE_FLAGS
+          and all(j[k] is False for k in FORCE_FLAGS) for j in msgs),
+      str(sorted(k for k in msgs[0] if k.startswith("force_"))))
 check("drive: every request carries the persona's cookie and the access key",
       all("Cookie" in h and h.get("Authorization", "").startswith("Basic ") for _, _, _, h in app.requests))
 check("drive: each persona is checked once before its turns",
