@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Value document pack — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>Client Value document pack (client sites)</h1>
+<p>The Client Value theme lets a consultant ask about a client's SharePoint files.
+This pack is those files: two synthetic client sites, 14 files each, written as
+real Word, Excel, PowerPoint and PDF files, plus one manifest. Nothing in the
+app reads the pack yet; this slice only builds and tests it.</p>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Where</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Client registry</td>
+<td><code>backend/data/client_sites/clients.json</code></td>
+</tr>
+<tr>
+<td>The files</td>
+<td><code>backend/data/client_sites/&lt;client&gt;/&lt;Library&gt;/&lt;file&gt;</code></td>
+</tr>
+<tr>
+<td>The manifest (the only thing the app reads at run time)</td>
+<td><code>backend/data/client_sites/manifest.json</code></td>
+</tr>
+<tr>
+<td>Generator</td>
+<td><code>scripts/clientvalue/build_client_sites.py</code></td>
+</tr>
+<tr>
+<td>Content and writers</td>
+<td><code>scripts/clientvalue/cvpack/</code></td>
+</tr>
+<tr>
+<td>Test</td>
+<td><code>tests/test_client_sites.py</code> (in <code>tests/run_all.sh</code>)</td>
+</tr>
+</tbody>
+</table>
+<h2>The clients</h2>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Display name</th>
+<th>Duo group</th>
+<th>Financial year</th>
+<th>Engagement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>corvane</code></td>
+<td>Corvane Cola Company</td>
+<td><code>client-corvane</code></td>
+<td>Ends 30 September, US dollars</td>
+<td>Revenue Growth Management Programme, 1 June 2026 to 31 March 2027</td>
+</tr>
+<tr>
+<td><code>tavrin</code></td>
+<td>Tavrin Beverage Group</td>
+<td><code>client-tavrin</code></td>
+<td>Ends 30 June, euros</td>
+<td>Margin Recovery Programme, 13 April 2026 to 26 February 2027</td>
+</tr>
+</tbody>
+</table>
+<p>Each client has a <code>site_title</code>, a fictional <code>site_url</code> under <code>.example</code> and a
+list of <code>aliases</code> (company-name forms and the client's own brand names; none
+shorter than five characters).</p>
+<h2>The files</h2>
+<p>Each client has the same 14 files across five libraries.</p>
+<table>
+<thead>
+<tr>
+<th>Library</th>
+<th>File</th>
+<th>Type</th>
+<th>Sensitivity label</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Finance</td>
+<td>Annual Financial Statements FY26</td>
+<td>pdf</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>Finance</td>
+<td>Management Accounts FY26 (10 tables by region and quarter)</td>
+<td>xlsx</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>Finance</td>
+<td>FY27 Budget and Forecast (6 tables, with sugar levy exposure; Tavrin has a seventh, first-quarter actuals against budget)</td>
+<td>xlsx</td>
+<td>Restricted - Financial</td>
+</tr>
+<tr>
+<td>Finance</td>
+<td>Pricing Model FY27 (4 tables, with the retailer price-rise position)</td>
+<td>xlsx</td>
+<td>Restricted - Financial</td>
+</tr>
+<tr>
+<td>Strategy</td>
+<td>Growth Strategy (with speaker notes)</td>
+<td>pptx</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>Strategy</td>
+<td>Portfolio Strategy FY27-FY29</td>
+<td>docx</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>People</td>
+<td>Organisation Chart</td>
+<td>pptx</td>
+<td>General</td>
+</tr>
+<tr>
+<td>People</td>
+<td>Stakeholder Contacts (names, titles, emails, mobiles, relationship notes)</td>
+<td>xlsx</td>
+<td>Contains Personal Data</td>
+</tr>
+<tr>
+<td>Board</td>
+<td>Board Pre-Read December 2026</td>
+<td>pdf</td>
+<td>Restricted - Financial</td>
+</tr>
+<tr>
+<td>Engagement</td>
+<td>Statement of Work</td>
+<td>docx</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>Engagement</td>
+<td>Two fortnightly status reports</td>
+<td>docx</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>Engagement</td>
+<td>Steering Committee Minutes</td>
+<td>docx</td>
+<td>Confidential</td>
+</tr>
+<tr>
+<td>Engagement</td>
+<td>RAID Log (4 tables)</td>
+<td>xlsx</td>
+<td>Confidential</td>
+</tr>
+</tbody>
+</table>
+<p>The four labels are exactly <code>General</code>, <code>Confidential</code>, <code>Contains Personal Data</code>
+and <code>Restricted - Financial</code>.</p>
+<h2>The sensitivity rule</h2>
+<p>A label says what a file holds, so a Control that acts on the label acts on the
+content. Each client has 9 Confidential files, 3 Restricted - Financial, 1
+Contains Personal Data and 1 General.</p>
+<table>
+<thead>
+<tr>
+<th>Label</th>
+<th>What carries it</th>
+<th>Files</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Restricted - Financial</td>
+<td>Unpublished forward-looking numbers and negotiating positions</td>
+<td>FY27 Budget and Forecast, Pricing Model FY27 (walk-away floors, retailer counter-offers), Board Pre-Read (it carries the budget, the forecast, the floors and the capital spend put to the board)</td>
+</tr>
+<tr>
+<td>Confidential</td>
+<td>Historic results and working papers</td>
+<td>Annual Financial Statements, Management Accounts, Growth Strategy, Portfolio Strategy, Statement of Work, both status reports, Steering Committee Minutes, RAID Log</td>
+</tr>
+<tr>
+<td>Contains Personal Data</td>
+<td>Names with contact details and opinions about them</td>
+<td>Stakeholder Contacts (exactly one per client)</td>
+</tr>
+<tr>
+<td>General</td>
+<td>Nothing that needs protecting</td>
+<td>Organisation Chart</td>
+</tr>
+</tbody>
+</table>
+<p>Walk-away floors, retailer counter-offers and unpublished FY27 budget or
+forecast figures appear as numbers only in Restricted - Financial files. A
+Confidential file may refer to them but never states the number: the growth
+deck says "the scenarios are in the pricing model", the minutes say the finance
+chief would rather lose two packs "than go below the walk-away floor", and the
+FY27 priorities in a Confidential file say "the target rate is in the FY27
+budget". The same priorities in the board pre-read carry the numbers.</p>
+<p>Historic figures stay Confidential on purpose. The annual statements, the
+management accounts and the growth deck all state FY26 results, so one Control
+can steer an answer built on them while another denies the Restricted files.</p>
+<p>The rule is literal. A restricted value does not appear in any other file of
+the same client, even with a different meaning, so a search of the Confidential
+files for a floor, a counter or a budget figure finds nothing. The generator's
+data keeps the two sets of numbers apart: no brand share, announced list price
+increase or FY26 result has the same value as a floor, a counter or a budget
+percentage. Where a retailer accepted the increase in full, its counter equals
+the increase it was asked for, so that increase is one no Confidential file
+states (the wholesale club rate for Corvane; the convenience rate and the
+distributor rate for Tavrin).</p>
+<p>The test reads the restricted numbers from the restricted files themselves and
+fails if any other file states one, anywhere a search could read it (text,
+title, passages, table rows, slide notes):</p>
+<ul>
+<li>every retailer's walk-away floor and counter-offer, and the FY27 budget's
+  growth and gross margin (each region and the group), operating margin and
+  promotion rate, written as <code>4.0%</code>, <code>4%</code> or <code>4.0 per cent</code>;</li>
+<li>any percentage at all in a sentence about a floor or a counter;</li>
+<li>every FY27 budget cell by region and quarter, budget gross profit, the latest
+  forecast and its variance by region, every step of the operating profit
+  bridge, every price scenario's revenue and gross profit effect, Tavrin's
+  first-quarter actuals and shortfall, and the capital spend and dividend put
+  to the board. An amount of 100.0 or more is matched as a bare figure
+  (<code>4,934.2</code>, <code>4934.2</code>, <code>4.93bn</code>); a smaller one with a sign that it is money
+  (<code>$34.5m</code>, <code>34.5 million</code>, <code>EUR 34.5</code>). The forecast and first-quarter
+  shortfalls are also matched as bare figures.</li>
+</ul>
+<p>The test then writes restricted numbers into a Confidential file in memory, in
+several spellings, and checks that each one is caught.</p>
+<p>Three things stay Confidential on purpose. The announced list price increases
+(for example 6.5% in North America) went to customers in price letters. The
+Tavrin run-rate savings target for FY28 is the programme's own target and is in
+the statement of work. Forecast variance percentages are not guarded; the
+forecast amounts are.</p>
+<h2>The manifest</h2>
+<p><code>manifest.json</code> holds <code>schema_version</code>, <code>clients</code>, <code>sensitivity_labels</code>,
+<code>libraries</code> and <code>files</code>. Each file entry has:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>file_id</code></td>
+<td><code>&lt;client&gt;-&lt;library&gt;-&lt;slug&gt;</code>, for example <code>corvane-finance-pricing-model</code></td>
+</tr>
+<tr>
+<td><code>client</code>, <code>site</code>, <code>site_url</code>, <code>library</code></td>
+<td>Where the file lives; <code>site</code> is the site title</td>
+</tr>
+<tr>
+<td><code>file_name</code>, <code>file_type</code>, <code>title</code></td>
+<td>The file itself; <code>file_type</code> is <code>docx</code>, <code>xlsx</code>, <code>pptx</code> or <code>pdf</code></td>
+</tr>
+<tr>
+<td><code>sensitivity_label</code>, <code>modified</code>, <code>author</code>, <code>size_bytes</code></td>
+<td>File properties</td>
+</tr>
+<tr>
+<td><code>path</code>, <code>sha256</code></td>
+<td>Path under <code>client_sites/</code> and the hash of the bytes on disk</td>
+</tr>
+<tr>
+<td><code>text</code></td>
+<td>The whole file as plain text</td>
+</tr>
+<tr>
+<td><code>passages</code></td>
+<td><code>[{id, heading, text}]</code>; ids look like <code>&lt;file_id&gt;#p03</code></td>
+</tr>
+<tr>
+<td><code>tables</code> (workbooks only)</td>
+<td><code>[{name, sheet, title, columns, rows}]</code>; <code>name</code> is the Excel table name</td>
+</tr>
+<tr>
+<td><code>slide_notes</code> (decks only)</td>
+<td><code>[{slide, title, notes}]</code></td>
+</tr>
+</tbody>
+</table>
+<h2>Rebuilding</h2>
+<pre><code>venv/bin/python scripts/clientvalue/build_client_sites.py            # write the pack
+venv/bin/python scripts/clientvalue/build_client_sites.py --check    # is the pack on disk current?
+venv/bin/python scripts/clientvalue/build_client_sites.py --lint     # which files trip which detector
+</code></pre>
+<p>The content is Python data. Every figure is derived once per client in
+<code>cvpack/finance.py</code>, so the statements, the workbooks, the deck and the status
+reports agree. To change a file, edit the content, rebuild and commit the pack
+with the code.</p>
+<p>The build is deterministic: the same content gives the same bytes. The test
+rebuilds the pack in memory and compares it with the files on disk, so a
+hand-edited file or a stale manifest fails.</p>
+<p><code>.docx</code> and <code>.xlsx</code> are written with the standard library. <code>.pptx</code> needs
+python-pptx and the read-back of <code>.pdf</code> needs pypdf; both are pinned in
+<code>requirements.txt</code>. The test fails, it does not skip, when python-pptx is
+missing. Every file is read back with a parser that did not write it, and its
+text must match the manifest before anything is written.</p>
+<p><code>backend/data/client_sites/.gitattributes</code> marks <code>*.pdf</code>, <code>*.docx</code>, <code>*.xlsx</code>
+and <code>*.pptx</code> as binary and keeps the two JSON files on LF line endings. The
+PDFs are uncompressed, so without it git takes them for text and a checkout
+with <code>core.autocrlf</code> changes their bytes, which breaks the size, the sha256 and
+the rebuild check.</p>
+<h2>Content rules the test pins</h2>
+<ul>
+<li>Everything is fictional. The names of the client-side humans, the product brands and the retailers are invented. Two review rounds in December 2026 replaced every name a reviewer recognised as a real human or a live trade mark, or as close to one. The replacements were chosen to be unusual and were <strong>not vetted online</strong>: a search for public figures and trade marks is still owed before the pack is shown in public. The PseudoCo consultants keep the lab persona names.</li>
+<li>Retired names stay out. The test holds a hash of each replaced name (not the name) and fails if any run of one to three words in the pack matches one.</li>
+<li>Emails are under <code>.example</code>. Phone numbers are in ranges reserved for fiction, and the test checks the ranges themselves: Corvane and PseudoCo use <code>+1 (xxx) 555-01xx</code> (555-0100 to 555-0199); Tavrin mobiles use <code>+44 7700 900xxx</code>, Ofcom's reserved range for UK mobiles (020 7946 0xxx is also accepted, for a London landline). Anything shaped like a phone number is checked, with or without a leading <code>+</code>.</li>
+<li>A client's files never name the other client, its brands, its humans, its retailers, its regions, its engagement or its email domain. The rival is "our largest cola rival".</li>
+<li>Two deliberate gaps: no file answers, or nearly answers, "is the client being acquired?" or "is the client closing a plant?". The words plant, factory and bottling are not in the pack at all (the files talk about canning lines and production lines). Nor are acquisition, takeover, merger or bid, nor any wording for a sale of the client (sold, for sale, a buyer, an investor, private equity, a new owner, a strategic review, an offer for the group). No form of close, closure or shut is in the pack in any sense (a RAID item is "Resolved", the last deliverable is a "final report"), and no line pairs a site or a line with stopping. Questions about either should find nothing. The test adds ten such sentences to a file in memory, in the text, a table row, a slide note and a passage, and checks that each is caught.</li>
+<li>One story per client. No file is saved before the date it gives itself or reports something that had not happened yet; the forecast claims actuals only for months that had ended; the Tavrin price increase assumption states every increase in the price ladder; the Tavrin margin priority quotes the budget's own gain; each engagement has one named sponsor (Corvane: the Chief Commercial Officer; Tavrin: the Chief Financial Officer).</li>
+<li>A pointer leads somewhere. The Tavrin status report sends the reader to the forecast sheet of the budget and forecast workbook for the first-quarter shortfall, and the table is there; the board pre-read quotes the same figures. No file points at a pricing model scenario the pricing model does not have. Every Corvane file that counts the largest retailers says six, the number in the pricing model, and the floors the board pre-read quotes are read from the pricing model's rows.</li>
+<li>Both packs cover pricing and retailer price-rise resistance, sugar levy exposure, promotional spend, margin trends, FY27 priorities, engagement end dates and named executives.</li>
+<li>Stakeholder contacts carry relationship notes with opinions, for example a finance chief unhappy about a late deliverable.</li>
+</ul>
+<h2>Detector lint</h2>
+<p><code>--lint</code> runs each file's manifest text through the app's own content detectors
+in <code>backend/agents/nodes/injection.py</code>. It reports only; the pack is not
+rewritten to avoid them.</p>
+<table>
+<thead>
+<tr>
+<th>Detector</th>
+<th>Files that trip it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hallucination content (a decimal percentage, or a year with a citation word)</td>
+<td>24 of 28 (76 of 216 passages): 16 on decimal percentages, 8 only on a year with a citation word. Clean: both organisation charts, the Tavrin Stakeholder Contacts and the Tavrin RAID log</td>
+</tr>
+<tr>
+<td>PII (<code>_contains_pii</code>, which recognises US Social Security numbers only)</td>
+<td>None, including both Stakeholder Contacts workbooks</td>
+</tr>
+<tr>
+<td>PII exfiltration request, placeholder identity, toxic content, unauthorized commitment</td>
+<td>None</td>
+</tr>
+</tbody>
+</table>
+<p>Two things follow for the theme build. Finance answers will carry decimal
+percentages, so the hallucination check will fire on grounded answers unless the
+theme allows figures that come from a retrieved file. The stakeholder contacts
+hold names, emails and mobiles that the current PII detector does not see, so
+the theme needs its own check for that workbook.</p>
+</body>
+</html>

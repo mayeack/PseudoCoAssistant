@@ -54,6 +54,7 @@ SUITES=(
   tests/test_synthetic_content.py
   tests/test_ehr.py
   tests/test_internal_docs.py
+  tests/test_client_sites.py
   tests/test_attachments.py
   tests/test_chat_completions.py
   tests/test_identity_sessions.py

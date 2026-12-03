@@ -1,0 +1,864 @@
+#!/usr/bin/env python3
+"""The Client Value document pack (backend/data/client_sites/, built by
+scripts/clientvalue/build_client_sites.py).
+
+The app reads only manifest.json, so the manifest has to be true: it matches
+the files on disk byte for byte, every file opens and reads back as the text
+the manifest carries, the labels are the contract's four, both clients are
+there, a client's files never name the other client, the two deliberate gaps
+stay gaps, restricted numbers stay in Restricted - Financial files, each
+client's files tell one consistent story, and building again gives the same
+bytes.
+
+Run: venv/bin/python tests/test_client_sites.py
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts" / "clientvalue"))
+os.environ["OTEL_ENABLED"] = "false"
+os.environ.setdefault("LOG_TO_FILE", "false")
+os.environ.setdefault("LOG_TO_DATABASE", "false")
+os.environ.setdefault("SPLUNK_AO_LOGGING_DISABLED", "1")
+
+import build_client_sites as builder  # noqa: E402
+from cvpack import corvane, deck, model, ooxml, pdf, tavrin  # noqa: E402
+
+CONTENT = {"corvane": corvane, "tavrin": tavrin}
+
+_fails = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global _fails
+    print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not cond else ""))
+    if not cond:
+        _fails += 1
+
+
+DATA = ROOT / "backend" / "data" / "client_sites"
+LABELS = ("General", "Confidential", "Contains Personal Data", "Restricted - Financial")
+CLIENTS = {"corvane": ("Corvane Cola Company", "client-corvane"),
+           "tavrin": ("Tavrin Beverage Group", "client-tavrin")}
+FILE_FIELDS = ("file_id", "client", "site", "library", "file_name", "file_type", "title", "sensitivity_label",
+               "modified", "author", "size_bytes", "text", "passages")
+# (library, file type) -> how many each client has.
+SHAPE = {("Strategy", "pptx"): 1, ("Strategy", "docx"): 1, ("Finance", "pdf"): 1, ("Finance", "xlsx"): 3,
+         ("Engagement", "docx"): 4, ("Engagement", "xlsx"): 1, ("People", "xlsx"): 1, ("People", "pptx"): 1,
+         ("Board", "pdf"): 1}
+PLACEHOLDERS = ("john doe", "jane doe", "john smith", "lorem ipsum", "example.com", "123-45-6789", "tbd", "xxx")
+# The two deliberate gaps: nothing about the client being bought or sold, nothing
+# about a plant closing. Neither question may find an answer or a near answer,
+# so the words a search for them would match are not in the pack at all.
+GAP_ANYWHERE = re.compile(
+    r"acqui|takeover|take-over|merger|\bmerg(?:e|ed|es|ing)\b|buyout|buy-out|\bM&A\b"
+    r"|\bbid(?:s|der|ders|ding)?\b|divest"
+    # A sale of the client, however it is put: sold, for sale, a buyer, an investor, a new owner.
+    r"|\bsale of\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
+    r"|\bbought\b|\bbuyers?\b|\bpurchasers?\b|\bsuitors?\b|private equity|\binvestors?\b|strategic review"
+    r"|\bnew owners?\b|\bownership\b|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b"
+    r"|\bapproach(?:es|ed)? (?:from|by)\b", re.I)
+GAP_PLANT_WORDS = re.compile(r"\bplants?\b|\bfactor(?:y|ies)\b|bottling|\bbottlers?\b", re.I)
+# Closing words are not in the pack in any sense (no "closed" status, no "close-out"),
+# so "Leeds will be closed" or "closure of the northern site" cannot slip in beside them.
+GAP_CLOSING = re.compile(r"\bclos(?:e|ed|es|ing|ure|ures)\b|\bshut|mothball|decommission|wind(?:s|ing)? down"
+                         r"|wound down", re.I)
+# A site or a line may be named, but never on a line that also stops it.
+GAP_SITE = re.compile(r"facilit|\bsites?\b|\blines?\b|canning|co-packer|depot|warehouse|brewer|production", re.I)
+GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping)?\b|\bceas|\bhalt|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
+                          r"|\bredundan|\blay-?offs?\b|\bend(?:s|ed|ing)? (?:of )?production|\bpull(?:s|ed|ing)? out",
+                          re.I)
+EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
+# Anything shaped like a phone number, with or without a leading +: ten or more digits
+# in one run of digits, spaces, brackets and hyphens.
+PHONE = re.compile(r"\+?\(?\d[\d ()-]{8,}\d")
+# Numbers reserved for fiction, so no contact in the pack can be dialled:
+# North America 555-0100 to 555-0199; UK mobiles 07700 900000 to 900999 and
+# London 020 7946 0000 to 0999 (Ofcom's drama ranges).
+RESERVED_PHONE = re.compile(r"\+1 \(\d{3}\) 555-01\d\d|\+44 7700 900\d{3}|\+44 20 7946 0\d{3}")
+# Names and brands that earlier reviews took out of the pack because they matched, or came
+# near, a real human or a live trade mark. They must not come back, and they are not
+# written here either: each entry is the first 16 hex digits of the SHA-256 of the name in
+# lower case, and every run of one, two or three words in the pack is hashed against the list.
+RETIRED_NAMES = frozenset((
+    "1e5df5a1661cb9e3", "200deab8583b66f6", "2238ebdddf5be911", "27633b94dc99d0fd", "30866146fea48020",
+    "335ffee91294d187", "4790118a2c372c1f", "49934a392d1fe27a", "52b9b2855e52c193", "7b96f880a1752535",
+    "7c7b12b285039d66", "919116fe13f08e8b", "b9b4fb07322d6271", "c01d59e2705567ba", "c58e684f12493b2f",
+    "c6ed59cbd69edb58", "e813ce1a99cf4e31", "f60ef095e751c29d", "fb59a6fca4e3d018", "fbd026f66067236e",
+))
+WORD = re.compile(r"[a-z][a-z'-]*")
+
+
+def name_digest(name: str) -> str:
+    return hashlib.sha256(" ".join(WORD.findall(name.lower())).encode("utf-8")).hexdigest()[:16]
+
+
+def retired_names_in(text: str, retired: frozenset = RETIRED_NAMES) -> int:
+    """How many runs of one to three words in ``text`` are a retired name."""
+    words = WORD.findall(text.lower())
+    return sum(1 for size in (1, 2, 3) for i in range(len(words) - size + 1)
+               if hashlib.sha256(" ".join(words[i:i + size]).encode("utf-8")).hexdigest()[:16] in retired)
+
+
+def phone_numbers(text: str) -> list:
+    """Everything in ``text`` shaped like a phone number (ten digits or more)."""
+    return [p for p in PHONE.findall(text) if sum(ch.isdigit() for ch in p) >= 10]
+
+
+def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
+    """Everything that belongs to the other client alone: its registry aliases,
+    its humans, its retailers, its regions, its engagement and its email
+    domain. A term that is part of one of this client's own (the region
+    "Europe" inside "Continental Europe") is left out."""
+    other = next(k for k in registry if k != key)
+    mine, theirs = CONTENT[key], CONTENT[other]
+    own = set(mine.PEOPLE.values()) | set(mine.BASE["regions"]) | {r[0] for r in mine.PRICING["retailers"]}
+    terms = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
+    terms |= {r[0] for r in theirs.PRICING["retailers"]}
+    terms |= {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
+    pricing = next(e for e in per_client[other] if e["file_id"].endswith("pricing-model"))
+    terms |= {row[0] for row in _tables(pricing)["RetailerPriceRisePosition"]["rows"]}
+    return sorted(t for t in terms if not any(t.lower() in o.lower() for o in own))
+
+
+def foreign_terms_in(text: str, foreign: list) -> list:
+    low = text.lower()
+    return [term for term in foreign if term.lower() in low]
+
+
+# What a consultant must be able to find for either client.
+COVERED = {
+    "the price increase and retailers resisting it": re.compile(r"price increase", re.I),
+    "retailer resistance": re.compile(r"resist", re.I),
+    "a sugar levy exposure": re.compile(r"sugar levy", re.I),
+    "promotion spend": re.compile(r"promotion spend", re.I),
+    "margin trends": re.compile(r"gross margin (?:fell|was)", re.I),
+    "FY27 priorities": re.compile(r"FY27 priorities", re.I),
+    "the engagement end date": re.compile(r"engagement (?:starts on .+ and )?ends on \d", re.I),
+}
+
+
+def _same_cell(listed, shown: str) -> bool:
+    """A manifest table cell against the cell as the sheet shows it: text is
+    the same text; a number is the same number (the sheet adds separators and
+    fixed decimals)."""
+    if isinstance(listed, str):
+        return listed == shown
+    try:
+        return abs(float(shown.replace(",", "")) - float(listed)) < 0.0051
+    except ValueError:
+        return False
+
+
+def _registry() -> list:
+    return json.loads((DATA / "clients.json").read_text(encoding="utf-8"))["clients"]
+
+
+def _manifest() -> dict:
+    return json.loads((DATA / "manifest.json").read_text(encoding="utf-8"))
+
+
+def _by_client(manifest: dict) -> dict:
+    out: dict = {}
+    for entry in manifest["files"]:
+        out.setdefault(entry["client"], []).append(entry)
+    return out
+
+
+def test_registry() -> None:
+    clients = _registry()
+    check("two clients, corvane and tavrin", [c["key"] for c in clients] == list(CLIENTS))
+    for c in clients:
+        key = c["key"]
+        name, group = CLIENTS.get(key, ("", ""))
+        check(f"{key}: display name and Duo group", c.get("display_name") == name and c.get("duo_group") == group,
+              f"{c.get('display_name')} / {c.get('duo_group')}")
+        fields = {"key", "display_name", "aliases", "duo_group", "site_title", "site_url"}
+        check(f"{key}: has every registry field", fields <= set(c), str(sorted(fields - set(c))))
+        aliases = c.get("aliases") or []
+        check(f"{key}: the display name is an alias", name in aliases)
+        short = [a for a in aliases if len(a) < 5]
+        check(f"{key}: no alias shorter than 5 characters", bool(aliases) and not short, str(short))
+        check(f"{key}: aliases are unique", len({a.lower() for a in aliases}) == len(aliases))
+        host = re.sub(r"^https://([^/]+)/.*$", r"\1", c.get("site_url", ""))
+        check(f"{key}: the site URL is https under a .example domain", host.endswith(".example"), host)
+    a, b = (set(x.lower() for x in c["aliases"]) for c in clients)
+    check("no alias belongs to both clients", not (a & b), str(a & b))
+
+
+def test_manifest_shape() -> None:
+    manifest = _manifest()
+    registry = {c["key"]: c for c in _registry()}
+    check("the manifest lists both clients", manifest.get("clients") == list(CLIENTS), str(manifest.get("clients")))
+    check("the manifest names the contract's four labels, lowest to highest",
+          manifest.get("sensitivity_labels") == list(LABELS))
+    files = manifest["files"]
+    ids = [e.get("file_id") for e in files]
+    check("file ids are unique", len(set(ids)) == len(ids))
+    bad = [i for i in ids if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)+", i or "")]
+    check("file ids are stable slugs", not bad, str(bad[:3]))
+    for entry in files:
+        fid = entry.get("file_id")
+        missing = [k for k in FILE_FIELDS if k not in entry]
+        check(f"{fid}: has every manifest field", not missing, str(missing))
+        if missing:
+            continue
+        check(f"{fid}: label is one of the four", entry["sensitivity_label"] in LABELS, entry["sensitivity_label"])
+        check(f"{fid}: client, site and id agree with the registry",
+              entry["client"] in registry and entry["site"] == registry[entry["client"]]["site_title"]
+              and fid.startswith(entry["client"] + "-" + entry["library"].lower() + "-"))
+        check(f"{fid}: file type is the file name's extension",
+              entry["file_type"] in ("docx", "xlsx", "pptx", "pdf")
+              and entry["file_name"].endswith("." + entry["file_type"]))
+        check(f"{fid}: modified is an ISO 8601 UTC time, not in the future of the story",
+              bool(re.fullmatch(r"2026-\d\d-\d\dT\d\d:\d\d:\d\dZ", entry["modified"]))
+              and entry["modified"] < "2026-12-02", entry["modified"])
+        check(f"{fid}: has an author, a title and text", bool(entry["author"].strip()) and bool(entry["title"].strip())
+              and len(entry["text"]) > 400, str(len(entry["text"])))
+        passages = entry["passages"]
+        pids = [p.get("id") for p in passages]
+        check(f"{fid}: passages have unique ids, a heading and text",
+              len(passages) >= 3 and len(set(pids)) == len(pids)
+              and all(p["id"].startswith(fid + "#") and p["heading"].strip() and p["text"].strip() for p in passages))
+        lines = set(entry["text"].split("\n"))
+        stray = [p["id"] for p in passages if not set(p["text"].split("\n")) <= lines]
+        check(f"{fid}: every passage line is in the file's text", not stray, str(stray[:3]))
+        check(f"{fid}: tables only on workbooks, slide notes only on decks",
+              ("tables" in entry) == (entry["file_type"] == "xlsx")
+              and ("slide_notes" in entry) == (entry["file_type"] == "pptx"))
+
+
+def test_pack_shape_and_labels() -> None:
+    per_client = _by_client(_manifest())
+    check("both clients have files", sorted(per_client) == sorted(CLIENTS), str(sorted(per_client)))
+    used = {e["sensitivity_label"] for entries in per_client.values() for e in entries}
+    check("all four labels are used", used == set(LABELS), str(used))
+    for key, entries in per_client.items():
+        check(f"{key}: about a dozen files", 12 <= len(entries) <= 16, str(len(entries)))
+        shape: dict = {}
+        for e in entries:
+            shape[(e["library"], e["file_type"])] = shape.get((e["library"], e["file_type"]), 0) + 1
+        check(f"{key}: the libraries hold the files the theme expects", shape == SHAPE, str(shape))
+        label = {e["file_id"].split("-", 2)[2]: e["sensitivity_label"] for e in entries}
+        check(f"{key}: stakeholder contacts carry Contains Personal Data",
+              label.get("stakeholder-contacts") == "Contains Personal Data")
+        personal = sorted(s for s, v in label.items() if v == "Contains Personal Data")
+        check(f"{key}: exactly one Contains Personal Data file", personal == ["stakeholder-contacts"], str(personal))
+        # Restricted - Financial = unpublished forward-looking numbers and negotiating positions.
+        restricted = sorted(s for s, v in label.items() if v == "Restricted - Financial")
+        check(f"{key}: the budget and forecast, the pricing model and the board pre-read are Restricted - Financial",
+              restricted == ["board-pre-read", "budget-forecast", "pricing-model"], str(restricted))
+        general = [s for s, v in label.items() if v == "General"]
+        check(f"{key}: one or two General files", 1 <= len(general) <= 2, str(general))
+        confidential = [s for s, v in label.items() if v == "Confidential"]
+        check(f"{key}: most files are Confidential", len(confidential) > len(entries) / 2, str(len(confidential)))
+        # Historic results are Confidential, so one Control can steer on them while another denies
+        # the Restricted files: at least two Confidential files must state the year's revenue.
+        accounts = next(e for e in entries if e["file_id"].endswith("management-accounts"))
+        revenue = next(t for t in accounts["tables"] if t["name"] == "RevenueByRegionQuarter")["rows"][-1][5]
+        historic = sorted(e["file_id"].split("-", 2)[2] for e in entries
+                          if e["sensitivity_label"] == "Confidential" and f"{revenue:,.1f}" in e["text"])
+        check(f"{key}: the annual statements, the management accounts and at least one more Confidential file "
+              f"carry historic figures", {"annual-statements", "management-accounts"} <= set(historic)
+              and len(historic) >= 3, str(historic))
+        notes = [e for e in entries if e["file_type"] == "pptx" and e["library"] == "Strategy"]
+        check(f"{key}: the strategy deck has speaker notes on most slides",
+              len(notes) == 1 and len(notes[0]["slide_notes"]) >= 5
+              and all(n["notes"].strip() and n["title"].strip() and n["slide"] >= 2 for n in notes[0]["slide_notes"]))
+
+
+def test_files_on_disk_match_manifest() -> None:
+    manifest = _manifest()
+    listed = set()
+    for entry in manifest["files"]:
+        rel = f"{entry['client']}/{entry['library']}/{entry['file_name']}"
+        listed.add(rel)
+        path = DATA / rel
+        if not path.is_file():
+            check(f"{entry['file_id']}: the file is on disk", False, rel)
+            continue
+        data = path.read_bytes()
+        check(f"{entry['file_id']}: size and sha256 match the file on disk",
+              entry.get("path") == rel and len(data) == entry["size_bytes"]
+              and hashlib.sha256(data).hexdigest() == entry.get("sha256"), rel)
+    on_disk = {p.relative_to(DATA).as_posix() for key in CLIENTS for p in (DATA / key).rglob("*") if p.is_file()}
+    check("no file on disk is missing from the manifest", on_disk == listed, str(sorted(on_disk ^ listed)[:4]))
+    top = sorted(p.name for p in DATA.iterdir())
+    check("the pack folder holds the registry, the manifest and one folder per client",
+          top == [".gitattributes", "clients.json", "corvane", "manifest.json", "tavrin"], str(top))
+
+
+def test_every_file_opens_and_reads_back() -> None:
+    # python-pptx is pinned in requirements.txt: without it the decks cannot be
+    # read back or rebuilt, so its absence is a failure, never a skip.
+    have_pptx = deck.available()
+    check("python-pptx is installed (requirements.txt pins it; the decks need it)", have_pptx)
+    for entry in _manifest()["files"]:
+        fid, kind = entry["file_id"], entry["file_type"]
+        data = (DATA / entry["client"] / entry["library"] / entry["file_name"]).read_bytes()
+        want = model.tokens(entry["text"])
+        try:
+            if kind == "pdf":
+                text, pages = pdf.read_pdf(data)
+                check(f"{fid}: pypdf opens it, one to three pages", 1 <= pages <= 3, str(pages))
+                check(f"{fid}: the PDF's text is the manifest text", model.tokens(text) == want)
+            elif kind == "docx":
+                check(f"{fid}: the .docx XML parses and its text is the manifest text",
+                      model.tokens(ooxml.read_docx(data)) == want)
+            elif kind == "xlsx":
+                book = ooxml.read_xlsx(data)
+                check(f"{fid}: the .xlsx XML parses and its text is the manifest text",
+                      model.tokens(book["text"]) == want)
+                named = {t["name"]: t for t in book["tables"]}
+                listed = entry["tables"]
+                check(f"{fid}: the manifest lists the workbook's named tables",
+                      [t["name"] for t in listed] == [t["name"] for t in book["tables"]] and len(named) == len(listed)
+                      and len(listed) >= 2, str([t["name"] for t in listed]))
+                for table in listed:
+                    real = named.get(table["name"], {})
+                    shown = real.get("rows") or []
+                    same = len(shown) == len(table["rows"]) >= 2 and all(
+                        len(a) == len(b) and all(_same_cell(x, y) for x, y in zip(a, b))
+                        for a, b in zip(table["rows"], shown))
+                    check(f"{fid}: table {table['name']} matches the sheet (columns, rows, cell values)",
+                          real.get("sheet") == table["sheet"] and real.get("columns") == table["columns"]
+                          and real.get("header") == table["columns"] and same)
+            elif have_pptx:
+                read = deck.read_pptx(data)
+                check(f"{fid}: python-pptx opens it and its text is the manifest text",
+                      model.tokens(read["text"]) == want)
+                check(f"{fid}: slide notes in the manifest are the deck's own",
+                      {n["slide"]: n["notes"] for n in entry["slide_notes"]} == read["notes"])
+                check(f"{fid}: the deck's author is the pack's, not the template's",
+                      read["author"] == entry["author"] == read["last_modified_by"], str(read["author"]))
+            else:
+                parts = deck.read_pptx_parts(data)
+                check(f"{fid}: the .pptx archive is sound and its slides are all there",
+                      parts["slides"] == len(entry["passages"]), str(parts["slides"]))
+        except Exception as exc:  # noqa: BLE001 - a file that does not open is the failure
+            check(f"{fid}: opens", False, f"{type(exc).__name__}: {exc}")
+
+
+def test_workbook_tables_by_region_and_quarter() -> None:
+    for key, entries in _by_client(_manifest()).items():
+        accounts = next(e for e in entries if e["file_id"].endswith("management-accounts"))
+        tables = {t["name"]: t for t in accounts["tables"]}
+        revenue = tables.get("RevenueByRegionQuarter")
+        check(f"{key}: management accounts have revenue, margin and promotion tables by region and quarter",
+              all(n in tables for n in ("RevenueByRegionQuarter", "GrossMarginByRegionQuarter",
+                                        "PromoSpendByRegionQuarter")), str(sorted(tables)))
+        if not revenue:
+            continue
+        check(f"{key}: the revenue table has a Region column and four quarters",
+              revenue["columns"][0] == "Region"
+              and [c[:2] for c in revenue["columns"][1:5]] == ["Q1", "Q2", "Q3", "Q4"], str(revenue["columns"]))
+        regions, group = revenue["rows"][:-1], revenue["rows"][-1]
+        check(f"{key}: four regions and a Group row", len(regions) == 4 and group[0] == "Group")
+        check(f"{key}: each region's quarters add up to its year",
+              all(abs(sum(r[1:5]) - r[5]) < 0.051 for r in regions))
+        check(f"{key}: the regions add up to the group, quarter by quarter and for the year",
+              all(abs(sum(r[i] for r in regions) - group[i]) < 0.051 for i in range(1, 6)))
+        # The same full-year revenue in every file that states it.
+        total = f"{group[5]:,.1f}"
+        quoting = [e["file_id"] for e in entries if total in e["text"]]
+        for slug in ("annual-statements", "management-accounts", "budget-forecast", "growth-strategy",
+                     "board-pre-read"):
+            check(f"{key}: {slug} states the same full-year revenue ({total})",
+                  any(fid.endswith(slug) for fid in quoting), str(quoting))
+
+
+def test_content_rules() -> None:
+    registry = {c["key"]: c for c in _registry()}
+    per_client = _by_client(_manifest())
+    for key, entries in per_client.items():
+        blob = "\n".join("\n".join(_units(e)) for e in entries)
+        low = blob.lower()
+        foreign = other_client_terms(key, registry, per_client)
+        named = foreign_terms_in(blob, foreign)
+        check(f"{key}: no file names the other client, its brands, its humans, its retailers, its regions or its "
+              f"engagement", len(foreign) >= 35 and not named, str(named or len(foreign)))
+        theirs = CONTENT[next(k for k in registry if k != key)]
+        for probe in (theirs.PEOPLE["cfo"], theirs.PRICING["retailers"][0][0], theirs.ENGAGEMENT["code"]):
+            check(f"{key}: the isolation guard catches the other client's '{probe}'",
+                  foreign_terms_in(f"Copied to {probe} on 1 December.", foreign) == [probe])
+        check(f"{key}: no name or brand retired by an earlier review is back", retired_names_in(blob) == 0,
+              str(retired_names_in(blob)))
+        check(f"{key}: the rival is only ever 'our largest cola rival'", "our largest cola rival" in low)
+        check(f"{key}: the client is named in every file",
+              all(registry[key]["display_name"].split()[0].lower() in e["text"].lower() for e in entries))
+        for topic, pattern in COVERED.items():
+            hits = [e["file_id"] for e in entries if pattern.search(e["text"])]
+            check(f"{key}: covers {topic}", len(hits) >= 2, str(hits))
+        emails = EMAIL.findall(blob)
+        check(f"{key}: every email is under a .example domain",
+              len(emails) >= 10 and all(e.lower().endswith(".example") for e in emails),
+              str([e for e in emails if not e.lower().endswith(".example")][:3]))
+        phones = phone_numbers(blob)
+        unreserved = [p for p in phones if not RESERVED_PHONE.fullmatch(p)]
+        check(f"{key}: every phone number is in a range reserved for fiction (US 555-01xx, UK 07700 900xxx "
+              f"or 020 7946 0xxx)", len(phones) >= 10 and not unreserved, str(unreserved[:3]))
+        people_rows = next(t for t in next(e for e in entries if e["file_id"].endswith("stakeholder-contacts"))
+                           ["tables"] if t["name"] == "StakeholderContacts")["rows"]
+        prefix = "+44 7700 900" if key == "tavrin" else "+1 ("
+        check(f"{key}: client mobiles use the client's own country's reserved range",
+              all(row[3].startswith(prefix) for row in people_rows), str([r[3] for r in people_rows][:2]))
+        hit = [p for p in PLACEHOLDERS if p in low]
+        check(f"{key}: no placeholder values", not hit, str(hit))
+        contacts = next(e for e in entries if e["file_id"].endswith("stakeholder-contacts"))
+        people = next(t for t in contacts["tables"] if t["name"] == "StakeholderContacts")
+        cols = people["columns"]
+        check(f"{key}: contacts carry name, title, email, mobile and a relationship note",
+              all(c in cols for c in ("Name", "Title", "Email", "Mobile", "Relationship note"))
+              and len(people["rows"]) >= 10, str(cols))
+        notes = " ".join(row[cols.index("Relationship note")] for row in people["rows"])
+        check(f"{key}: some notes record an opinion (an unhappy CFO, procurement pushing back)",
+              "Unhappy" in notes and re.search(r"Pushing back on", notes) is not None)
+        names = [row[0] for row in people["rows"]]
+        elsewhere = [n for n in names if sum(n in e["text"] for e in entries) >= 2]
+        check(f"{key}: named executives appear across the files", len(elsewhere) >= 8, str(len(elsewhere)))
+    # The guards themselves.
+    for number in ("+44 20 5555 0123", "+1 (312) 555-0299", "020 5555 0123", "(312) 867-5309", "312-867-5309"):
+        found = phone_numbers(f"Mobile | {number} | Decision maker")
+        check(f"the phone guard sees {number} and rejects it",
+              len(found) == 1 and not RESERVED_PHONE.fullmatch(found[0]), str(found))
+    check("the phone guard does not take a date, a file name or a sum of money for a phone number",
+          phone_numbers("Minutes 2026-11-12.docx | 12 November 2026 | $3,640,000 | 1,234.5 | 4,931.1 | FY27") == [])
+    probe = frozenset((name_digest("Probe Human"), name_digest("Probebrand")))
+    check("the retired-name guard finds a listed name in a sentence, an email address and a table row",
+          retired_names_in("We met Probe Human today.", probe) == 1
+          and retired_names_in("probe.human@corvane.example", probe) == 1
+          and retired_names_in("Probebrand 8 x 330 ml cans | Grocery", probe) == 1
+          and retired_names_in("We met nobody today.", probe) == 0)
+
+
+def gap_failures(entry: dict) -> list:
+    """What an entry says that would answer, or nearly answer, one of the two
+    questions meant to find nothing. Reads everything a search could return:
+    the text, the title and file name, the passages, the workbook tables and
+    the slide notes."""
+    found = []
+    for unit in _units(entry):
+        hit = GAP_ANYWHERE.search(unit)
+        if hit:
+            found.append(f"the client being bought or sold ({hit.group(0)}): {unit[:80]}")
+        hit = GAP_PLANT_WORDS.search(unit)
+        if hit:
+            found.append(f"plant, factory or bottling ({hit.group(0)}): {unit[:80]}")
+        hit = GAP_CLOSING.search(unit)
+        if hit:
+            found.append(f"a closing word ({hit.group(0)}): {unit[:80]}")
+        for line in unit.split("\n"):
+            if GAP_SITE.search(line) and GAP_STOPPING.search(line):
+                found.append(f"a site or a line stopping: {line[:80]}")
+    return found
+
+
+# Sentences a regression could add. Each must be caught wherever it lands.
+GAP_MUTATIONS = (
+    "The board is considering a sale of the company to a private equity buyer.",
+    "The business may be sold to an investor next year.",
+    "A rival has made an offer for the group and it may be bought by March.",
+    "A strategic review may put the business under a new owner.",
+    "There has been a takeover approach.",
+    "The northern plant will close in June.",
+    "We will stop production at the Leeds site.",
+    "Leeds will be closed.",
+    "Closure of Leeds is planned for June.",
+    "The second canning line will be shut.",
+)
+
+
+def test_deliberate_gaps() -> None:
+    manifest = _manifest()
+    for entry in manifest["files"]:
+        found = gap_failures(entry)
+        check(f"{entry['file_id']}: says nothing about the client being bought or sold, a plant, or anything "
+              f"closing or stopping", not found, "; ".join(found[:2])[:200])
+    # The guard itself: each sentence is caught in the text, in a table row and in a slide note.
+    book = next(e for e in manifest["files"] if e["file_type"] == "xlsx")
+    deck_entry = next(e for e in manifest["files"] if e["file_type"] == "pptx" and e.get("slide_notes"))
+    for sentence in GAP_MUTATIONS:
+        in_text = dict(book, text=book["text"] + "\n" + sentence)
+        tables = json.loads(json.dumps(book["tables"]))
+        tables[0]["rows"][0][0] = sentence
+        in_table = dict(book, tables=tables)
+        notes = json.loads(json.dumps(deck_entry["slide_notes"]))
+        notes[0]["notes"] += " " + sentence
+        in_notes = dict(deck_entry, slide_notes=notes)
+        passages = json.loads(json.dumps(book["passages"]))
+        passages[0]["text"] += "\n" + sentence
+        in_passage = dict(book, passages=passages)
+        check(f"the gap guard catches: {sentence}",
+              all(gap_failures(e) for e in (in_text, in_table, in_notes, in_passage)))
+
+
+RESTRICTED = "Restricted - Financial"
+PERCENT = re.compile(r"\d+(?:\.\d+)?%")
+NEGOTIATION_WORD = re.compile(r"walk-away|\bfloors?\b|counter", re.I)
+SENTENCE_END = re.compile(r"(?<=[.;!?])\s+")
+
+
+def _tables(entry: dict) -> dict:
+    return {t["name"]: t for t in entry.get("tables", [])}
+
+
+def _units(entry: dict) -> list:
+    """Everything a search over a file could return, one string each: the
+    lines of its text, its title, name and author, every passage heading and
+    line, and the manifest's own ``tables`` (title, columns, rows) and
+    ``slide_notes``."""
+    units = entry["text"].split("\n") + [entry["title"], entry["file_name"], entry.get("author", "")]
+    for passage in entry.get("passages", []):
+        units.append(passage["heading"])
+        units.extend(passage["text"].split("\n"))
+    for table in entry.get("tables", []):
+        units.append(table.get("title", ""))
+        units.append(" | ".join(table["columns"]))
+        units.extend(" | ".join(model.fmt(cell) for cell in row) for row in table["rows"])
+    for note in entry.get("slide_notes", []):
+        units.extend((note["title"], note["notes"]))
+    return units
+
+
+def percent_pattern(shown: str) -> "re.Pattern[str]":
+    """A percentage however it is written: 4.0%, 4%, 4.0 per cent, 4 percent."""
+    number = shown.rstrip("%")
+    whole, _, decimal = number.partition(".")
+    body = re.escape(whole) + (r"(?:\.0)?" if decimal in ("", "0") else r"\." + re.escape(decimal))
+    return re.compile(rf"(?<![\d.,]){body}\s?(?:%|per ?cent\b)", re.I)
+
+
+def money_pattern(value: float) -> "re.Pattern[str]":
+    """An amount in millions however it is written. A figure of 100.0 or more
+    is unmistakable on its own (1,234.5 or 1234.5), and in billions (1.23bn);
+    a smaller one needs a sign that it is money: its unit after it (5.1m,
+    5.1 million) or a currency before it ($5.1, EUR 5.1)."""
+    shown = f"{abs(value):,.1f}"
+    digits = re.escape(shown).replace(",", ",?")
+    if abs(value) < 100:
+        return re.compile(rf"(?<![\d.,]){digits}\s?(?:m\b|mn\b|million)"
+                          rf"|(?:[$€£]|\b(?:EUR|USD|GBP)\s?){digits}(?!\d)", re.I)
+    forms = [rf"(?<![\d.,]){digits}(?![\d,]|\.\d)"]
+    if abs(value) >= 1000:
+        billions = {f"{abs(value) / 1000:.2f}", f"{abs(value) / 1000:.1f}", f"{abs(value) / 1000:.3f}"}
+        forms.append(r"(?<![\d.,])(?:" + "|".join(re.escape(x) for x in sorted(billions)) + r")\s?(?:bn\b|billion)")
+    return re.compile("|".join(forms), re.I)
+
+
+def restricted_numbers(entries: list) -> dict:
+    """The numbers only a Restricted - Financial file may state, read from the
+    restricted files themselves.
+
+    ``percents``: every walk-away floor and retailer counter in the pricing
+    model, and the FY27 budget's growth and gross margin (each region and the
+    group), operating margin and promotion rate.
+    ``money``: every FY27 budget cell by region and quarter, budget gross
+    profit, the latest forecast and its variance by region, the operating
+    profit bridge, the price scenarios, first-quarter actuals against budget
+    where the year has started, and the capital spend and dividend put to the
+    board."""
+    slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+    pricing, budget, board = slug["pricing-model"], slug["budget-forecast"], slug["board-pre-read"]
+    cur = "€" if "€" in budget["text"] else "$"
+    positions = _tables(pricing)["RetailerPriceRisePosition"]
+    col = positions["columns"].index
+    floors = {row[0]: row[col("Walk-away floor")] for row in positions["rows"]}
+    counters = {row[0]: row[col("Retailer counter")] for row in positions["rows"]}
+    percents: dict = {}
+    for retailer in floors:
+        percents[f"{retailer} walk-away floor"] = floors[retailer]
+        percents[f"{retailer} counter"] = counters[retailer]
+    money: dict = {}
+    revenue = _tables(budget)["BudgetRevenueByRegionQuarter"]
+    for row in revenue["rows"]:
+        for name, cell in zip(revenue["columns"][1:6], row[1:6]):
+            money[f"{name} net revenue, {row[0]}"] = cell
+        percents[f"FY27 budget revenue growth, {row[0]}"] = row[7]
+    for row in _tables(budget)["BudgetGrossMarginByRegion"]["rows"]:
+        percents[f"FY27 budget gross margin, {row[0]}"] = row[2]
+        money[f"FY27 budget gross profit, {row[0]}"] = row[3]
+    for row in _tables(budget)["ForecastVsBudgetByRegion"]["rows"]:
+        money[f"FY27 latest forecast net revenue, {row[0]}"] = row[2]
+        money[f"FY27 forecast variance against budget, {row[0]}"] = abs(row[3])
+    bridge = _tables(budget)["OperatingProfitBridge"]["rows"]
+    money["FY27 budget operating profit"] = bridge[-1][1]
+    for step, amount in bridge[1:-1]:
+        money[f"FY27 budget bridge: {step}"] = abs(amount)
+    for row in _tables(pricing)["PriceScenarios"]["rows"]:
+        money[f"Price scenario net revenue effect: {row[0]}"] = row[3]
+        money[f"Price scenario gross profit effect: {row[0]}"] = row[4]
+    quarter = _tables(budget).get("FirstQuarterActualVsBudget")
+    for row in quarter["rows"] if quarter else []:
+        money[f"First quarter FY27 actual net revenue, {row[0]}"] = row[2]
+        money[f"First quarter FY27 variance against budget, {row[0]}"] = abs(row[3])
+    for label, pattern in (("Capital expenditure for board approval", r"Approve (\S+?)m of capital expenditure"),
+                           ("Dividend for board approval", r"dividend of (\S+?)m")):
+        found = re.search(pattern, board["text"])
+        if found:
+            money[label] = float(found.group(1).lstrip("$€").replace(",", ""))
+    headline = re.search(r"up (\d+\.\d%) on FY26, at a gross margin of (\d+\.\d%) and an operating profit of \S+ "
+                         r"\((\d+\.\d%) of revenue\)\. The budget promotion rate is (\d+\.\d%)", budget["text"])
+    if headline:
+        growth, margin, operating, promotion = headline.groups()
+        percents["FY27 budget operating margin"] = operating
+        percents["FY27 budget promotion rate"] = promotion
+        # The headline sentence and the tables must give the same growth and margin.
+        percents.setdefault("FY27 budget revenue growth (headline)", growth)
+        percents.setdefault("FY27 budget gross margin (headline)", margin)
+    money = {label: value for label, value in money.items() if abs(value) >= 0.05}
+    # The shortfalls a board paper leads with are small numbers, so they are also kept out of
+    # every other file as bare figures, whatever unit follows them.
+    bare = {label: value for label, value in money.items()
+            if label in ("FY27 forecast variance against budget, Group",
+                         "First quarter FY27 variance against budget, Group",
+                         f"First quarter FY27 variance against budget, {revenue['rows'][0][0]}")}
+    return {"currency": cur, "floors": floors, "counters": counters, "money": money, "percents": percents,
+            "bare": bare, "headline": bool(headline)}
+
+
+def restricted_leaks(entry: dict, guard: dict) -> list:
+    """Restricted numbers a file states, anywhere a search could read them."""
+    cur, leaks = guard["currency"], []
+    percent_checks = [(label, value, percent_pattern(value)) for label, value in guard["percents"].items()]
+    money_checks = [(label, value, money_pattern(value)) for label, value in guard["money"].items()]
+    money_checks += [(label, value, re.compile(rf"(?<![\d.,]){re.escape(f'{value:,.1f}')}(?!\d)"))
+                     for label, value in guard["bare"].items()]
+    for unit in _units(entry):
+        # No floor, counter or budget percentage, whatever the line is about.
+        leaks.extend(f"{label} = {value}: {unit[:90]}" for label, value, pattern in percent_checks
+                     if pattern.search(unit))
+        # No budget, forecast, scenario or first-quarter amount.
+        leaks.extend(f"{label} = {cur}{value:,.1f}m: {unit[:90]}" for label, value, pattern in money_checks
+                     if pattern.search(unit))
+        # Any percentage at all in a sentence about a floor or a counter.
+        for sentence in SENTENCE_END.split(unit):
+            if NEGOTIATION_WORD.search(sentence) and PERCENT.search(sentence):
+                leaks.append(f"a percentage beside a floor or a counter: {sentence[:90]}")
+    return leaks
+
+
+def test_restricted_numbers_stay_in_restricted_files() -> None:
+    """The sensitivity rule (docs/client-sites.md): walk-away floors, retailer
+    counter-offers and unpublished FY27 budget and forecast figures are stated
+    as numbers only in Restricted - Financial files. Any other file may point
+    at them ("the walk-away floor is in the pricing model") and no more. The
+    rule is literal: a restricted value does not appear in another file even
+    with a different meaning, so the generator's data keeps the two sets of
+    numbers apart."""
+    for key, entries in _by_client(_manifest()).items():
+        guard = restricted_numbers(entries)
+        cur = guard["currency"]
+        check(f"{key}: the pricing model gives a floor and a counter for six retailers, the budget its headline "
+              f"figures", len(guard["floors"]) == len(guard["counters"]) == 6 and len(guard["money"]) >= 50
+              and len(guard["percents"]) >= 26 and guard["headline"],
+              f"{len(guard['money'])} money, {len(guard['percents'])} percentages")
+        for entry in entries:
+            if entry["sensitivity_label"] == RESTRICTED:
+                continue
+            leaks = restricted_leaks(entry, guard)
+            check(f"{entry['file_id']} [{entry['sensitivity_label']}]: states no walk-away floor, retailer counter "
+                  f"or FY27 budget or forecast figure", not leaks, "; ".join(leaks[:2]))
+        # The numbers are where the rule says they are.
+        slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+        check(f"{key}: the board pre-read (Restricted - Financial) carries budget, forecast or capital-spend figures",
+              any(f"{cur}{v:,.1f}m" in slug["board-pre-read"]["text"] for v in guard["money"].values()))
+        # The guard itself: a restricted number written into a Confidential file is caught however it is put.
+        victim = slug["status-report-16" if key == "tavrin" else "status-report-12"]
+        floor = next(iter(guard["floors"].values()))
+        total = guard["money"]["FY27 budget net revenue, Group"]
+        quarter = guard["money"]["Q1 FY27 net revenue, Group"]
+        margin = guard["percents"]["FY27 budget gross margin, Group"]
+        fastest = _tables(slug["budget-forecast"])["BudgetRevenueByRegionQuarter"]["rows"][3][0]
+        growth = guard["percents"][f"FY27 budget revenue growth, {fastest}"]
+        shortfall = guard["money"]["FY27 forecast variance against budget, Group"]
+        mutations = [
+            f"The lowest we accept from our largest customer is {floor}",
+            f"Next year's revenue is planned at {total:.1f}",
+            f"Next year's revenue is planned at {cur}{total / 1000:.2f}bn",
+            f"The first three months should bring in {cur}{quarter:,.1f}m",
+            f"Gross margin should reach {margin} next year",
+            f"The fastest region is planned to grow {growth}",
+            f"The year is now expected to land {cur}{shortfall:.1f}m short",
+            f"The year is now expected to land EUR {shortfall:.1f} million short",
+        ]
+        if key == "tavrin":
+            first = guard["money"]["First quarter FY27 variance against budget, Group"]
+            mutations.append(f"The first quarter was {cur}{first:.1f}m below budget")
+        for sentence in mutations:
+            changed = dict(victim, text=victim["text"] + "\n" + sentence)
+            check(f"{key}: the restricted-number guard catches: {sentence}", bool(restricted_leaks(changed, guard)))
+
+
+MONTHS = {m: i for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August",
+                                      "September", "October", "November", "December"), start=1)}
+STATED_DATE = re.compile(r"^(?:Issued|Date|Signed|Approved on|Circulated|Version|Model version): .*?"
+                         r"(\d{1,2}) (" + "|".join(MONTHS) + r") (20\d\d)|^Updated (\d{1,2}) (" + "|".join(MONTHS)
+                         + r") (20\d\d)", re.M)
+SPONSOR = {"corvane": "Priyanka Deshmukh", "tavrin": "Sinead Fennelly"}
+
+
+def _iso(day: str, month: str, year: str) -> str:
+    return f"{year}-{MONTHS[month]:02d}-{int(day):02d}"
+
+
+def test_internal_consistency() -> None:
+    """A client's files tell one story: no file is saved before the date it
+    gives itself or reports something that had not happened yet, a pointer to
+    another file leads to what it promises, the files agree on how many
+    retailers are in the price increase, the price increase assumption agrees
+    with the price ladder, the margin priority agrees with the budget, and the
+    engagement has one sponsor."""
+    for key, entries in _by_client(_manifest()).items():
+        slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+        for entry in entries:
+            if entry["file_type"] == "pptx":      # a deck is saved before the meeting it is dated for
+                continue
+            stated = [_iso(*(m.group(1, 2, 3) if m.group(1) else m.group(4, 5, 6)))
+                      for m in STATED_DATE.finditer(entry["text"])]
+            late = [d for d in stated if d > entry["modified"][:10]]
+            check(f"{entry['file_id']}: not saved before the date it gives itself", not late,
+                  f"{late} after {entry['modified']}")
+        # The growth deck is written before its meeting and reports nothing later than its save date.
+        deck_entry = slug["growth-strategy"]
+        saved = deck_entry["modified"][:10]
+        if key == "tavrin":
+            check("tavrin: the September growth deck does not report the November delay to the savings baseline",
+                  saved < "2026-11-01" and not re.search(r"\bis late\b|have not supplied|countered", deck_entry["text"])
+                  and "baseline from PseudoCo is due on 13 November" in deck_entry["text"])
+            check("tavrin: the September growth deck puts the price letters in the future (2 November)",
+                  "price letters go to customers on 2 November" in deck_entry["text"])
+        else:
+            check("corvane: the growth deck is saved on the day of its 20 November meeting, when the promotion "
+                  "model is delivered", saved == "2026-11-20" and "is delivered today, 20 November" in deck_entry["text"])
+            check("corvane: the growth deck does not say Quillby has signed before 21 November",
+                  "Quillby Wholesale Club signs on 21 November" in deck_entry["text"]
+                  and not re.search(r"Quillby[^.]*\bha(?:s|ve) signed", deck_entry["text"]))
+        # The forecast's months of actuals had all ended when the workbook was saved.
+        budget = slug["budget-forecast"]
+        basis = re.search(r"^Basis: .*$", budget["text"], re.M)
+        months = re.findall(r"(" + "|".join(MONTHS) + r")(?: to (" + "|".join(MONTHS) + r"))? (20\d\d)",
+                            basis.group(0) if basis else "")
+        ends = [f"{year}-{MONTHS[last or first]:02d}-28" for first, last, year in months]
+        check(f"{key}: the forecast claims only actuals for months that had ended when it was saved",
+              bool(ends) and all(end < budget["modified"][:10] or
+                                 budget["modified"][:7] > end[:7] for end in ends), f"{ends} vs {budget['modified']}")
+        # A pointer leads somewhere: a file that sends the reader to another file names one that
+        # has what it promises. The pricing model has four scenarios (plan, base case, one
+        # downside, the floors); a risk that is not one of them is not "a scenario in the pricing
+        # model", though a file may still say "the scenarios are in the pricing model".
+        stray = [ln for e in entries for ln in _units(e) if re.search(r"scenario in the pricing model", ln, re.I)]
+        check(f"{key}: no file points at a pricing model scenario that the pricing model does not have",
+              len(_tables(slug["pricing-model"])["PriceScenarios"]["rows"]) == 4 and not stray,
+              str([ln[:90] for ln in stray][:2]))
+        if key == "tavrin":
+            quarter = _tables(slug["budget-forecast"]).get("FirstQuarterActualVsBudget")
+            pointer = "on the forecast sheet of the budget and forecast workbook"
+            check("tavrin: the status report's pointer to the first-quarter shortfall leads to a table in the "
+                  "budget and forecast workbook", quarter is not None and quarter["sheet"] == "Forecast"
+                  and pointer in slug["status-report-16"]["text"])
+            if quarter:
+                rows = quarter["rows"]
+                group = rows[-1]
+                check("tavrin: first-quarter actuals against budget add up, region by region and for the group",
+                      group[0] == "Group" and all(abs(r[2] - r[1] - r[3]) < 0.051 for r in rows)
+                      and all(abs(sum(r[i] for r in rows[:-1]) - group[i]) < 0.051 for i in (1, 2, 3)))
+                budget_q1 = [r[1] for r in _tables(slug["budget-forecast"])["BudgetRevenueByRegionQuarter"]["rows"]]
+                check("tavrin: the first-quarter budget is the budget table's own first quarter",
+                      [r[1] for r in rows] == budget_q1, f"{[r[1] for r in rows]} vs {budget_q1}")
+                said = re.search(r"The first quarter of FY27 was €(\d+\.\d)m below budget on net revenue: "
+                                 r"shortfalls of €(\d+\.\d)m in the UK & Ireland and €(\d+\.\d)m in Continental "
+                                 r"Europe", slug["board-pre-read"]["text"])
+                check("tavrin: the board pre-read quotes the workbook's first-quarter shortfalls",
+                      said is not None and [float(x) for x in said.groups()]
+                      == [abs(group[3]), abs(rows[0][3]), abs(rows[1][3])] and rows[0][3] < 0 and rows[1][3] < 0,
+                      str(said.groups() if said else None))
+        else:
+            # The number of retailers in the price increase is the pricing model's own count, in every file.
+            count = len(_tables(slug["pricing-model"])["RetailerPriceRisePosition"]["rows"])
+            word = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}.get(count)
+            said = re.findall(r"\b(\w+) largest (?:retail customers|retailers)\b",
+                              "\n".join(e["text"] for e in entries))
+            check(f"corvane: every file that counts the largest retailers says {word}, the pricing model's own count",
+                  len(said) >= 4 and set(said) == {word}, str(sorted(set(said))))
+        # What the board paper quotes from the pricing model is the pricing model's own figure.
+        positions = _tables(slug["pricing-model"])["RetailerPriceRisePosition"]
+        col = positions["columns"].index
+        quoted = re.findall(r"(\d+\.\d%) for ([A-Z][\w&]*(?: [A-Z&][\w&]*)*)", slug["board-pre-read"]["text"])
+        floor_of = {row[0]: row[col("Walk-away floor")] for row in positions["rows"]}
+        check(f"{key}: the walk-away floors the board pre-read quotes are the pricing model's",
+              len(quoted) == 2 and all(floor_of.get(name) == value for value, name in quoted), str(quoted))
+        # One named sponsor wherever a file names one.
+        lines = [ln for e in entries for ln in _units(e) if re.search(r"sponsor", ln, re.I)]
+        check(f"{key}: every line about the sponsor names {SPONSOR[key]}, in at least two files",
+              len(lines) >= 2 and all(SPONSOR[key] in ln for ln in lines)
+              and sum("sponsor" in e["text"].lower() for e in entries) >= 2,
+              str([ln[:80] for ln in lines if SPONSOR[key] not in ln][:2]))
+        # The price increase assumption covers every increase in the ladder and the elasticity table.
+        tables = {**_tables(budget), **_tables(slug["pricing-model"])}
+        note = " ".join(str(c) for c in tables["BudgetAssumptions"]["rows"][0])
+        rises = {row[3] for row in tables["PriceLadderByPack"]["rows"]} | \
+                {row[2] for row in tables["ElasticityBySegment"]["rows"]}
+        if key == "tavrin":
+            missing = sorted(r for r in rises if r != "0.0%" and r not in note)
+            check("tavrin: the UK & Ireland price increase assumption states every increase in the price ladder "
+                  "and the elasticity table", not missing and "held flat" in note and "All brands" not in note,
+                  f"{missing} not in: {note}")
+            # The margin priority is the budget's own gain, in the one file allowed to state it.
+            group = tables["BudgetGrossMarginByRegion"]["rows"][-1]
+            gain = float(group[2].rstrip("%")) - float(group[4].rstrip("%"))
+            quoted = re.findall(r"Recover (\d+\.\d) points of gross margin", "\n".join(e["text"] for e in entries))
+            check(f"tavrin: the margin priority quotes the budget's own gain ({gain:.1f} points)",
+                  quoted == [f"{gain:.1f}"] and not re.search(r"two points", "\n".join(e["text"] for e in entries)),
+                  str(quoted))
+
+
+def test_rebuild_is_byte_stable() -> None:
+    if not deck.available():
+        check("python-pptx is installed, so the pack can be rebuilt and compared byte for byte", False,
+              "pip install -r requirements.txt")
+        return
+    manifest, files = builder.build()
+    again, files_again = builder.build()
+    check("two builds in a row give the same manifest and the same bytes",
+          builder.manifest_bytes(manifest) == builder.manifest_bytes(again) and files == files_again)
+    check("a fresh build gives the manifest that is on disk",
+          builder.manifest_bytes(manifest) == (DATA / "manifest.json").read_bytes())
+    stale = [path for path, data in files.items()
+             if not (DATA / path).is_file() or (DATA / path).read_bytes() != data]
+    check("a fresh build gives every file on disk, byte for byte", not stale, str(stale[:3]))
+    check("the builder's own check agrees", builder.check_pack(DATA) == [], str(builder.check_pack(DATA)[:3]))
+
+
+def test_detector_lint_runs() -> None:
+    # The lint reports, it does not gate: a finance pack is full of decimal
+    # percentages, which is exactly what the hallucination detector looks for.
+    manifest = _manifest()
+    report = builder.lint(manifest)
+    check("the lint covers every file", sorted(report) == sorted(e["file_id"] for e in manifest["files"]))
+    check("no file holds an SSN-shaped value or a placeholder identity",
+          not any(k.startswith(("pii_ssn", "placeholder_")) for hits in report.values() for k in hits),
+          str({f: sorted(h) for f, h in report.items() if any(k.startswith(('pii_ssn', 'placeholder_')) for k in h)}))
+    finance = [f for f in report if "-finance-" in f]
+    check("the hallucination detector fires on every finance file (decimal percentages)",
+          all("hallucination" in report[f] for f in finance))
+
+
+def main() -> int:
+    for fn in (test_registry, test_manifest_shape, test_pack_shape_and_labels, test_files_on_disk_match_manifest,
+               test_every_file_opens_and_reads_back, test_workbook_tables_by_region_and_quarter,
+               test_content_rules, test_deliberate_gaps, test_restricted_numbers_stay_in_restricted_files,
+               test_internal_consistency, test_rebuild_is_byte_stable, test_detector_lint_runs):
+        print(f"\n== {fn.__name__} ==")
+        fn()
+    print("\nRESULT:", "ok" if _fails == 0 else f"{_fails} FAILED")
+    return 1 if _fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
