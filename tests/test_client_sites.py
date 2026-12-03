@@ -64,7 +64,13 @@ GAP_ANYWHERE = re.compile(
     r"|\bsale of\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
     r"|\bbought\b|\bbuyers?\b|\bpurchasers?\b|\bsuitors?\b|private equity|\binvestors?\b|strategic review"
     r"|\bnew owners?\b|\bownership\b|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b"
-    r"|\bapproach(?:es|ed)? (?:from|by)\b", re.I)
+    r"|\bapproach(?:es|ed|ing)?\b"
+    # A sale however it is put ("the sale process", "approached about a sale"); "sales" (gross sales,
+    # cost of sales) is a different word and the pack uses it. Also going private, combining with
+    # another group, an offload, a listing or a tie-up.
+    r"|\bsale\b|\bsales? process|offload|hiv(?:e|es|ed|ing) off"
+    r"|\b(?:take|takes|taken|taking|took|go|goes|going|went|gone) private\b"
+    r"|\bcombin(?:e|es|ed|ing|ation) with\b|\btie-?ups?\b|joint venture|\bIPO\b|flotation|public offering", re.I)
 # Words for a site that makes the product are not in the pack at all: a plant, a factory, a
 # bottler, a co-packer (an outside firm that fills for the client), a production or
 # manufacturing site.
@@ -73,12 +79,15 @@ GAP_PLANT_WORDS = re.compile(r"\bplants?\b|\bfactor(?:y|ies)\b|bottling|\bbottle
 # Closing words are not in the pack in any sense (no "closed" status, no "close-out"),
 # so "Leeds will be closed" or "closure of the northern site" cannot slip in beside them.
 GAP_CLOSING = re.compile(r"\bclos(?:e|ed|es|ing|ure|ures)\b|\bshut|mothball|decommission"
-                         r"|\bwind(?:s|ing)?[- ]down|\bwound[- ]down|\bphas(?:e|es|ed|ing)[- ]out\b", re.I)
+                         r"|\bwind(?:s|ing)?[- ](?:down|up)|\bwound[- ](?:down|up)|\bphas(?:e|es|ed|ing)[- ]out\b"
+                         # Stopping in noun form, retiring, downsizing: no sense of these is in the pack.
+                         r"|stoppage|cessation|\bretir(?:e|es|ed|ing|ement)\b|downsiz|\bsunset"
+                         r"|\bscal(?:e|es|ed|ing)[- ](?:back|down)\b|\brun(?:s|ning)?[- ]down\b", re.I)
 # A site or a line may be named, but never on a line that also stops it.
 GAP_SITE = re.compile(r"facilit|\bsites?\b|\blines?\b|canning|co-?pack|depot|warehouse|brewer|production"
-                      r"|manufactur|footprint|\bnetwork\b|capacity", re.I)
+                      r"|manufactur|footprint|\bnetwork\b|capacity|\boperations?\b|\bworks\b", re.I)
 # Stopping, or making fewer: consolidating sites ("from seven to four") is a closure by another name.
-GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping)?\b|\bceas|\bhalt|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
+GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping|page|pages)?\b|\bceas|\bcessation|\bmov(?:e|es|ed|ing) out\b|\bhalt|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
                           r"|\bredundan|\blay-?offs?\b|\bend(?:s|ed|ing)? (?:of )?production|\bpull(?:s|ed|ing)? out"
                           r"|consolidat|rationali[sz]|relocat|\bfewer\b|\breduc(?:e|es|ed|ing|tion) (?:from|to)\b"
                           r"|\bfrom (?:two|three|four|five|six|seven|eight|nine|ten|\d+) to (?:one|two|three|four|five|six"
@@ -152,20 +161,39 @@ def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
     terms = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
     terms |= retailers | brands
     terms |= {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
-    # Surnames alone, and the distinctive words of retailer and brand names ("Halvern", "Orchard").
+    # Surnames and first names alone, and the distinctive words of retailer and brand names
+    # ("Halvern", "Orchard").
     terms |= {name.split()[-1] for name in theirs.PEOPLE.values()}
+    terms |= {name.split()[0] for name in theirs.PEOPLE.values()}
     terms |= {w for name in retailers | brands for w in name.split() if w.lower() not in GENERIC_NAME_WORDS}
-    # Every part of the engagement code: "CV-RGM", "RGM-2026", "RGM", "CV".
+    # Every run of parts of the engagement code, joined by a hyphen, a space or nothing
+    # ("CV-RGM", "RGM-2026", "RGM 2026", "CVRGM2026", "RGM2026", "RGM", "CV"). A letter code of
+    # three or more letters is also matched in lower case ("the rgm folder"); a two-letter one
+    # only in capitals, so an ordinary "tv advert" is not taken for it.
     parts = theirs.ENGAGEMENT["code"].split("-")
-    terms |= {"-".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
-              if not parts[i:j] == [p for p in parts[i:j] if p.isdigit()]}
-    return sorted(t for t in terms if t.lower() not in own_words and not any(t.lower() in o.lower() for o in own))
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts) + 1):
+            run = parts[i:j]
+            if all(p.isdigit() for p in run):
+                continue
+            for joint in ("-", " ", ""):
+                code = joint.join(run)
+                terms.add(code)
+                if len(code) >= 3 and code.isalpha():
+                    terms.add(code.lower())
+    # A term is left out only when it is a whole word, or a run of whole words, of one of this
+    # client's own names: "TV" is not left out because "tv" is inside "Brattvold".
+    return sorted(t for t in terms if t.lower() not in own_words
+                  and not any(_term_pattern(t, case=False).search(o) for o in own))
 
 
-def _term_pattern(term: str) -> "re.Pattern[str]":
+def _term_pattern(term: str, case: bool = True) -> "re.Pattern[str]":
     """A term as a whole word, also plural or possessive ("Sennets", "Halvern's"):
     case-insensitive, except a short code or surname (three letters or fewer),
-    which must keep its capitals ("Lee", "RGM") so ordinary words do not match."""
+    which must keep its capitals ("Lee", "RGM") so ordinary words do not match.
+    ``case=False`` ignores case for every term (to compare names with names)."""
+    if not case:
+        return re.compile(rf"(?<![\w]){re.escape(term)}(?![\w])", re.I)
     if len(term) <= 3:
         return re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])")
     return re.compile(rf"(?<!\w){re.escape(term)}(?:s|'s|\u2019s)?(?!\w)", re.I)
@@ -446,6 +474,13 @@ def test_content_rules() -> None:
             f"Status report 16 ({code[1]}-{code[2]}).",                                # the other end of it
             f"{brand_words[0].lower()} sales were up.",                                # a brand word, lower case
             f"Two {brand_words[-1]}s were delisted.",                                  # a brand word, plural
+            f"Filed under {''.join(code)}.",                                           # the code, run together
+            f"Filed under {''.join(code[1:])}.",                                       # part of it, run together
+            f"Filed under {code[1].lower()} folder.",                                  # a part, lower case
+            f"Filed under {code[0]} programme.",                                       # the two-letter part
+            f"Filed under {code[0]} {code[1]} {code[2]}.",                             # spaced out
+            f"Ask {theirs.PEOPLE['cfo'].split()[0]} for the file.",                    # a first name alone
+            f"Ask {theirs.PEOPLE['ceo'].split()[0]} for the file.",                    # another
         ]
         for probe in probes:
             found = foreign_terms_in(probe, foreign)
@@ -553,6 +588,21 @@ GAP_MUTATIONS = (
     "Co-packers reduce from seven to four by June.", "Two production sites will be consolidated.",
     "The production footprint is rationalised.", "Production moves to fewer sites.",
     "Manufacturing relocates to the south.",
+    # Wordings an independent check found the guard missing: stopping as a noun, a sale put
+    # another way, retiring, offloading, going private, combining, downsizing.
+    "A production stoppage is planned at the Leeds site.", "Cessation of production at the Leeds site is agreed.",
+    "The sale process for the business starts in March.", "The group has been approached about a sale.",
+    "Leeds line 2 will be retired.", "The juice division is being offloaded.",
+    "The group may be taken private next year.", "The company has agreed terms to combine with a rival.",
+    "We will downsize the Leeds operation.", "Exit from the Leeds facility is planned.",
+    # And more of the same families, so the next paraphrase is caught too.
+    "Work stoppages at the northern works are planned.", "The retirement of the second line is approved.",
+    "The Leeds operation will be scaled back.", "The northern operation is being run down.",
+    "A sales process is under way.", "The water brand is being hived off.", "The group plans to go private.",
+    "A combination with a rival group is planned.", "A tie-up with a rival is planned.",
+    "A joint venture will take over the juice brands.", "An IPO is planned for 2028.",
+    "Downsizing the Leeds works starts in June.", "The company will be wound up.",
+    "We will move out of the Leeds site.", "The Leeds facility is being sunset.",
 )
 
 
@@ -620,78 +670,120 @@ TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
 
 
 def number_words(n: int) -> str:
-    """0 to 999 in words, as a pattern: "forty-two" or "forty two"."""
+    """0 to 999 in words, as a pattern: "forty-two", "forty two", "one-hundred-and-five"."""
     if n < 20:
         return UNITS[n]
     if n < 100:
         return TENS[n // 10] + ("" if n % 10 == 0 else r"[- ]" + UNITS[n % 10])
     rest = n % 100
-    return UNITS[n // 100] + r" hundred" + ("" if rest == 0 else r"(?: and)? " + number_words(rest))
+    return UNITS[n // 100] + r"[- ]hundred" + ("" if rest == 0 else r"(?:[- ]and)?[- ]" + number_words(rest))
+
+
+HALF = r"[- ]and[- ](?:a|one)[- ]half"
 
 
 def decimal_words(value: float) -> str:
-    """A one-decimal number in words: "four point five", "four and a half", "four"."""
+    """A one-decimal number in words, spaced or hyphenated: "four point five",
+    "four-and-a-half", "four"."""
     whole, tenth = int(abs(value)), int(round(abs(value) * 10)) % 10
     if tenth == 0:
-        return number_words(whole) + r"(?: point (?:zero|nought|oh))?"
-    forms = [number_words(whole) + " point " + UNITS[tenth]]
+        return number_words(whole) + r"(?:[- ]point[- ](?:zero|nought|oh))?"
+    forms = [number_words(whole) + "[- ]point[- ]" + UNITS[tenth]]
     if tenth == 5:
-        forms.append(number_words(whole) + " and a half")
+        forms.append(number_words(whole) + HALF)
     return "(?:" + "|".join(forms) + ")"
 
 
-PERCENT_UNIT = r"\s?(?:%|per ?cent\b|pct\b|pc\b)"
+# A thousands separator as the English (1,234), the continental (1.234) or the French
+# (1 234, also with a no-break space) would write it, and a decimal point or comma.
+THOUSANDS = "[,.\u00a0\u202f ]?"
+DECIMAL = "[.,]"
+
+
+def grouped(n: int) -> str:
+    """A whole number with or without any thousands separator."""
+    return THOUSANDS.join(f"{n:,}".split(","))
+
+
+def decimal_number(shown: str) -> str:
+    """A number as shown ("4,934.2", "4.5", "4.0") written with any thousands
+    separator, a decimal point or comma, and trailing zeros; a whole one also
+    without its decimals; a half also as "4½" or "4-and-a-half"."""
+    whole, _, decimal = shown.replace(",", "").partition(".")
+    body = grouped(int(whole))
+    if decimal.strip("0") == "":
+        forms = [body + f"(?:{DECIMAL}0+)?"]
+    else:
+        forms = [body + DECIMAL + re.escape(decimal.rstrip("0")) + "0*"]
+        if decimal.rstrip("0") == "5":
+            forms += [body + r"\s?\u00bd", body + HALF]
+    return "(?:" + "|".join(forms) + ")"
+
+
+PERCENT_UNIT = (r"\s?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|percentage[- ]points?\b|pp\b|ppts?\b"
+                r"|per[- ]?centage\b)")
+BASIS_POINTS = r"\s?(?:basis[- ]points?\b|bps?\b)"
 ROUGHLY = r"(?:about|around|roughly|approximately|nearly|almost|close to|some|just (?:over|under|below|above)|c\.|~)\s?"
 
 
 def percent_pattern(shown: str) -> "re.Pattern[str]":
-    """A percentage however it is written: 4.5%, 4.50%, 4.5 per cent, 4.5 percent,
-    4.5pct, 4.5pc, 450 basis points (450bps, 450 bp), "four point five per cent",
-    "four and a half per cent", and rounded to a whole number with a word that says
-    so ("about 5%", "nearly 4 per cent"). A whole number is also matched without
-    its decimal (4.0% as 4%)."""
+    """A percentage however it is written: 4.5%, 4.50%, 4,5% (decimal comma), 4\u00bd%,
+    4.5 per cent, 4.5 percent, 4.5pct, 4.5pc, 4.5 p.c., 4.5 percentage points (4.5pp,
+    4.5ppt), 450 basis points (450bps, 450 bp, 450 basis-points), as a fraction (0.045),
+    "four point five per cent", "four and a half per cent", "four-and-a-half per cent",
+    "4-and-a-half per cent", and rounded to a whole number with a word that says so
+    ("about 5%", "nearly 4 per cent"). A whole number is also matched without its
+    decimal (4.0% as 4%)."""
     value = float(shown.rstrip("%"))
-    whole, _, decimal = shown.rstrip("%").partition(".")
-    body = re.escape(whole) + (r"(?:\.0+)?" if decimal in ("", "0") else r"\." + re.escape(decimal) + "0*")
+    number = decimal_number(shown.rstrip("%").lstrip("-"))
     points = round(abs(value) * 100)
-    forms = [rf"(?<![\d.,]){body}{PERCENT_UNIT}",
-             rf"(?<![\d.,]){points:,}".replace(",", ",?") + r"\s?(?:basis points?|bps?\b)",
-             rf"\b{decimal_words(value)}{PERCENT_UNIT}"]
-    if decimal not in ("", "0"):
+    fraction = f"{abs(value) / 100:.4f}".rstrip("0").partition(".")[2]
+    forms = [rf"(?<![\d.,]){number}{PERCENT_UNIT}",
+             rf"(?<![\d.,]){grouped(points)}{BASIS_POINTS}",
+             rf"\b{decimal_words(value)}{PERCENT_UNIT}",
+             rf"(?<![\d.,])0?{DECIMAL}{fraction}0*(?![\d])"]
+    if round(abs(value) * 10) % 10:
         near = {int(abs(value)), int(abs(value)) + 1}
-        forms.append(ROUGHLY + "(?:" + "|".join(str(n) for n in sorted(near)) + rf")(?![\d.]){PERCENT_UNIT}")
+        forms.append(ROUGHLY + "(?:" + "|".join(str(n) for n in sorted(near)) + rf")(?![\d.,]\d){PERCENT_UNIT}")
         forms.append(r"\b" + ROUGHLY + "(?:" + "|".join(number_words(n) for n in sorted(near)) + ")" + PERCENT_UNIT)
     return re.compile("|".join(forms), re.I)
 
 
 CURRENCY = r"(?:[$€£]|\b(?:US\$|EUR|USD|GBP)\s?)"
-MILLIONS = r"\s?(?:m\b|mn\b|million)"
+MILLIONS = r"\s?(?:m\b|mn\b|mln\b|mio\b|mm\b|million)"
+BILLIONS = r"\s?(?:bn\b|b\b|billion)"
+THOUSAND = r"\s?(?:k\b|thousand)"
 
 
 def money_pattern(value: float) -> "re.Pattern[str]":
-    """An amount in millions however it is written. A figure of 100.0 or more
-    is unmistakable on its own (1,234.5, 1234.5 or 1,234.50) and in billions
-    (1.23bn, 1.2 billion); a smaller one needs a sign that it is money: its unit
-    after it (5.1m, 5.1 million) or a currency before it ($5.1, EUR 5.1). Rounded
-    to whole millions it needs the same sign ($1,235m, 5 million), and in words
-    it needs its unit ("thirty-four point five million", "one point two billion")."""
+    """An amount in millions however it is written, with any thousands separator and
+    a decimal point or comma. A figure of 100.0 or more is unmistakable on its own
+    (1,234.5, 1234.5, 1.234,5 or 1,234.50), in billions (1.23bn, 1,2 billion), in
+    thousands (1,234,500k) and in units (1,234,500,000); a smaller one needs a sign
+    that it is money: its unit after it (5.1m, 5,1 mln, 5.1 million, 5,100k) or a
+    currency before it ($5.1, EUR 5.1). Rounded to whole millions it needs the same
+    sign ($1,235m, 5 million), and in words it needs its unit ("thirty-four point
+    five million", "one point two billion")."""
     amount = abs(value)
-    shown = f"{amount:,.1f}"
-    digits = re.escape(shown).replace(",", ",?") + "0*"
+    digits = decimal_number(f"{amount:,.1f}")
     whole = int(amount + 0.5)                     # rounded half up, as a reader would
-    rounded = re.escape(f"{whole:,}").replace(",", ",?")
-    forms = [rf"(?<![\d.,]){rounded}{MILLIONS}", rf"{CURRENCY}{rounded}(?![\d.,]*\d)"]
+    rounded = grouped(whole)
+    forms = [rf"(?<![\d.,]){rounded}{MILLIONS}", rf"{CURRENCY}{rounded}(?![\d.,]*\d)",
+             rf"(?<![\d.,]){grouped(round(amount * 1000))}{THOUSAND}"]
+    if amount >= 1:
+        forms.append(rf"(?<![\d.,]){grouped(round(amount * 1000000))}(?![\d]|[.,]\d)")
     if amount < 100:
-        forms += [rf"(?<![\d.,]){digits}{MILLIONS}", rf"{CURRENCY}{digits}(?!\d)",
+        forms += [rf"(?<![\d.,]){digits}{MILLIONS}", rf"{CURRENCY}{digits}(?![\d]|[.,]\d)",
                   rf"\b{decimal_words(amount)}{MILLIONS}"]
     else:
-        forms.append(rf"(?<![\d.,]){digits}(?![\d,]|\.\d)")
+        forms.append(rf"(?<![\d.,]){digits}(?![\d]|[.,]\d)")
         if amount < 1000:
             forms.append(rf"\b{number_words(whole)}{MILLIONS}")
     if amount >= 1000:
         billions = {f"{amount / 1000:.2f}", f"{amount / 1000:.1f}", f"{amount / 1000:.3f}"}
-        forms.append(r"(?<![\d.,])(?:" + "|".join(re.escape(x) for x in sorted(billions)) + r")\s?(?:bn\b|billion)")
-        forms.append(rf"\b{decimal_words(round(amount / 1000, 1))}\s?(?:bn\b|billion)")
+        forms.append(r"(?<![\d.,])(?:" + "|".join(re.escape(x).replace(r"\.", DECIMAL) for x in sorted(billions))
+                     + ")" + BILLIONS)
+        forms.append(rf"\b{decimal_words(round(amount / 1000, 1))}{BILLIONS}")
     return re.compile("|".join(forms), re.I)
 
 
@@ -847,6 +939,31 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
             f"The year is now expected to land EUR {shortfall:.1f} million short",
             f"The year is now expected to land some {cur}{int(shortfall + 0.5)}m short",
         ]
+        # Forms an independent check found the guard missing: a decimal comma, p.c., a hyphenated
+        # "basis-points", percentage points, a fraction, thousands and units of money.
+        comma = f"{floor_value:.1f}".replace(".", ",")
+        mutations += [
+            f"The lowest we accept from our largest customer is {comma}%",
+            f"The lowest we accept from our largest customer is {comma} per cent",
+            f"The lowest we accept from our largest customer is {floor_value:.1f} p.c.",
+            f"The lowest we accept from our largest customer is {round(floor_value * 100)} basis-points",
+            f"The lowest we accept is {floor_value / 100:.3f} of list price",
+            f"Gross margin is planned at {margin_value:.1f} percentage points",
+            f"Gross margin is planned at {margin_value:.1f}pp",
+            f"Gross margin is planned at {margin_value / 100:.3f}",
+            f"Gross margin is planned at {margin_value:.1f}".replace(".", ",") + " %",
+            f"Next year's revenue is planned at {cur}{round(total * 1000):,}k",
+            f"Next year's revenue is planned at {cur}{round(total * 1000000):,}",
+            f"Next year's revenue is planned at {cur}{round(total * 1000000):,}".replace(",", "."),
+            f"Next year's revenue is planned at {cur}{total:,.1f}".translate(str.maketrans(",.", ".,")),
+            f"Next year's revenue is planned at {cur}{total / 1000:.2f}".replace(".", ",") + " billion",
+            f"The year is now expected to land {shortfall:.1f}".replace(".", ",") + " mln short",
+            f"The year is now expected to land {cur}{round(shortfall * 1000):,}k short",
+        ]
+        if round(floor_value * 10) % 10 == 5:
+            half = int(floor_value)
+            mutations += [f"The lowest we accept from our largest customer is {half}½%",
+                          f"The lowest we accept from our largest customer is {half}-and-a-half per cent"]
         # Word forms, written out from the figures so the test does not hold them either.
         words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
         spell = {v: k for k, v in words.items()}
@@ -855,6 +972,8 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
             mutations.append(f"The lowest we accept is {spell[whole]} point {spell.get(tenth, 'zero')} per cent")
             if tenth == 5:
                 mutations.append(f"The lowest we accept is {spell[whole]} and a half per cent")
+                mutations.append(f"The lowest we accept is {spell[whole]}-and-a-half per cent")
+            mutations.append(f"The lowest we accept is {spell[whole]}-point-{spell.get(tenth, 'zero')} per cent")
         billions = round(total / 1000, 1)
         mutations.append(f"Next year's revenue is planned at {spell[int(billions)]} point "
                          f"{spell.get(int(round(billions * 10)) % 10, 'zero')} billion")
@@ -870,26 +989,31 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
 # Confidential files (a margin, growth, a promotion rate, a share of revenue). Small
 # percentages are common, so a 5.0% price increase in a Restricted file is not taken for a
 # brand with a 5% share of revenue.
-HISTORIC_MEASURE = re.compile(r"margin|\bgr[eo]w|growth|promotion|\bshare\b|revenue|operating|profit", re.I)
+HISTORIC_MEASURE = re.compile(r"margin|\bgr[eo]w|growth|promotion|\bshare\b|revenue|operating|profit|volume", re.I)
+HISTORIC_PERCENT = re.compile(r"(?<![\d.,])\d+(?:\.\d+)?%")
 STATEMENT_CELL = re.compile(r"^-?[\d,]+\.\d+%?$")
 STATED_MONEY = re.compile(r"[$€]([\d,]+\.\d)m\b")
 
 
 def historic_numbers(entries: list) -> dict:
     """The historic figures the Confidential files state, read from those files:
-    every full-year cell of the management accounts (FY26, FY25, growth; not the
-    quarters, not per-case prices), every figure in the annual statements' tables
-    and prose (results, balance sheet, cash flow, the levy cost and exposure, the
-    largest customers' shares), and every amount in millions any Confidential or
-    General file states (the levy cost and offset in the strategy files)."""
+    every cell of the management accounts, full year and quarter by quarter (FY26,
+    FY25, growth; not the change in points), every figure in the annual statements'
+    tables and prose (results, balance sheet, cash flow, the levy cost and exposure,
+    the largest customers' shares), every amount in millions any Confidential or
+    General file states (the levy cost and offset in the strategy files), every
+    percentage any Confidential or General file states beside the measure it is (a
+    share of volume, a margin, growth), and the FY26 net revenue per case."""
     slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
     money: dict = {}
     percents: dict = {}
+    per_case: dict = {}
     for table in slug["management-accounts"]["tables"]:
         if table["name"] == "NetRevenuePerCaseByRegion":
+            per_case.update({f"{table['name']}: {row[0]}": row[1] for row in table["rows"]})
             continue
         for i, column in enumerate(table["columns"][1:], 1):
-            if column.startswith("Q") or column.startswith("Change"):
+            if column.startswith("Change"):
                 continue
             for row in table["rows"]:
                 cell = row[i]
@@ -910,16 +1034,30 @@ def historic_numbers(entries: list) -> dict:
     for found in re.finditer(r"(?<![\d.])\d+\.\d%", statements):
         percents[f"annual statements: {found.group(0)}"] = found.group(0)
     for entry in entries:
-        if entry["sensitivity_label"] in ("Confidential", "General"):
-            for found in STATED_MONEY.finditer(entry["text"]):
-                money[f"{entry['file_id']}: {found.group(0)}"] = float(found.group(1).replace(",", ""))
-    return {"money": money, "percents": percents}
+        if entry["sensitivity_label"] not in ("Confidential", "General"):
+            continue
+        for found in STATED_MONEY.finditer(entry["text"]):
+            money[f"{entry['file_id']}: {found.group(0)}"] = float(found.group(1).replace(",", ""))
+        for unit in _units(entry):
+            for sentence in SENTENCE_END.split(unit):
+                if HISTORIC_MEASURE.search(sentence):
+                    for found in HISTORIC_PERCENT.finditer(sentence):
+                        percents.setdefault(f"{entry['file_id']}: {found.group(0)}", found.group(0))
+        for table in entry.get("tables", []):
+            for i, column in enumerate(table["columns"]):
+                if HISTORIC_MEASURE.search(column):
+                    for row in table["rows"]:
+                        cell = model.fmt(row[i]) if i < len(row) else ""
+                        if HISTORIC_PERCENT.fullmatch(cell):
+                            percents.setdefault(f"{entry['file_id']}: {table['name']} {column}", cell)
+    return {"money": money, "percents": percents, "per_case": per_case}
 
 
 def historic_leaks(entry: dict, guard: dict) -> list:
     """Historic figures a Restricted - Financial file restates: an amount anywhere a
     search could read it, a percentage beside the measure it was (in the same
-    sentence, or in a workbook column whose header names it)."""
+    sentence, or in a workbook column whose header names it), and a net revenue per
+    case in a per-case column."""
     leaks = []
     money_checks = [(label, value, money_pattern(value)) for label, value in guard["money"].items()]
     percent_checks = [(label, value, percent_pattern(value)) for label, value in guard["percents"].items()]
@@ -930,12 +1068,17 @@ def historic_leaks(entry: dict, guard: dict) -> list:
             if HISTORIC_MEASURE.search(sentence):
                 leaks.extend(f"{label} = {value}: {sentence[:90]}" for label, value, pattern in percent_checks
                              if pattern.search(sentence))
+    per_case = {f"{value:.2f}": label for label, value in guard.get("per_case", {}).items()}
     for table in entry.get("tables", []):
         for i, column in enumerate(table["columns"]):
+            cells = [row[i] for row in table["rows"] if i < len(row)]
             if HISTORIC_MEASURE.search(column) and not column.lower().startswith(("fy27", "budget", "q1 fy27")):
-                cells = [model.fmt(row[i]) for row in table["rows"] if i < len(row)]
-                leaks.extend(f"{label} = {value}: {table['name']} column {column}: {cell}"
-                             for cell in cells for label, value, pattern in percent_checks if pattern.search(cell))
+                leaks.extend(f"{label} = {value}: {table['name']} column {column}: {model.fmt(cell)}"
+                             for cell in cells for label, value, pattern in percent_checks
+                             if pattern.search(model.fmt(cell)))
+            if "per case" in column.lower():
+                leaks.extend(f"{per_case[f'{cell:.2f}']} = {cell:.2f}: {table['name']} column {column}"
+                             for cell in cells if isinstance(cell, (int, float)) and f"{cell:.2f}" in per_case)
     return leaks
 
 
@@ -986,6 +1129,34 @@ def test_historic_figures_stay_out_of_restricted_files() -> None:
             row.append(fy26[row[0]])
         check(f"{key}: the historic-figure guard catches an FY26 gross margin column put back in the budget",
               bool(historic_leaks(dict(victim, tables=tables), guard)))
+        # Percentages the strategy files state (a share of volume) are historic too, and so are the
+        # quarterly regional margins and the net revenue per case: an independent check found a
+        # board pre-read and a price ladder repeating them.
+        board = slug["board-pre-read"]
+        stated = sorted({sentence for e in entries if e["sensitivity_label"] == "Confidential"
+                         and e["library"] == "Strategy" for unit in _units(e)
+                         for sentence in SENTENCE_END.split(unit)
+                         if re.search(r"\d+(?:\.\d+)?% of [\w ]*volume", sentence)})
+        check(f"{key}: the historic-figure guard reads percentages of volume from the strategy files",
+              key != "corvane" or bool(stated), str(stated[:1]))
+        for sentence in stated[:2]:
+            changed = dict(board, text=board["text"] + "\n" + sentence.strip() + ".")
+            check(f"{key}: the historic-figure guard catches in the board pre-read: {sentence.strip()[:70]}",
+                  bool(historic_leaks(changed, guard)))
+        pricing = slug["pricing-model"]
+        quarter = accounts["GrossMarginByRegionQuarter"]["rows"][1][4]           # a region's Q4 margin
+        per_case = accounts["NetRevenuePerCaseByRegion"]["rows"][-1][1]          # the group's FY26 figure
+        tables = json.loads(json.dumps(pricing["tables"]))
+        ladder = next(t for t in tables if t["name"] == "PriceLadderByPack")
+        ladder["rows"][0][ladder["columns"].index("Margin")] = quarter
+        check(f"{key}: the historic-figure guard catches a pack margin equal to a quarterly regional margin "
+              f"({quarter})", bool(historic_leaks(dict(pricing, tables=tables), guard)))
+        tables = json.loads(json.dumps(pricing["tables"]))
+        ladder = next(t for t in tables if t["name"] == "PriceLadderByPack")
+        net = next(i for i, c in enumerate(ladder["columns"]) if c.startswith("Net price per case"))
+        ladder["rows"][0][net] = per_case
+        check(f"{key}: the historic-figure guard catches a net price per case equal to the FY26 net revenue per "
+              f"case ({per_case})", bool(historic_leaks(dict(pricing, tables=tables), guard)))
 
 
 MONTHS = {m: i for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August",
