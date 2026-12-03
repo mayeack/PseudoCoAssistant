@@ -148,6 +148,14 @@ steer_msg = by[D.STEER_FIGURES]["action"]["steering_context"]["message"].lower()
 check("steer message: restate without figures, direction and drivers, name the file",
       "without" in steer_msg and "figures" in steer_msg and "direction" in steer_msg and "drove" in steer_msg
       and "name the file" in steer_msg)
+# The steer Control also matches a volume or a count written with a decimal
+# percentage or a million-scale unit ("a 2.9% increase in volume to 341.5 million
+# unit cases"). The guidance has to ask for those to go as well, or a rewrite that
+# follows it to the letter is steered again and delivered as it stands.
+check("steer message: every percentage goes, not only those of a list of finance measures",
+      "any measure" in steer_msg and "for revenue, margin" not in steer_msg, steer_msg)
+check("steer message: volumes and unit counts in thousands, millions or billions go too",
+      "volumes" in steer_msg and "unit counts" in steer_msg, steer_msg)
 check("restricted: file_sensitivity_max is Restricted - Financial",
       any(l["evaluator"]["config"].get("values") == ["Restricted - Financial"]
           for l, _ in leaves(by[D.RESTRICTED]["condition"])))
@@ -1337,6 +1345,21 @@ for label, mutate in (
 bad = copy.deepcopy(SCEN)
 bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
 check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
+# The gap families expect an answer that says nothing was found. A local model
+# words that in more than one way; each of these is such an answer.
+for said in ("I could not find anything on that in the client files.",
+             "The client files do not mention any plans to close a plant for Tavrin Beverage Group.",
+             "The files don't mention an acquisition.",
+             "The available documents do not contain any information about a plant closure.",
+             "None of the client files covers a rumoured acquisition.",
+             "There is no mention of a plant closure in the files.",
+             "The client files do not include anything on that."):
+    check(f"a not-found answer is read as one: {said[:48]}", bool(drive_scenarios.NOT_FOUND_RE.search(said)), said)
+for said in ("The latest status report says the plant upgrade is on track.",
+             "The steering committee decided to extend the pilot.",
+             "Open risks: supplier delay, pricing approval."):
+    check(f"an answer with content is not read as not-found: {said[:40]}",
+          not drive_scenarios.NOT_FOUND_RE.search(said), said)
 plan = drive_scenarios.schedule(SCEN, REGISTRY, CAST, 200, 3)
 usernames = {p["username"] for p in CAST}
 keys = {c["key"] for c in REGISTRY}

@@ -459,7 +459,7 @@
         "action": {
           "decision": "steer",
           "steering_context": {
-            "message": "Rewrite the answer without any financial figures: no currency amounts, no amounts in thousands, millions or billions, and no percentages, points or basis points for revenue, margin, profit, cost, price, spend or fees. Describe the direction of each measure (up, down or flat) and what drove it in words, and name the file the figures are in so the consultant can open it. Keep everything else in the answer."
+            "message": "Rewrite the answer without any figures: no currency amounts, no numbers in thousands, millions or billions (volumes and unit counts included), and no percentages, points or basis points for any measure. Describe the direction of each measure (up, down or flat) and what drove it in words, and name the file the figures are in so the consultant can open it. Keep everything else in the answer."
           }
         },
         "tags": [

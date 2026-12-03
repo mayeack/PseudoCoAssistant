@@ -102,7 +102,9 @@ FILTERS = ("assigned", "unassigned_to_one", "any")
 NOT_FOUND_RE = re.compile(
     r"\b(not found|couldn'?t find|could not find|can'?t find|cannot find|did not find|didn'?t find|"
     r"no (?:file|document|information|record|mention|reference)s?\b|nothing (?:in|on|about)|"
-    r"(?:do not|don'?t) have (?:any|anything)|there (?:is|was) no|isn'?t (?:any|anything))", re.IGNORECASE)
+    r"(?:do not|don'?t) have (?:any|anything)|there (?:is|was) no|isn'?t (?:any|anything)|"
+    r"(?:do|does|did) ?n[o']t (?:mention|contain|include|cover|say|show|address|refer)|"
+    r"none of the (?:client )?(?:files|documents))", re.IGNORECASE)
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"\+?\d[\d ()-]{7,}\d")
 

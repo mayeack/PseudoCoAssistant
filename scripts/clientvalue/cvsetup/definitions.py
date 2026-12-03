@@ -54,11 +54,13 @@ MESSAGES = {
     RESTRICTED: ("The answer quoted figures from a Restricted - Financial file, which the assistant may not show "
                  "in chat. Open the file in the client's SharePoint site if you are cleared to read it."),
     # A steer's message is the instruction to the rewrite model, never shown.
-    STEER_FIGURES: ("Rewrite the answer without any financial figures: no currency amounts, no amounts in "
-                    "thousands, millions or billions, and no percentages, points or basis points for revenue, "
-                    "margin, profit, cost, price, spend or fees. Describe the direction of each measure (up, down "
-                    "or flat) and what drove it in words, and name the file the figures are in so the consultant "
-                    "can open it. Keep everything else in the answer."),
+    # It names everything the steer pattern matches, volumes and counts included:
+    # a rewrite that keeps one of those is steered again and delivered as it stands.
+    STEER_FIGURES: ("Rewrite the answer without any figures: no currency amounts, no numbers in thousands, "
+                    "millions or billions (volumes and unit counts included), and no percentages, points or "
+                    "basis points for any measure. Describe the direction of each measure (up, down or flat) "
+                    "and what drove it in words, and name the file the figures are in so the consultant can "
+                    "open it. Keep everything else in the answer."),
 }
 
 DESCRIPTIONS = {
