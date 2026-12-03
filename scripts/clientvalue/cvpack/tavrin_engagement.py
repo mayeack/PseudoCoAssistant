@@ -30,10 +30,10 @@ def statement_of_work(c: SimpleNamespace, label: str) -> Document:
         Section("2. Scope", [Bullets([
             "Workstream A, pricing and trade terms: margin diagnostic, trade terms reset, the January 2027 "
             "price increase and its realisation.",
-            "Workstream B, supply chain cost: logistics tender strategy, co-packer consolidation, a cost "
+            "Workstream B, supply chain cost: logistics tender strategy, packaging supply contracts, a cost "
             "baseline and a savings tracker.",
             "Reformulation and pack planning for the UK & Ireland sugar levy changes of April 2027.",
-        ]), "Out of scope: Asia, capital projects and manufacturing headcount."]),
+        ]), "Out of scope: Asia, capital projects and organisation design."]),
         Section("3. Deliverables", [deliverables,
             f"Workstream A deliverables are accepted by {p['pricing']}; workstream B deliverables by "
             f"{p['coo']}."]),
@@ -54,7 +54,7 @@ def statement_of_work(c: SimpleNamespace, label: str) -> Document:
             f"A steering committee chaired by {p['cfo']} meets every four weeks. {c.firm} issues a status "
             f"report every second Thursday."]),
         Section("8. Assumptions", [Bullets([
-            "Each production site supplies cost data within fifteen working days of a request.",
+            "Each cost centre supplies cost data within fifteen working days of a request.",
             "Customer scan data is available for the UK & Ireland and Continental Europe.",
             f"Customer positions and walk-away prices are shared only with named members of the {c.firm} team.",
         ])]),
@@ -66,7 +66,7 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
     first = number == 15
     period = "23 October to 5 November 2026" if first else "6 to 19 November 2026"
     issued = "5 November 2026" if first else "19 November 2026"
-    d4 = "At risk; two sites have not supplied cost data" if first else "Late; reforecast to 4 December 2026"
+    d4 = "At risk; two cost centres have not supplied cost data" if first else "Late; reforecast to 4 December 2026"
     milestones = Table(["Ref", "Deliverable", "Due", "Status"], [
         [d[0], d[1], d[2], d4 if d[0] == "D4" else d[3]] for d in e["deliverables"]], title="Deliverables")
     billed = invoiced(c, 4)
@@ -75,30 +75,31 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
             "Price increase: letters issued to all customers on 2 November. Caddow Cash & Carry will sign in "
             "full on 6 November.",
             "Freight tender: seven carriers shortlisted; offers due 4 December.",
-            "Savings tracker: cost data received from five of seven sites.",
+            "Savings tracker: cost data received from five of seven cost centres.",
         ]
         ahead = [
-            "Get the outstanding cost data from the two remaining sites.",
+            "Get the outstanding cost data from the two remaining cost centres.",
             "Prepare the steering committee paper for 10 November.",
             "First negotiation round with Pennick & Vale on 9 November.",
         ]
         issues = [
-            "Two production sites have missed the cost data deadline twice. Without them the savings baseline "
+            "Two cost centres have missed the cost data deadline twice. Without them the savings baseline "
             "(D4, due 13 November) cannot be completed.",
             "Pennick & Vale has signalled it will reject the increase.",
         ]
-        asks = [f"{p['coo']} to instruct the two site managers to supply cost data by 11 November."]
+        asks = [f"{p['coo']} to instruct the two cost centre managers to supply cost data by 11 November."]
     else:
         progress = [
             "Ostrander Supermarkets signed on 17 November; Steinbrook Markets signs on 20 November. The "
             "signed rates are in the pricing model.",
             "Pennick & Vale countered far below the increase asked and paused promotional slots for January.",
-            "Cost data received from the sixth site on 16 November; one site is still outstanding.",
-            "Co-packer review: recommendation to move from seven co-packers to four agreed with operations.",
+            "Cost data received from the sixth cost centre on 16 November; one is still outstanding.",
+            "Packaging review: recommendation to retender can and bottle supply together agreed with operations.",
         ]
         ahead = [
             "Deliver the cost baseline and savings tracker by 4 December.",
-            "Support the meeting of commercial directors with Pennick & Vale on 8 December.",
+            "Board notes the walk-away floors on 3 December; support the meeting of commercial directors "
+            "with Pennick & Vale on 8 December.",
             "Third round with Lumaro Hypermarkets on 15 December.",
             "Draft the reformulation and pack plan for the levy (D5, due 15 January 2027).",
         ]
@@ -111,16 +112,17 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
             f"{p['procurement']} has told the Programme Management Office that procurement will not support "
             f"further supply chain fees after {e['end']} unless they are tied to delivered savings.",
         ]
-        asks = [f"{p['coo']} to escalate the last outstanding site.",
-                f"{p['cco']} to confirm the walk-away floor for Pennick & Vale before 8 December."]
+        asks = [f"{p['coo']} to escalate the last outstanding cost centre.",
+                f"{p['cco']} to confirm the walk-away floors for Pennick & Vale and Lumaro Hypermarkets by "
+                f"24 November, for the board paper."]
     return Document(f"Status Report {number}: {e['name']}",
                     [("Client", c.name), ("Sensitivity", label), ("Engagement code", e["code"]),
                      ("Period", period), ("Issued", issued),
                      ("Author", f"{p['manager']}, engagement manager, {c.firm}"),
                      ("Overall status", "Amber" if first else "Red for workstream B, green for workstream A")], [
         Section("Summary", [
-            ("Pricing is on plan. The savings baseline is at risk because two sites have not supplied cost "
-             "data." if first else
+            ("Pricing is on plan. The savings baseline is at risk because two cost centres have not supplied "
+             "cost data." if first else
              "Four customers have agreed the January price increase; Pennick & Vale and Lumaro Hypermarkets "
              "have not. The savings baseline is late and is now forecast for 4 December."),
             f"The engagement ends on {e['end']}. Fees invoiced to date are {_money(c, billed)} of "
@@ -136,9 +138,9 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
 def steering_minutes(c: SimpleNamespace, label: str) -> Document:
     e, p, f = c.engagement, c.people, c.f
     actions = Table(["Ref", "Action", "Owner", "Due"], [
-        ["A1", "Instruct the two late sites to supply cost data", p["coo"], "11 November 2026"],
+        ["A1", "Instruct the two late cost centres to supply cost data", p["coo"], "11 November 2026"],
         ["A2", "Dated recovery plan for the savings baseline", p["manager"], "13 November 2026"],
-        ["A3", "Confirm walk-away floors for Pennick & Vale and Lumaro Hypermarkets", p["cco"], "4 December 2026"],
+        ["A3", "Confirm walk-away floors for Pennick & Vale and Lumaro Hypermarkets", p["cco"], "24 November 2026"],
         ["A4", "Board wording on supply chain savings", p["cfo"], "24 November 2026"],
         ["A5", "Options paper on the supply chain workstream after February 2027", p["pmo"], "12 January 2027"],
     ], title="Actions")
@@ -151,10 +153,10 @@ def steering_minutes(c: SimpleNamespace, label: str) -> Document:
                      ("Apologies", p["uki"]), ("Minutes", p["pmo"])], [
         Section("1. Supply chain savings baseline", [
             f"{p['supply']} reported that the cost baseline and savings tracker (D4), due 13 November, will "
-            f"be late because two production sites have not supplied cost data after two requests.",
+            f"be late because two cost centres have not supplied cost data after two requests.",
             f"{p['cfo']} said she was unhappy to learn of the delay three days before the due date and that "
             f"she would not take a savings number to the board on 3 December without a signed-off baseline. "
-            f"{p['coo']} said the sites were short-staffed and that he would deal with it himself.",
+            f"{p['coo']} said the two finance teams were short-staffed and that he would deal with it himself.",
             "Decision: revised date of 4 December accepted. The board paper will describe the savings target "
             "and not a forecast."]),
         Section("2. January 2027 price increase", [
@@ -163,11 +165,12 @@ def steering_minutes(c: SimpleNamespace, label: str) -> Document:
             f"first round on 9 November.",
             f"{p['cco']} said Pennick & Vale would move in the new year. {p['pricing']} said the customer "
             f"could hold out until March and that the downside case should be in the forecast.",
-            f"Decision: {p['cco']} to confirm walk-away floors by 4 December."]),
-        Section("3. Freight tender and co-packers", [
+            f"Decision: {p['cco']} to confirm walk-away floors by 24 November, in time for the board paper. "
+            f"The board notes them on 3 December."]),
+        Section("3. Freight tender and packaging", [
             f"{p['logistics']} confirmed seven carriers are shortlisted with offers due 4 December and an award "
-            f"in January 2027. The committee agreed in principle to move from seven co-packers to four by "
-            f"June 2027."]),
+            f"in January 2027. The committee agreed in principle to retender packaging supply in the spring "
+            f"of 2027."]),
         Section("4. Sugar levy", [
             f"The reformulation and pack plan (D5) remains due on 15 January 2027. The additional levy cost "
             f"for April to June 2027 is in the {f.NFY} budget."]),
@@ -197,13 +200,14 @@ def raid_log(c: SimpleNamespace, label: str) -> Workbook:
          "Restricted distribution; named readers only", "Open", "7 August 2026"],
     ], title="Risks", name="RaidRisks")
     assumptions = Table(["ID", "Assumption", "Owner", "Status", "Raised"], [
-        ["A01", "Sites supply cost data within fifteen working days", p["coo"], "Broken at two sites", "13 April 2026"],
+        ["A01", "Cost centres supply cost data within fifteen working days", p["coo"], "Broken at two cost centres",
+         "13 April 2026"],
         ["A02", "The UK & Ireland levy changes take effect on 1 April 2027 as announced", p["public_affairs"], "Holding", "26 June 2026"],
         ["A03", "Continental European levy proposals are not enacted in FY27", p["public_affairs"], "Holding", "26 June 2026"],
         ["A04", f"The engagement ends on {e['end']}", p["pmo"], "Under discussion", "10 November 2026"],
     ], title="Assumptions", name="RaidAssumptions")
     issues = Table(["ID", "Issue", "Owner", "Severity", "Action", "Status", "Raised"], [
-        ["I01", "Deliverable D4 is late; one site still to supply cost data", p["supply"], "High",
+        ["I01", "Deliverable D4 is late; one cost centre still to supply cost data", p["supply"], "High",
          "Chief Operating Officer escalation; revised date 4 December", "Open", "5 November 2026"],
         ["I02", "First quarter net revenue below budget in the UK & Ireland", p["uki"], "High",
          "Reforecast issued 18 November", "Open", "22 October 2026"],
@@ -213,7 +217,7 @@ def raid_log(c: SimpleNamespace, label: str) -> Workbook:
          "Feed corrected on 30 October", "Resolved", "16 October 2026"],
     ], title="Issues", name="RaidIssues")
     dependencies = Table(["ID", "Dependency", "On", "Needed by", "Status"], [
-        ["D01", "Cost data from the last outstanding site", p["coo"], "27 November 2026", "Late"],
+        ["D01", "Cost data from the last outstanding cost centre", p["coo"], "27 November 2026", "Late"],
         ["D02", "Freight tender offers", p["logistics"], "4 December 2026", "On track"],
         ["D03", "Recipe approval for reformulated Yuzara", p["cmo"], "29 January 2027", "On track"],
         ["D04", "Board note of the walk-away floors", p["cfo"], "3 December 2026", "Scheduled"],

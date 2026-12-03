@@ -23,7 +23,8 @@ Everything in the pack is fictional. A client's files never name the other
 client, and no file covers a rumoured acquisition or a plant closure: those
 two questions are meant to find nothing. Walk-away floors, retailer counters
 and unpublished FY27 budget figures are stated only in Restricted - Financial
-files (docs/client-sites.md, "The sensitivity rule").
+files, and those files do not restate the FY26 results or levy figures the
+Confidential files state (docs/client-sites.md, "The sensitivity rule").
 
 Needs python-pptx and pypdf (both pinned in requirements.txt); nothing else
 beyond the stdlib.

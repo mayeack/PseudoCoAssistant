@@ -7,7 +7,7 @@ competitor is always "our largest cola rival".
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from . import corvane_engagement, corvane_strategy, finance_files
 from .finance import derive
@@ -55,14 +55,15 @@ BASE: Dict[str, Any] = {
         "opex": 1290.0,
         "forecast_factor": {"North America": 0.985, "Europe": 0.99, "Latin America": 1.005, "Asia Pacific": 1.01},
         "forecast_basis": "One month of actuals (October 2026) plus eleven months of forecast",
+        # The North America price increase row is derived from the price ladder (price_assumption,
+        # below PRICING) and put first, so the budget and the pricing model cannot disagree.
         "assumptions": [
-            ("List price increase, North America", "6.5% from 1 February 2027", "Grocery; convenience 7.5%, wholesale club 6.0%"),
             ("List price increase, Europe", "5.0% from 1 February 2027", "Zero sugar held at 5.0% in every market"),
             ("Volume", "Down 0.8% in North America, flat in Europe, for the full year",
              "Includes a 3.8% volume loss from the price increase over its eight months, partly offset by new listings"),
             ("Sweetener cost", "Up 9%", "Contracts cover 70% of the FY27 requirement"),
             ("Aluminium cost", "Up 6%", "Hedged to June 2027"),
-            ("Promotion rate", "10.5% of gross sales", "From 11.4% in FY26, by ending the deepest multi-buy deals"),
+            ("Promotion rate", "10.5% of gross sales", "By ending the deepest multi-buy deals"),
             ("Sugar levy", "$9.7m of additional cost in the year",
              "Northern Europe from 1 April 2027; Latin America indexation from 1 January 2027"),
             ("Procurement and line efficiency savings", "$60.0m", "Sweetener contracts, aluminium hedging and canning line upgrades"),
@@ -110,12 +111,12 @@ PRICING: Dict[str, Any] = {
     "ladder": [
         ("Corvane Classic 12 x 355 ml cans", "Grocery", 9.80, 6.5, 22.0, 4.95),
         ("Corvane Classic 6 x 1.5 l bottles", "Grocery", 8.40, 6.5, 24.0, 4.30),
-        ("Corvane Zero Sugar 12 x 355 ml cans", "Grocery", 9.80, 5.0, 22.0, 4.70),
+        ("Corvane Zero Sugar 12 x 355 ml cans", "Grocery", 9.80, 5.0, 22.0, 4.65),
         ("Citravo 12 x 355 ml cans", "Grocery", 9.20, 6.5, 23.0, 4.80),
         ("Corvane Classic 24 x 500 ml bottles", "Convenience", 21.60, 7.5, 14.0, 9.90),
         ("Rushline 12 x 250 ml cans", "Convenience", 16.40, 5.0, 15.0, 7.20),
-        ("Dovanta 12 x 330 ml cans", "Grocery", 7.90, 4.0, 20.0, 3.85),
-        ("Corvane Classic 24 x 355 ml cans", "Wholesale club", 17.90, 6.0, 12.0, 9.60),
+        ("Dovanta 12 x 330 ml cans", "Grocery", 7.90, 4.0, 20.0, 3.80),
+        ("Corvane Classic 24 x 355 ml cans", "Wholesale club", 17.90, 6.0, 12.0, 9.55),
     ],
     # segment, own-price elasticity, planned increase %, confidence
     "elasticity": [
@@ -135,7 +136,7 @@ PRICING: Dict[str, Any] = {
         ("Quillby Wholesale Club", "North America", 8.0, 6.0, 6.0, 4.5, "Accepted", "Signed 21 November 2026"),
         ("Meridale Convenience", "North America", 6.5, 7.5, 3.0, 5.5, "Resisting",
          "Counter-offer due 5 December; trade a display programme for the gap"),
-        ("Brannock Supermarkets", "Europe", 11.0, 5.0, 2.5, 3.5, "In negotiation", "Second round on 11 December"),
+        ("Brannock Supermarkets", "Europe", 11.0, 5.0, 2.5, 3.5, "Resisting", "Second round on 11 December"),
         ("Veldkamp Retail", "Europe", 7.5, 5.0, 4.5, 3.5, "Accepted", "Signed 14 November 2026 at 4.5%"),
     ],
     # scenario, average increase %, volume effect %, net revenue effect $m, gross profit effect $m, comment
@@ -147,6 +148,33 @@ PRICING: Dict[str, Any] = {
         ("Walk-away floor at every retailer", 4.3, -2.5, 128.0, 105.0, "The minimum acceptable outcome"),
     ],
 }
+
+
+def brand_of(pack: str) -> str:
+    """The brand a ladder pack belongs to (the longest brand name it starts with)."""
+    return max((b for b, _ in BASE["brands"] if pack.startswith(b)), key=len)
+
+
+def price_assumption(ladder: List[Any]) -> Tuple[str, str, str]:
+    """The budget's North America price increase assumption, written from the price
+    ladder: each channel's headline is its first pack's increase, and every brand
+    that takes a different increase in that channel is named with its own."""
+    channels: Dict[str, List[Any]] = {}
+    for row in ladder:
+        channels.setdefault(row[1], []).append(row)
+    parts = []
+    for channel, rows in channels.items():
+        headline = rows[0][3]
+        others = []
+        for pack, _channel, _price, rise, _terms, _cost in rows:
+            named = f"{brand_of(pack)} {rise:.1f}%"
+            if rise != headline and named not in others:
+                others.append(named)
+        parts.append(f"{channel} {headline:.1f}%" + (f" ({', '.join(others)})" if others else ""))
+    return ("List price increase, North America", f"{ladder[0][3]:.1f}% from 1 February 2027", "; ".join(parts))
+
+
+BASE["budget"]["assumptions"].insert(0, price_assumption(PRICING["ladder"]))
 
 # The engagement the firm runs for this client.
 ENGAGEMENT: Dict[str, Any] = {
@@ -216,12 +244,12 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
     c.promo_comment = (f"Promotion spend rose {f.promo_growth:.1f}% in the year; the fourth quarter rate of "
                        f"{f.promo_rate_q[3]:.1f}% is the highest on record.")
     c.budget_status = "Approved by the executive committee on 20 November 2026; to the board on 9 December 2026"
-    c.forecast_comment = ("North America and Europe are forecast below budget because Halvern Markets, "
-                          "Meridale Convenience and Brannock Supermarkets are resisting the February price "
-                          "increase.")
+    resisting = [r[0] for r in PRICING["retailers"] if r[6] == "Resisting"]
+    c.forecast_comment = (f"North America and Europe are forecast below budget because {', '.join(resisting[:-1])} "
+                          f"and {resisting[-1]} are resisting the February price increase.")
     c.forecast_drivers = {
         "North America": "Halvern Markets and Meridale Convenience resisting the price increase",
-        "Europe": "Brannock Supermarkets still in negotiation",
+        "Europe": "Brannock Supermarkets resisting the price increase",
         "Latin America": "Stronger cola volume in October",
         "Asia Pacific": "Dovanta and zero sugar ahead of plan",
     }
@@ -236,9 +264,9 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
     assert steps["Price increase"] == c.plan_gp and PRICING["scenarios"][0][2] == -3.8
     assert f"{f.promo_rate_total:.1f}" == "11.4" and f"{f.bud_promo_rate:.1f}" == "10.5", f.promo_rate_total
     assert f.m(f.levy_budget) == "$9.7m" and f.m(c.savings) == "$60.0m", (f.levy_budget, c.savings)
-    c.levy_comment = (f"Annual gross cost at {f.FY} volumes and announced rates is {f.m(f.levy_gross)}; net "
-                      f"exposure after reformulation and pack changes is {f.m(f.levy_net)}. The {f.NFY} "
-                      f"budget carries {f.m(f.levy_budget)} of additional levy cost.")
+    c.levy_comment = (f"The {f.NFY} budget carries {f.m(f.levy_budget)} of additional levy cost. The annual "
+                      f"gross cost and the net exposure at {f.FY} volumes are in the {f.FY} annual financial "
+                      f"statements.")
     return c
 
 

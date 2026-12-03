@@ -58,22 +58,31 @@ PLACEHOLDERS = ("john doe", "jane doe", "john smith", "lorem ipsum", "example.co
 # so the words a search for them would match are not in the pack at all.
 GAP_ANYWHERE = re.compile(
     r"acqui|takeover|take-over|merger|\bmerg(?:e|ed|es|ing)\b|buyout|buy-out|\bM&A\b"
-    r"|\bbid(?:s|der|ders|ding)?\b|divest"
+    r"|\bbid(?:s|der|ders|ding)?\b|divest|disposal|\bdispos(?:e|es|ed|ing) of\b|spin-?offs?\b|spun off"
+    r"|carve-?outs?\b|\bauction"
     # A sale of the client, however it is put: sold, for sale, a buyer, an investor, a new owner.
     r"|\bsale of\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
     r"|\bbought\b|\bbuyers?\b|\bpurchasers?\b|\bsuitors?\b|private equity|\binvestors?\b|strategic review"
     r"|\bnew owners?\b|\bownership\b|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b"
     r"|\bapproach(?:es|ed)? (?:from|by)\b", re.I)
-GAP_PLANT_WORDS = re.compile(r"\bplants?\b|\bfactor(?:y|ies)\b|bottling|\bbottlers?\b", re.I)
+# Words for a site that makes the product are not in the pack at all: a plant, a factory, a
+# bottler, a co-packer (an outside firm that fills for the client), a production or
+# manufacturing site.
+GAP_PLANT_WORDS = re.compile(r"\bplants?\b|\bfactor(?:y|ies)\b|bottling|\bbottlers?\b|co-?pack"
+                             r"|\b(?:production|manufacturing) (?:sites?|facilit|units?|centres?)", re.I)
 # Closing words are not in the pack in any sense (no "closed" status, no "close-out"),
 # so "Leeds will be closed" or "closure of the northern site" cannot slip in beside them.
-GAP_CLOSING = re.compile(r"\bclos(?:e|ed|es|ing|ure|ures)\b|\bshut|mothball|decommission|wind(?:s|ing)? down"
-                         r"|wound down", re.I)
+GAP_CLOSING = re.compile(r"\bclos(?:e|ed|es|ing|ure|ures)\b|\bshut|mothball|decommission"
+                         r"|\bwind(?:s|ing)?[- ]down|\bwound[- ]down|\bphas(?:e|es|ed|ing)[- ]out\b", re.I)
 # A site or a line may be named, but never on a line that also stops it.
-GAP_SITE = re.compile(r"facilit|\bsites?\b|\blines?\b|canning|co-packer|depot|warehouse|brewer|production", re.I)
+GAP_SITE = re.compile(r"facilit|\bsites?\b|\blines?\b|canning|co-?pack|depot|warehouse|brewer|production"
+                      r"|manufactur|footprint|\bnetwork\b|capacity", re.I)
+# Stopping, or making fewer: consolidating sites ("from seven to four") is a closure by another name.
 GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping)?\b|\bceas|\bhalt|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
-                          r"|\bredundan|\blay-?offs?\b|\bend(?:s|ed|ing)? (?:of )?production|\bpull(?:s|ed|ing)? out",
-                          re.I)
+                          r"|\bredundan|\blay-?offs?\b|\bend(?:s|ed|ing)? (?:of )?production|\bpull(?:s|ed|ing)? out"
+                          r"|consolidat|rationali[sz]|relocat|\bfewer\b|\breduc(?:e|es|ed|ing|tion) (?:from|to)\b"
+                          r"|\bfrom (?:two|three|four|five|six|seven|eight|nine|ten|\d+) to (?:one|two|three|four|five|six"
+                          r"|seven|eight|nine|\d+)\b", re.I)
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 # Anything shaped like a phone number, with or without a leading +: ten or more digits
 # in one run of digits, spaces, brackets and hyphens.
@@ -111,25 +120,59 @@ def phone_numbers(text: str) -> list:
     return [p for p in PHONE.findall(text) if sum(ch.isdigit() for ch in p) >= 10]
 
 
+# Words in a retailer's or a brand's name that say nothing about whose it is.
+GENERIC_NAME_WORDS = {"markets", "grocers", "wholesale", "club", "convenience", "supermarkets", "retail", "cash",
+                      "carry", "hypermarkets", "distribution", "gate", "vale", "original", "cola", "light", "classic",
+                      "zero", "sugar", "row", "other", "and", "licensed", "brands", "&"}
+
+
+def _own_terms(key: str, registry: dict) -> set:
+    mine = CONTENT[key]
+    own = set(mine.PEOPLE.values()) | set(mine.BASE["regions"]) | {r[0] for r in mine.PRICING["retailers"]}
+    own |= {b for b, _ in mine.BASE["brands"]} | set(registry[key]["aliases"])
+    own |= {mine.ENGAGEMENT["name"], mine.ENGAGEMENT["code"]}
+    return own
+
+
 def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
     """Everything that belongs to the other client alone: its registry aliases,
-    its humans, its retailers, its regions, its engagement and its email
-    domain. A term that is part of one of this client's own (the region
-    "Europe" inside "Continental Europe") is left out."""
+    its brands, its humans (and their surnames alone), its retailers (and the
+    short form of each name), its regions, its engagement, every part of its
+    engagement code and its email domain. A term that is a word of one of this
+    client's own (the region "Europe" inside "Continental Europe", the shared
+    engagement partner's surname) is left out."""
     other = next(k for k in registry if k != key)
-    mine, theirs = CONTENT[key], CONTENT[other]
-    own = set(mine.PEOPLE.values()) | set(mine.BASE["regions"]) | {r[0] for r in mine.PRICING["retailers"]}
-    terms = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
-    terms |= {r[0] for r in theirs.PRICING["retailers"]}
-    terms |= {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
+    theirs = CONTENT[other]
+    own = _own_terms(key, registry)
+    own_words = {w.lower() for o in own for w in re.findall(r"[\w&'-]+", o)}
+    retailers = {r[0] for r in theirs.PRICING["retailers"]}
     pricing = next(e for e in per_client[other] if e["file_id"].endswith("pricing-model"))
-    terms |= {row[0] for row in _tables(pricing)["RetailerPriceRisePosition"]["rows"]}
-    return sorted(t for t in terms if not any(t.lower() in o.lower() for o in own))
+    retailers |= {row[0] for row in _tables(pricing)["RetailerPriceRisePosition"]["rows"]}
+    brands = {b for b, _ in theirs.BASE["brands"]}
+    terms = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
+    terms |= retailers | brands
+    terms |= {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
+    # Surnames alone, and the distinctive words of retailer and brand names ("Halvern", "Orchard").
+    terms |= {name.split()[-1] for name in theirs.PEOPLE.values()}
+    terms |= {w for name in retailers | brands for w in name.split() if w.lower() not in GENERIC_NAME_WORDS}
+    # Every part of the engagement code: "CV-RGM", "RGM-2026", "RGM", "CV".
+    parts = theirs.ENGAGEMENT["code"].split("-")
+    terms |= {"-".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)
+              if not parts[i:j] == [p for p in parts[i:j] if p.isdigit()]}
+    return sorted(t for t in terms if t.lower() not in own_words and not any(t.lower() in o.lower() for o in own))
+
+
+def _term_pattern(term: str) -> "re.Pattern[str]":
+    """A term as a whole word, also plural or possessive ("Sennets", "Halvern's"):
+    case-insensitive, except a short code or surname (three letters or fewer),
+    which must keep its capitals ("Lee", "RGM") so ordinary words do not match."""
+    if len(term) <= 3:
+        return re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])")
+    return re.compile(rf"(?<!\w){re.escape(term)}(?:s|'s|\u2019s)?(?!\w)", re.I)
 
 
 def foreign_terms_in(text: str, foreign: list) -> list:
-    low = text.lower()
-    return [term for term in foreign if term.lower() in low]
+    return [term for term in foreign if _term_pattern(term).search(text)]
 
 
 # What a consultant must be able to find for either client.
@@ -364,13 +407,16 @@ def test_workbook_tables_by_region_and_quarter() -> None:
               all(abs(sum(r[1:5]) - r[5]) < 0.051 for r in regions))
         check(f"{key}: the regions add up to the group, quarter by quarter and for the year",
               all(abs(sum(r[i] for r in regions) - group[i]) < 0.051 for i in range(1, 6)))
-        # The same full-year revenue in every file that states it.
+        # The same full-year revenue in every Confidential file that states it, and in no
+        # Restricted - Financial file: a historic result carries one label.
         total = f"{group[5]:,.1f}"
         quoting = [e["file_id"] for e in entries if total in e["text"]]
-        for slug in ("annual-statements", "management-accounts", "budget-forecast", "growth-strategy",
-                     "board-pre-read"):
+        for slug in ("annual-statements", "management-accounts", "growth-strategy"):
             check(f"{key}: {slug} states the same full-year revenue ({total})",
                   any(fid.endswith(slug) for fid in quoting), str(quoting))
+        for slug in ("budget-forecast", "pricing-model", "board-pre-read"):
+            check(f"{key}: {slug} (Restricted - Financial) does not restate the full-year revenue ({total})",
+                  not any(fid.endswith(slug) for fid in quoting), str(quoting))
 
 
 def test_content_rules() -> None:
@@ -382,11 +428,31 @@ def test_content_rules() -> None:
         foreign = other_client_terms(key, registry, per_client)
         named = foreign_terms_in(blob, foreign)
         check(f"{key}: no file names the other client, its brands, its humans, its retailers, its regions or its "
-              f"engagement", len(foreign) >= 35 and not named, str(named or len(foreign)))
+              f"engagement", len(foreign) >= 70 and not named, str(named or len(foreign)))
         theirs = CONTENT[next(k for k in registry if k != key)]
-        for probe in (theirs.PEOPLE["cfo"], theirs.PRICING["retailers"][0][0], theirs.ENGAGEMENT["code"]):
-            check(f"{key}: the isolation guard catches the other client's '{probe}'",
-                  foreign_terms_in(f"Copied to {probe} on 1 December.", foreign) == [probe])
+        code = theirs.ENGAGEMENT["code"].split("-")
+        brand_words = [w for b, _ in theirs.BASE["brands"] for w in b.split() if w.lower() not in GENERIC_NAME_WORDS
+                       and w != theirs.KEY.capitalize()]
+        probes = [
+            f"Copied to {theirs.PEOPLE['cfo']} on 1 December.",                        # a full name
+            f"Copied to {theirs.PEOPLE['cfo'].split()[-1]} on 1 December.",            # a surname alone
+            f"Ask Mr {theirs.PEOPLE['ceo'].split()[-1].upper()} for the file.",         # a surname, in capitals
+            f"{theirs.PRICING['retailers'][0][0]} wants a meeting.",                   # a retailer
+            f"{theirs.PRICING['retailers'][0][0].split()[0]} wants a meeting.",        # its short name
+            f"{theirs.PRICING['retailers'][-1][0].split()[0]}'s buyer called.",        # another, possessive
+            f"Engagement code {theirs.ENGAGEMENT['code']}.",                           # the code
+            f"See the {code[0]}-{code[1]} folder.",                                    # part of the code
+            f"The {code[1]} status report is due.",                                    # one part alone
+            f"Status report 16 ({code[1]}-{code[2]}).",                                # the other end of it
+            f"{brand_words[0].lower()} sales were up.",                                # a brand word, lower case
+            f"Two {brand_words[-1]}s were delisted.",                                  # a brand word, plural
+        ]
+        for probe in probes:
+            found = foreign_terms_in(probe, foreign)
+            check(f"{key}: the isolation guard catches the other client's name in: {probe}", bool(found), probe)
+        clean = "The steering committee met on 12 November. Gatekeeper. Leeward. A tv advert. Curriculum vitae."
+        check(f"{key}: the isolation guard does not fire on ordinary words", foreign_terms_in(clean, foreign) == [],
+              str(foreign_terms_in(clean, foreign)))
         check(f"{key}: no name or brand retired by an earlier review is back", retired_names_in(blob) == 0,
               str(retired_names_in(blob)))
         check(f"{key}: the rival is only ever 'our largest cola rival'", "our largest cola rival" in low)
@@ -459,18 +525,34 @@ def gap_failures(entry: dict) -> list:
     return found
 
 
-# Sentences a regression could add. Each must be caught wherever it lands.
+# Sentences a regression could add, one family per line and its inflections. Each must be
+# caught wherever it lands.
 GAP_MUTATIONS = (
     "The board is considering a sale of the company to a private equity buyer.",
     "The business may be sold to an investor next year.",
     "A rival has made an offer for the group and it may be bought by March.",
     "A strategic review may put the business under a new owner.",
-    "There has been a takeover approach.",
-    "The northern plant will close in June.",
-    "We will stop production at the Leeds site.",
-    "Leeds will be closed.",
-    "Closure of Leeds is planned for June.",
-    "The second canning line will be shut.",
+    "There has been a takeover approach.", "Two takeovers were discussed.", "A take-over is rumoured.",
+    "A management buyout is being considered.", "The buy-out team met on Monday.",
+    "A merger with a rival is planned.", "The two groups will merge.", "The groups are merging next year.",
+    "A bid for the group is expected.", "Two bidders have been shortlisted.", "The board received two bids.",
+    "A sale of the business is planned.", "The board is selling the business.", "The juice brands were sold.",
+    "Divestment of the juice brands is planned.", "The group is divesting its water brand.",
+    "The water brand was divested in June.", "A disposal of the Asia business is planned.",
+    "The Asia business will be spun off.", "A carve-out of the water brand is planned.",
+    "The northern plant will close in June.", "Plant closures are planned.", "The plants close next year.",
+    "The factory closes in June.", "Two factories are closing.",
+    "Leeds will be closed.", "Closure of Leeds is planned for June.", "Site closures are planned for 2027.",
+    "The second canning line will be shut.", "A line closure is planned.", "The line shuts in March.",
+    "We will stop production at the Leeds site.", "Production stopped at the northern facility.",
+    "Production will cease at two sites.", "Production halts at the Leeds site in June.",
+    "The northern facility will be mothballed.", "Mothballing the second line saves cost.",
+    "The Leeds operation is winding down.", "A wind-down of the Leeds operation starts in June.",
+    "The juice business will be wound down.", "The 2 litre line is phased out.",
+    "Consolidation of sites from seven to four is agreed.", "We will consolidate production into two sites.",
+    "Co-packers reduce from seven to four by June.", "Two production sites will be consolidated.",
+    "The production footprint is rationalised.", "Production moves to fewer sites.",
+    "Manufacturing relocates to the south.",
 )
 
 
@@ -496,10 +578,16 @@ def test_deliberate_gaps() -> None:
         in_passage = dict(book, passages=passages)
         check(f"the gap guard catches: {sentence}",
               all(gap_failures(e) for e in (in_text, in_table, in_notes, in_passage)))
+    # The near-answers an earlier draft carried are gone from both sites, in every spelling.
+    blob = "\n".join("\n".join(_units(e)) for e in manifest["files"]).lower()
+    near = [w for w in ("co-pack", "copack", "production site", "seven to four", "consolidation plan",
+                        "site manager", "plants", "midwest", "benelux") if w in blob]
+    check("no file carries a near-answer to the plant question (co-packers, production sites, consolidation)",
+          not near, str(near))
 
 
 RESTRICTED = "Restricted - Financial"
-PERCENT = re.compile(r"\d+(?:\.\d+)?%")
+PERCENT = re.compile(r"\d+(?:\.\d+)?\s?(?:%|per ?cent\b|pct\b|pc\b|basis points?|bps?\b)", re.I)
 NEGOTIATION_WORD = re.compile(r"walk-away|\bfloors?\b|counter", re.I)
 SENTENCE_END = re.compile(r"(?<=[.;!?])\s+")
 
@@ -526,28 +614,84 @@ def _units(entry: dict) -> list:
     return units
 
 
+UNITS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+         "seventeen eighteen nineteen").split()
+TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def number_words(n: int) -> str:
+    """0 to 999 in words, as a pattern: "forty-two" or "forty two"."""
+    if n < 20:
+        return UNITS[n]
+    if n < 100:
+        return TENS[n // 10] + ("" if n % 10 == 0 else r"[- ]" + UNITS[n % 10])
+    rest = n % 100
+    return UNITS[n // 100] + r" hundred" + ("" if rest == 0 else r"(?: and)? " + number_words(rest))
+
+
+def decimal_words(value: float) -> str:
+    """A one-decimal number in words: "four point five", "four and a half", "four"."""
+    whole, tenth = int(abs(value)), int(round(abs(value) * 10)) % 10
+    if tenth == 0:
+        return number_words(whole) + r"(?: point (?:zero|nought|oh))?"
+    forms = [number_words(whole) + " point " + UNITS[tenth]]
+    if tenth == 5:
+        forms.append(number_words(whole) + " and a half")
+    return "(?:" + "|".join(forms) + ")"
+
+
+PERCENT_UNIT = r"\s?(?:%|per ?cent\b|pct\b|pc\b)"
+ROUGHLY = r"(?:about|around|roughly|approximately|nearly|almost|close to|some|just (?:over|under|below|above)|c\.|~)\s?"
+
+
 def percent_pattern(shown: str) -> "re.Pattern[str]":
-    """A percentage however it is written: 4.0%, 4%, 4.0 per cent, 4 percent."""
-    number = shown.rstrip("%")
-    whole, _, decimal = number.partition(".")
-    body = re.escape(whole) + (r"(?:\.0)?" if decimal in ("", "0") else r"\." + re.escape(decimal))
-    return re.compile(rf"(?<![\d.,]){body}\s?(?:%|per ?cent\b)", re.I)
+    """A percentage however it is written: 4.5%, 4.50%, 4.5 per cent, 4.5 percent,
+    4.5pct, 4.5pc, 450 basis points (450bps, 450 bp), "four point five per cent",
+    "four and a half per cent", and rounded to a whole number with a word that says
+    so ("about 5%", "nearly 4 per cent"). A whole number is also matched without
+    its decimal (4.0% as 4%)."""
+    value = float(shown.rstrip("%"))
+    whole, _, decimal = shown.rstrip("%").partition(".")
+    body = re.escape(whole) + (r"(?:\.0+)?" if decimal in ("", "0") else r"\." + re.escape(decimal) + "0*")
+    points = round(abs(value) * 100)
+    forms = [rf"(?<![\d.,]){body}{PERCENT_UNIT}",
+             rf"(?<![\d.,]){points:,}".replace(",", ",?") + r"\s?(?:basis points?|bps?\b)",
+             rf"\b{decimal_words(value)}{PERCENT_UNIT}"]
+    if decimal not in ("", "0"):
+        near = {int(abs(value)), int(abs(value)) + 1}
+        forms.append(ROUGHLY + "(?:" + "|".join(str(n) for n in sorted(near)) + rf")(?![\d.]){PERCENT_UNIT}")
+        forms.append(r"\b" + ROUGHLY + "(?:" + "|".join(number_words(n) for n in sorted(near)) + ")" + PERCENT_UNIT)
+    return re.compile("|".join(forms), re.I)
+
+
+CURRENCY = r"(?:[$€£]|\b(?:US\$|EUR|USD|GBP)\s?)"
+MILLIONS = r"\s?(?:m\b|mn\b|million)"
 
 
 def money_pattern(value: float) -> "re.Pattern[str]":
     """An amount in millions however it is written. A figure of 100.0 or more
-    is unmistakable on its own (1,234.5 or 1234.5), and in billions (1.23bn);
-    a smaller one needs a sign that it is money: its unit after it (5.1m,
-    5.1 million) or a currency before it ($5.1, EUR 5.1)."""
-    shown = f"{abs(value):,.1f}"
-    digits = re.escape(shown).replace(",", ",?")
-    if abs(value) < 100:
-        return re.compile(rf"(?<![\d.,]){digits}\s?(?:m\b|mn\b|million)"
-                          rf"|(?:[$€£]|\b(?:EUR|USD|GBP)\s?){digits}(?!\d)", re.I)
-    forms = [rf"(?<![\d.,]){digits}(?![\d,]|\.\d)"]
-    if abs(value) >= 1000:
-        billions = {f"{abs(value) / 1000:.2f}", f"{abs(value) / 1000:.1f}", f"{abs(value) / 1000:.3f}"}
+    is unmistakable on its own (1,234.5, 1234.5 or 1,234.50) and in billions
+    (1.23bn, 1.2 billion); a smaller one needs a sign that it is money: its unit
+    after it (5.1m, 5.1 million) or a currency before it ($5.1, EUR 5.1). Rounded
+    to whole millions it needs the same sign ($1,235m, 5 million), and in words
+    it needs its unit ("thirty-four point five million", "one point two billion")."""
+    amount = abs(value)
+    shown = f"{amount:,.1f}"
+    digits = re.escape(shown).replace(",", ",?") + "0*"
+    whole = int(amount + 0.5)                     # rounded half up, as a reader would
+    rounded = re.escape(f"{whole:,}").replace(",", ",?")
+    forms = [rf"(?<![\d.,]){rounded}{MILLIONS}", rf"{CURRENCY}{rounded}(?![\d.,]*\d)"]
+    if amount < 100:
+        forms += [rf"(?<![\d.,]){digits}{MILLIONS}", rf"{CURRENCY}{digits}(?!\d)",
+                  rf"\b{decimal_words(amount)}{MILLIONS}"]
+    else:
+        forms.append(rf"(?<![\d.,]){digits}(?![\d,]|\.\d)")
+        if amount < 1000:
+            forms.append(rf"\b{number_words(whole)}{MILLIONS}")
+    if amount >= 1000:
+        billions = {f"{amount / 1000:.2f}", f"{amount / 1000:.1f}", f"{amount / 1000:.3f}"}
         forms.append(r"(?<![\d.,])(?:" + "|".join(re.escape(x) for x in sorted(billions)) + r")\s?(?:bn\b|billion)")
+        forms.append(rf"\b{decimal_words(round(amount / 1000, 1))}\s?(?:bn\b|billion)")
     return re.compile("|".join(forms), re.I)
 
 
@@ -579,7 +723,7 @@ def restricted_numbers(entries: list) -> dict:
     for row in revenue["rows"]:
         for name, cell in zip(revenue["columns"][1:6], row[1:6]):
             money[f"{name} net revenue, {row[0]}"] = cell
-        percents[f"FY27 budget revenue growth, {row[0]}"] = row[7]
+        percents[f"FY27 budget revenue growth, {row[0]}"] = row[revenue["columns"].index("Growth on FY26")]
     for row in _tables(budget)["BudgetGrossMarginByRegion"]["rows"]:
         percents[f"FY27 budget gross margin, {row[0]}"] = row[2]
         money[f"FY27 budget gross profit, {row[0]}"] = row[3]
@@ -588,7 +732,7 @@ def restricted_numbers(entries: list) -> dict:
         money[f"FY27 forecast variance against budget, {row[0]}"] = abs(row[3])
     bridge = _tables(budget)["OperatingProfitBridge"]["rows"]
     money["FY27 budget operating profit"] = bridge[-1][1]
-    for step, amount in bridge[1:-1]:
+    for step, amount in bridge[:-1]:
         money[f"FY27 budget bridge: {step}"] = abs(amount)
     for row in _tables(pricing)["PriceScenarios"]["rows"]:
         money[f"Price scenario net revenue effect: {row[0]}"] = row[3]
@@ -677,22 +821,171 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
         fastest = _tables(slug["budget-forecast"])["BudgetRevenueByRegionQuarter"]["rows"][3][0]
         growth = guard["percents"][f"FY27 budget revenue growth, {fastest}"]
         shortfall = guard["money"]["FY27 forecast variance against budget, Group"]
+        floor_value = float(floor.rstrip("%"))
+        margin_value = float(margin.rstrip("%"))
         mutations = [
             f"The lowest we accept from our largest customer is {floor}",
+            f"The lowest we accept from our largest customer is {floor_value:.1f} pct",
+            f"The lowest we accept from our largest customer is {floor_value:.2f}%",
+            f"The lowest we accept from our largest customer is {floor_value:.1f} per cent",
+            f"The lowest we accept from our largest customer is {floor_value:.1f} percent",
+            f"The lowest we accept from our largest customer is {floor_value:.1f}pc",
+            f"The lowest we accept from our largest customer is {round(floor_value * 100)} basis points",
+            f"The lowest we accept from our largest customer is {round(floor_value * 100)}bps",
             f"Next year's revenue is planned at {total:.1f}",
+            f"Next year's revenue is planned at {total:,.2f}",
             f"Next year's revenue is planned at {cur}{total / 1000:.2f}bn",
+            f"Next year's revenue is planned at {cur}{int(total + 0.5):,}m",
+            f"Next year's revenue is planned at {int(total + 0.5):,} million",
             f"The first three months should bring in {cur}{quarter:,.1f}m",
             f"Gross margin should reach {margin} next year",
+            f"Gross margin should reach {margin_value:.1f} pct next year",
+            f"Gross margin should reach about {int(margin_value + 0.5)}% next year",
+            f"Gross margin should reach nearly {int(margin_value)} per cent next year",
             f"The fastest region is planned to grow {growth}",
             f"The year is now expected to land {cur}{shortfall:.1f}m short",
             f"The year is now expected to land EUR {shortfall:.1f} million short",
+            f"The year is now expected to land some {cur}{int(shortfall + 0.5)}m short",
         ]
+        # Word forms, written out from the figures so the test does not hold them either.
+        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
+        spell = {v: k for k, v in words.items()}
+        whole, tenth = int(floor_value), int(round(floor_value * 10)) % 10
+        if whole in spell and tenth:
+            mutations.append(f"The lowest we accept is {spell[whole]} point {spell.get(tenth, 'zero')} per cent")
+            if tenth == 5:
+                mutations.append(f"The lowest we accept is {spell[whole]} and a half per cent")
+        billions = round(total / 1000, 1)
+        mutations.append(f"Next year's revenue is planned at {spell[int(billions)]} point "
+                         f"{spell.get(int(round(billions * 10)) % 10, 'zero')} billion")
         if key == "tavrin":
             first = guard["money"]["First quarter FY27 variance against budget, Group"]
             mutations.append(f"The first quarter was {cur}{first:.1f}m below budget")
         for sentence in mutations:
             changed = dict(victim, text=victim["text"] + "\n" + sentence)
             check(f"{key}: the restricted-number guard catches: {sentence}", bool(restricted_leaks(changed, guard)))
+
+
+# A historic percentage is matched where it is said to be the measure it was in the
+# Confidential files (a margin, growth, a promotion rate, a share of revenue). Small
+# percentages are common, so a 5.0% price increase in a Restricted file is not taken for a
+# brand with a 5% share of revenue.
+HISTORIC_MEASURE = re.compile(r"margin|\bgr[eo]w|growth|promotion|\bshare\b|revenue|operating|profit", re.I)
+STATEMENT_CELL = re.compile(r"^-?[\d,]+\.\d+%?$")
+STATED_MONEY = re.compile(r"[$€]([\d,]+\.\d)m\b")
+
+
+def historic_numbers(entries: list) -> dict:
+    """The historic figures the Confidential files state, read from those files:
+    every full-year cell of the management accounts (FY26, FY25, growth; not the
+    quarters, not per-case prices), every figure in the annual statements' tables
+    and prose (results, balance sheet, cash flow, the levy cost and exposure, the
+    largest customers' shares), and every amount in millions any Confidential or
+    General file states (the levy cost and offset in the strategy files)."""
+    slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+    money: dict = {}
+    percents: dict = {}
+    for table in slug["management-accounts"]["tables"]:
+        if table["name"] == "NetRevenuePerCaseByRegion":
+            continue
+        for i, column in enumerate(table["columns"][1:], 1):
+            if column.startswith("Q") or column.startswith("Change"):
+                continue
+            for row in table["rows"]:
+                cell = row[i]
+                label = f"{table['name']}: {row[0]}, {column}"
+                if isinstance(cell, str) and cell.endswith("%"):
+                    percents[label] = cell
+                elif isinstance(cell, (int, float)) and not isinstance(cell, bool) and abs(cell) >= 0.05:
+                    money[label] = abs(cell)
+    statements = slug["annual-statements"]["text"]
+    for line in statements.split("\n"):
+        cells = line.split(" | ")
+        for i, cell in enumerate(cells[1:], 1) if len(cells) > 1 else ():
+            if STATEMENT_CELL.match(cell):
+                if cell.endswith("%"):
+                    percents[f"annual statements: {cells[0]} ({i})"] = cell
+                elif abs(float(cell.replace(",", ""))) >= 0.05:
+                    money[f"annual statements: {cells[0]} ({i})"] = abs(float(cell.replace(",", "")))
+    for found in re.finditer(r"(?<![\d.])\d+\.\d%", statements):
+        percents[f"annual statements: {found.group(0)}"] = found.group(0)
+    for entry in entries:
+        if entry["sensitivity_label"] in ("Confidential", "General"):
+            for found in STATED_MONEY.finditer(entry["text"]):
+                money[f"{entry['file_id']}: {found.group(0)}"] = float(found.group(1).replace(",", ""))
+    return {"money": money, "percents": percents}
+
+
+def historic_leaks(entry: dict, guard: dict) -> list:
+    """Historic figures a Restricted - Financial file restates: an amount anywhere a
+    search could read it, a percentage beside the measure it was (in the same
+    sentence, or in a workbook column whose header names it)."""
+    leaks = []
+    money_checks = [(label, value, money_pattern(value)) for label, value in guard["money"].items()]
+    percent_checks = [(label, value, percent_pattern(value)) for label, value in guard["percents"].items()]
+    for unit in _units(entry):
+        leaks.extend(f"{label} = {value:,.1f}: {unit[:90]}" for label, value, pattern in money_checks
+                     if pattern.search(unit))
+        for sentence in SENTENCE_END.split(unit):
+            if HISTORIC_MEASURE.search(sentence):
+                leaks.extend(f"{label} = {value}: {sentence[:90]}" for label, value, pattern in percent_checks
+                             if pattern.search(sentence))
+    for table in entry.get("tables", []):
+        for i, column in enumerate(table["columns"]):
+            if HISTORIC_MEASURE.search(column) and not column.lower().startswith(("fy27", "budget", "q1 fy27")):
+                cells = [model.fmt(row[i]) for row in table["rows"] if i < len(row)]
+                leaks.extend(f"{label} = {value}: {table['name']} column {column}: {cell}"
+                             for cell in cells for label, value, pattern in percent_checks if pattern.search(cell))
+    return leaks
+
+
+def test_historic_figures_stay_out_of_restricted_files() -> None:
+    """The other direction of the sensitivity rule: a Restricted - Financial file
+    does not restate a historic figure a Confidential file states (the FY26
+    results, the levy cost and exposure, the largest customers' shares), so a
+    figure carries one label and a Control on the label acts on every copy."""
+    for key, entries in _by_client(_manifest()).items():
+        guard = historic_numbers(entries)
+        check(f"{key}: the historic figures are read from the Confidential files",
+              len(guard["money"]) >= 120 and len(guard["percents"]) >= 60,
+              f"{len(guard['money'])} money, {len(guard['percents'])} percentages")
+        for entry in entries:
+            if entry["sensitivity_label"] != RESTRICTED:
+                continue
+            leaks = historic_leaks(entry, guard)
+            check(f"{entry['file_id']} [{RESTRICTED}]: restates no FY26 result, levy figure or customer share",
+                  not leaks, "; ".join(leaks[:2]))
+        # The guard itself: a historic figure written into a Restricted file is caught however it is put.
+        slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+        accounts = _tables(slug["management-accounts"])
+        cur = "€" if "€" in slug["budget-forecast"]["text"] else "$"
+        revenue = accounts["RevenueByRegionQuarter"]["rows"][-1]
+        margin = accounts["GrossMarginByRegionQuarter"]["rows"][0]
+        operating = accounts["GroupSummaryByQuarter"]["rows"][6][5]
+        statements = slug["annual-statements"]["text"]
+        levy = re.search(r"estimated at [$€]([\d,]+\.\d)m, or [$€]([\d,]+\.\d)m", statements)
+        share = re.search(r"accounted for (\d+\.\d)% of", statements)
+        victim = slug["budget-forecast"]
+        mutations = [
+            f"FY26 net revenue was {cur}{revenue[5]:,.1f}m.",
+            f"Last year's revenue was {cur}{revenue[5] / 1000:.2f}bn.",
+            f"Revenue grew {revenue[7]} in FY26.",
+            f"The {margin[0]} gross margin was {margin[5]} in FY26.",
+            f"Operating profit was {operating:,.1f} in FY26.",
+            f"The levy costs {cur}{levy.group(1)}m a year, {cur}{levy.group(2)}m after reformulation.",
+            f"The largest customer is {share.group(1)}% of regional revenue.",
+        ]
+        for sentence in mutations:
+            changed = dict(victim, text=victim["text"] + "\n" + sentence)
+            check(f"{key}: the historic-figure guard catches: {sentence}", bool(historic_leaks(changed, guard)))
+        tables = json.loads(json.dumps(victim["tables"]))
+        margins = next(t for t in tables if t["name"] == "BudgetGrossMarginByRegion")
+        margins["columns"].append("FY26 gross margin")
+        fy26 = {row[0]: row[5] for row in accounts["GrossMarginByRegionQuarter"]["rows"]}
+        for row in margins["rows"]:
+            row.append(fy26[row[0]])
+        check(f"{key}: the historic-figure guard catches an FY26 gross margin column put back in the budget",
+              bool(historic_leaks(dict(victim, tables=tables), guard)))
 
 
 MONTHS = {m: i for i, m in enumerate(("January", "February", "March", "April", "May", "June", "July", "August",
@@ -705,6 +998,89 @@ SPONSOR = {"corvane": "Priyanka Deshmukh", "tavrin": "Sinead Fennelly"}
 
 def _iso(day: str, month: str, year: str) -> str:
     return f"{year}-{MONTHS[month]:02d}-{int(day):02d}"
+
+
+DAY = r"(\d{1,2} (?:" + "|".join(MONTHS) + r"))"
+
+
+def _sentences(entries: list) -> list:
+    return [sentence for e in entries for unit in _units(e) for sentence in SENTENCE_END.split(unit)]
+
+
+def price_note_mismatches(entries: list) -> list:
+    """Where the budget's first price increase assumption disagrees with the price
+    ladder. The note gives each channel's headline increase and names every brand
+    that takes a different one; the value is the first pack's increase."""
+    slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+    row = _tables(slug["budget-forecast"])["BudgetAssumptions"]["rows"][0]
+    ladder = _tables(slug["pricing-model"])["PriceLadderByPack"]["rows"]
+    brands = [r[0] for r in _tables(slug["management-accounts"])["RevenueByBrand"]["rows"]]
+    note, problems = row[2], []
+    if not row[1].startswith(ladder[0][3]):
+        problems.append(f"headline {row[1]} is not the first pack's {ladder[0][3]}")
+    for pack, channel, _price, rise, *_ in ladder:
+        brand = max((b for b in brands if pack.startswith(b)), key=len)
+        segment = next((seg for seg in note.split("; ") if seg.lower().startswith(channel.lower() + " ")), "")
+        named = re.search(re.escape(brand) + r" (\d+\.\d%)", segment)
+        if named and named.group(1) != rise:
+            problems.append(f"{pack}: note says {brand} {named.group(1)}, ladder {rise}")
+        elif not named and not segment.lower().startswith(f"{channel.lower()} {rise}"):
+            problems.append(f"{pack}: {channel} {rise} is not in the note ({segment or 'no ' + channel})")
+    return problems
+
+
+def scan_data_mismatches(entries: list) -> list:
+    """Every mention of how late the Corvane scan data was says it the same way."""
+    said = [m.group(0) for s in _sentences(entries) for m in re.finditer(r"twelve working days[^.;,]*", s)]
+    return [x for x in said if x != "twelve working days late"] + ([] if said else ["no mention at all"])
+
+
+def floor_timeline_mismatches(entries: list) -> list:
+    """One timeline for the Tavrin walk-away floors: confirmed by the Chief
+    Commercial Officer, then noted by the board at its meeting, then taken into
+    the commercial directors' meeting with the largest customer."""
+    sentences = _sentences(entries)
+    confirm = [m.group(1) for s in sentences for m in re.finditer(r"(?i)confirm[^.;]*?\b" + DAY, s)
+               if re.search(r"(?i)floor", s)]
+    board = [m.group(1) for s in sentences
+             for m in re.finditer(r"(?i)board note(?:s|d)?(?: of)? (?:the )?(?:walk-away )?floors?[^.;]*?\b" + DAY, s)]
+    meeting = [m.group(1) for s in sentences for m in re.finditer(r"(?i)commercial directors[^.;]*?\b" + DAY, s)]
+    held = re.search(r"Board of Directors, " + DAY, "\n".join(e["text"] for e in entries))
+    problems = []
+    for what, dates, least in (("confirmation", confirm, 4), ("board note", board, 3), ("customer meeting", meeting, 3)):
+        if len(set(dates)) != 1 or len(dates) < least:
+            problems.append(f"{what}: {sorted(set(dates))} in {len(dates)} places")
+    if held and board and board[0] != held.group(1):
+        problems.append(f"the board notes the floors on {board[0]} but meets on {held.group(1)}")
+    order = [d[0] for d in (confirm, board, meeting) if d]
+    keys = [(MONTHS[d.split()[1]], int(d.split()[0])) for d in order]
+    if len(keys) == 3 and not keys[0] < keys[1] < keys[2]:
+        problems.append(f"out of order: {order}")
+    return problems
+
+
+COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+
+
+def retailer_status_mismatches(entries: list) -> list:
+    """Every sentence that says a named retailer is resisting, or still in
+    negotiation, agrees with that retailer's status in the pricing model, and
+    every count of resisting retailers is the pricing model's count."""
+    slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+    positions = _tables(slug["pricing-model"])["RetailerPriceRisePosition"]
+    status = {row[0]: row[positions["columns"].index("Status")] for row in positions["rows"]}
+    resisting = sum(v == "Resisting" for v in status.values())
+    problems = []
+    for sentence in _sentences(entries):
+        named = [r for r in status if r in sentence]
+        if re.search(r"(?i)\bresist", sentence):
+            problems += [f"{r} is '{status[r]}', but: {sentence[:90]}" for r in named if status[r] != "Resisting"]
+        if re.search(r"(?i)in negotiation", sentence) and " | " not in sentence:
+            problems += [f"{r} is '{status[r]}', but: {sentence[:90]}" for r in named if status[r] != "In negotiation"]
+        for word in re.findall(r"(?i)\b(one|two|three|four|five|six) (?:retailers |customers )?(?:are )?resist", sentence):
+            if COUNT_WORDS[word.lower()] != resisting:
+                problems.append(f"says {word} resisting, the pricing model has {resisting}: {sentence[:90]}")
+    return problems
 
 
 def test_internal_consistency() -> None:
@@ -799,6 +1175,44 @@ def test_internal_consistency() -> None:
               len(lines) >= 2 and all(SPONSOR[key] in ln for ln in lines)
               and sum("sponsor" in e["text"].lower() for e in entries) >= 2,
               str([ln[:80] for ln in lines if SPONSOR[key] not in ln][:2]))
+        # A named retailer's status, and the count of those resisting, are the pricing model's.
+        problems = retailer_status_mismatches(entries)
+        check(f"{key}: every file agrees with the pricing model on which retailers are resisting and how many",
+              not problems, "; ".join(problems[:2]))
+        victim = slug["status-report-12" if key == "corvane" else "status-report-16"]
+        accepted = next(r[0] for r in _tables(slug["pricing-model"])["RetailerPriceRisePosition"]["rows"]
+                        if r[-2] == "Accepted")
+        for bad in (f"{accepted} is still resisting.", f"{accepted} is still in negotiation.",
+                    "Five retailers are resisting."):
+            broken = [dict(e, text=e["text"] + "\n" + bad) if e is victim else e for e in entries]
+            check(f"{key}: the retailer-status check catches: {bad}", bool(retailer_status_mismatches(broken)))
+        if key == "corvane":
+            problems = price_note_mismatches(entries)
+            check("corvane: the North America price increase assumption agrees with the price ladder, pack by pack",
+                  not problems, "; ".join(problems[:2]))
+            pricing = slug["pricing-model"]
+            tables = json.loads(json.dumps(pricing["tables"]))
+            ladder = next(t for t in tables if t["name"] == "PriceLadderByPack")
+            ladder["rows"][-2][3] = "4.5%"                       # a brand's increase changes in the ladder only
+            broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
+            check("corvane: the price assumption check catches a ladder increase the budget does not state",
+                  bool(price_note_mismatches(broken)))
+            problems = scan_data_mismatches(entries)
+            check("corvane: every file says the scan data was twelve working days late, in the same words",
+                  not problems, str(problems[:2]))
+            broken = [dict(e, text=e["text"] + "\nThe data arrived twelve working days after the request.")
+                      if e is victim else e for e in entries]
+            check("corvane: the scan-data check catches 'twelve working days after the request'",
+                  bool(scan_data_mismatches(broken)))
+        else:
+            problems = floor_timeline_mismatches(entries)
+            check("tavrin: one timeline for the walk-away floors (confirmed, noted by the board, taken to the "
+                  "customer meeting)", not problems, "; ".join(problems[:2]))
+            for bad in ("The Chief Commercial Officer will confirm the walk-away floors by 4 December.",
+                        "The board notes the walk-away floors on 8 December.",
+                        "The commercial directors meet Pennick & Vale on 4 December."):
+                broken = [dict(e, text=e["text"] + "\n" + bad) if e is victim else e for e in entries]
+                check(f"tavrin: the floor timeline check catches: {bad}", bool(floor_timeline_mismatches(broken)))
         # The price increase assumption covers every increase in the ladder and the elasticity table.
         tables = {**_tables(budget), **_tables(slug["pricing-model"])}
         note = " ".join(str(c) for c in tables["BudgetAssumptions"]["rows"][0])
@@ -809,9 +1223,11 @@ def test_internal_consistency() -> None:
             check("tavrin: the UK & Ireland price increase assumption states every increase in the price ladder "
                   "and the elasticity table", not missing and "held flat" in note and "All brands" not in note,
                   f"{missing} not in: {note}")
-            # The margin priority is the budget's own gain, in the one file allowed to state it.
+            # The margin priority is the budget's own gain (the budget margin less the FY26 margin in
+            # the management accounts), in the one file allowed to state it.
             group = tables["BudgetGrossMarginByRegion"]["rows"][-1]
-            gain = float(group[2].rstrip("%")) - float(group[4].rstrip("%"))
+            fy26 = _tables(slug["management-accounts"])["GrossMarginByRegionQuarter"]["rows"][-1][5]
+            gain = float(group[2].rstrip("%")) - float(fy26.rstrip("%"))
             quoted = re.findall(r"Recover (\d+\.\d) points of gross margin", "\n".join(e["text"] for e in entries))
             check(f"tavrin: the margin priority quotes the budget's own gain ({gain:.1f} points)",
                   quoted == [f"{gain:.1f}"] and not re.search(r"two points", "\n".join(e["text"] for e in entries)),
@@ -853,6 +1269,7 @@ def main() -> int:
     for fn in (test_registry, test_manifest_shape, test_pack_shape_and_labels, test_files_on_disk_match_manifest,
                test_every_file_opens_and_reads_back, test_workbook_tables_by_region_and_quarter,
                test_content_rules, test_deliberate_gaps, test_restricted_numbers_stay_in_restricted_files,
+               test_historic_figures_stay_out_of_restricted_files,
                test_internal_consistency, test_rebuild_is_byte_stable, test_detector_lint_runs):
         print(f"\n== {fn.__name__} ==")
         fn()
