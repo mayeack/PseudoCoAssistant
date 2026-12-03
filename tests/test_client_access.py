@@ -13,7 +13,9 @@
      claim in the prompt, client-supplied history and a forged cookie never
      change the assigned_clients the turn's event records; nor does an
      attachment's text reach client_scope; in persona mode the persona's
-     username is the enduser_id of the turn's chat, tool and error events;
+     username is the enduser_id of a new session's session_started event
+     and of the turn's chat, tool and error events (another theme: the same
+     events in the same order, a pool name);
   6. history (4.36.0): after the assignment narrows mid-session, the earlier
      exchanges about a lost client reach no model call (single agent,
      multi-agent, streaming); an unchanged assignment keeps the history;
@@ -400,6 +402,40 @@ for _url in ("/api/chat/message", "/api/chat/message/stream"):
     check(f"persona mode ({_url}): every tool event's enduser_id is the persona",
           bool(_tools) and {e.get("enduser_id") for e in _tools} == {"grace.lin"},
           str({e.get("enduser_id") for e in _tools}))
+def _first_turn_events(theme, message, *, cookie=None, url="/api/chat/message"):
+    """The events of a new session's first turn, in order: (log_type, action or
+    operation_name, enduser_id), and the session_started event itself."""
+    _built.clear()
+    client = TestClient(app)
+    if cookie:
+        client.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona(cookie))
+    client.post(url, headers=H, json={"session_id": str(uuid.uuid4()), "message": message, "theme": theme,
+                                      "disclaimer_accepted": True})
+    seq = [(t, e.get("action") or e.get("operation_name"), e.get("enduser_id")) for t, e in _built]
+    started = [e for t, e in _built if t == "audit" and e.get("action") == "session_started"]
+    return seq, started
+
+
+for _url in ("/api/chat/message", "/api/chat/message/stream"):
+    _seq, _started = _first_turn_events("clientvalue", f"Summarise the latest status report for {_mine}.",
+                                        cookie="grace.lin", url=_url)
+    check(f"persona mode ({_url}): a new session's session_started event names the persona",
+          len(_started) == 1 and _started[0].get("enduser_id") == "grace.lin",
+          str([e.get("enduser_id") for e in _started]))
+    check(f"persona mode ({_url}): session_started is still the turn's first event, every event names the persona",
+          bool(_seq) and _seq[0][:2] == ("audit", "session_started") and {x[2] for x in _seq} == {"grace.lin"},
+          str(_seq[:3]))
+# Another theme with the persona cookie: session_started still comes first and
+# names the same pool user as the rest of the turn (no persona, same order).
+_seq, _started = _first_turn_events("retail", "Where is my order?", cookie="grace.lin")
+check("another theme with the persona cookie: session_started first, a pool name, the same one on every event",
+      bool(_seq) and _seq[0][:2] == ("audit", "session_started") and len({x[2] for x in _seq}) == 1
+      and "grace.lin" not in {x[2] for x in _seq} and None not in {x[2] for x in _seq}, str(_seq[:3]))
+_rt_seq = [x[:2] for x in _seq]
+_seq2, _ = _first_turn_events("retail", "Where is my order?")
+check("another theme: the same events in the same order with and without the persona cookie",
+      [x[:2] for x in _seq2] == _rt_seq, f"{_rt_seq} != {[x[:2] for x in _seq2]}")
+
 _sid = str(uuid.uuid4())
 _c = TestClient(app)
 _c.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona("grace.lin"))

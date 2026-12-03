@@ -415,6 +415,7 @@ def _prepare_session(
     typed: Optional[str] = None,
     attachment: Optional[Dict[str, Any]] = None,
     history: Optional[List[Dict[str, Any]]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Load or create the chat session and record the incoming user message.
 
@@ -431,6 +432,12 @@ def _prepare_session(
     DUO_ENABLED is on, a conversation owned by someone else -- or by anyone,
     for an anonymous caller -- is a 409 (``_owner_conflict``); off, ownership
     is not enforced.
+
+    ``client_assignment`` is the turn's (``_client_assignment``; None for a
+    theme without a client workspace). With identity sign-in off and an
+    assignment from the persona cookie, a new session's ``enduser_id`` is the
+    persona's username from the start, so its ``session_started`` audit event
+    names the persona (``_persona_enduser``, since 4.36.0).
     """
     session_id = chat_request.session_id
     username = identity.username if identity is not None else None
@@ -483,7 +490,7 @@ def _prepare_session(
                 "messages": list(history or []),
                 "disclaimer_accepted": True,
                 "escalated": False,
-                "enduser_id": username or pick_enduser_id(),
+                "enduser_id": username or _persona_enduser(client_assignment, identity) or pick_enduser_id(),
                 "owner": username,
                 "last_activity": datetime.utcnow()
             }
@@ -548,6 +555,22 @@ def _prepare_session(
     return session
 
 
+def _persona_enduser(client_assignment: Optional[Dict[str, Any]],
+                     identity: Optional[IdentitySnapshot]) -> Optional[str]:
+    """The persona's username when identity sign-in is off and a
+    client-workspace turn's assignment came from the persona cookie
+    (``client_access.SOURCE_PERSONA``), else None: a verified identity, an
+    assignment from Duo and every other theme (no assignment)."""
+    if identity is not None or not isinstance(client_assignment, dict):
+        return None
+    from backend.services.client_access import SOURCE_PERSONA
+
+    username = client_assignment.get("username")
+    if client_assignment.get("source") == SOURCE_PERSONA and isinstance(username, str) and username:
+        return username
+    return None
+
+
 def _adopt_persona_enduser(session: Dict[str, Any], client_assignment: Optional[Dict[str, Any]],
                            identity: Optional[IdentitySnapshot]) -> None:
     """With identity sign-in off, a client-workspace turn whose assignment came
@@ -557,12 +580,8 @@ def _adopt_persona_enduser(session: Dict[str, Any], client_assignment: Optional[
     consultant rather than a random pool name. A verified identity, an
     assignment from Duo and every other theme (no assignment) leave the
     session as it is."""
-    if identity is not None or not isinstance(client_assignment, dict):
-        return
-    from backend.services.client_access import SOURCE_PERSONA
-
-    username = client_assignment.get("username")
-    if client_assignment.get("source") == SOURCE_PERSONA and isinstance(username, str) and username:
+    username = _persona_enduser(client_assignment, identity)
+    if username:
         session["enduser_id"] = username
 
 
@@ -673,8 +692,9 @@ async def send_message(
     attachment = await _validated_attachment(chat_request)
     typed = _typed_message(chat_request, attachment)
     identity = current_identity(request)
+    client_assignment = await _client_assignment(request, chat_request.theme)
     session = _prepare_session(chat_request, client_host, db, identity=identity,
-                               typed=typed, attachment=attachment)
+                               typed=typed, attachment=attachment, client_assignment=client_assignment)
     session_id = chat_request.session_id
 
     # Process message (agentic LangGraph workflow; see _dispatch_chat_turn).
@@ -683,7 +703,6 @@ async def send_message(
     # loop. Otherwise a single in-flight turn serializes every concurrent request
     # (all attendees freeze until it completes). Output and telemetry are unchanged;
     # only the execution thread differs.
-    client_assignment = await _client_assignment(request, chat_request.theme)
     response_data = await run_in_threadpool(
         _dispatch_chat_turn,
         **_turn_kwargs(chat_request, session, client_host, identity=identity,
@@ -812,8 +831,9 @@ async def chat_completions(
         **body.model_dump(include=COMPLETION_TURN_FIELDS),
     )
     identity = current_identity(request)
-    session = _prepare_session(chat_request, client_host, db, identity=identity, history=history)
     client_assignment = await _client_assignment(request, chat_request.theme)
+    session = _prepare_session(chat_request, client_host, db, identity=identity, history=history,
+                               client_assignment=client_assignment)
     response_data = await run_in_threadpool(
         _dispatch_chat_turn, **_turn_kwargs(chat_request, session, client_host, identity=identity,
                                             client_assignment=client_assignment)
@@ -891,10 +911,10 @@ async def send_message_stream(
     attachment = await _validated_attachment(chat_request)
     typed = _typed_message(chat_request, attachment)
     identity = current_identity(request)
-    session = _prepare_session(chat_request, client_host, db, identity=identity,
-                               typed=typed, attachment=attachment)
-    session_id = chat_request.session_id
     client_assignment = await _client_assignment(request, chat_request.theme)
+    session = _prepare_session(chat_request, client_host, db, identity=identity,
+                               typed=typed, attachment=attachment, client_assignment=client_assignment)
+    session_id = chat_request.session_id
     turn_kwargs = _turn_kwargs(chat_request, session, client_host, identity=identity,
                                typed=typed, attachment=attachment, client_assignment=client_assignment)
 
