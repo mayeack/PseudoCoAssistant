@@ -28,6 +28,13 @@ What it does and never does:
     reverses exactly those, and deletes a group it created only when the
     group has no members left.
 
+The hidden --clients and --personas options take other files (the tests use
+them). With --apply, a file whose Duo group names are not among the
+committed clients.json groups, or whose usernames are not among the
+committed client_personas.json identities, is refused before the Keychain
+or Duo is touched (exit 2, "RESULT: <mode>: refused"), so no other Duo group
+or user can be changed. A subset is accepted. A dry run takes any file.
+
 Runs on the facilitator's Mac with the Duo Admin API app PseudoCo Provisioner
 (Keychain items pseudoco-lab5-duo-provisioner-ikey/-skey and the API host),
 through the repo's existing client (deploy/lab5/lab5_duo.py AdminAPI). Keys
@@ -87,6 +94,32 @@ def plan(registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> Dict[str
             raise Lab5Error(f"persona {p['username']} names clients that are not in clients.json: {unknown}")
         out[p["username"]] = [group_of[k] for k in p.get("clients") or []]
     return out
+
+
+def foreign(registry: Any, cast: Any) -> List[str]:
+    """Why --clients/--personas files may not be used with --apply (empty
+    when they may): every Duo group must be one of the committed registry's
+    groups and every username one of the committed personas."""
+    problems: List[str] = []
+    allowed_groups = {c.get("duo_group") for c in clients()}
+    allowed_users = {p.get("username") for p in personas()}
+    if not isinstance(registry, list) or not all(isinstance(c, dict) for c in registry):
+        problems.append("the clients file holds no list of clients")
+    else:
+        groups = [c.get("duo_group") for c in registry]
+        outside = [str(g) for g in groups if not isinstance(g, str) or g not in allowed_groups]
+        if outside:
+            problems.append(f"Duo group(s) outside the committed clients.json: {', '.join(outside)}")
+        if not all(isinstance(c.get("key"), str) for c in registry):
+            problems.append("a client has no key")
+    if not isinstance(cast, list) or not all(isinstance(p, dict) for p in cast):
+        problems.append("the personas file holds no list of personas")
+    else:
+        users = [p.get("username") for p in cast]
+        outside = [str(u) for u in users if not isinstance(u, str) or u not in allowed_users]
+        if outside:
+            problems.append(f"username(s) outside the committed client_personas.json: {', '.join(outside)}")
+    return problems
 
 
 class Provision:
@@ -209,8 +242,20 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     out = make_reporter(redactor, out=deps.out,
                         log_path=root / "runs" / f"{utc_stamp()}-{SCRIPT}-{mode}{'' if args.apply else '-dry-run'}.log")
     try:
-        registry = clients(args.clients)
-        wanted = plan(registry, personas(args.personas))
+        try:
+            registry, cast = clients(args.clients), personas(args.personas)
+        except (OSError, ValueError, AttributeError) as exc:
+            out.line(f"provision_client_groups: --clients/--personas refused: cannot read them "
+                     f"({type(exc).__name__})")
+            out.line(f"RESULT: {mode}: refused")
+            return 2
+        problems = foreign(registry, cast) if args.apply else []
+        if problems:
+            # Refused before the Keychain or Duo is touched: nothing is read or sent.
+            out.line(f"provision_client_groups: --clients/--personas refused: {'; '.join(problems)}")
+            out.line(f"RESULT: {mode}: refused")
+            return 2
+        wanted = plan(registry, cast)
         kwargs = {"runner": deps.keychain_runner} if deps.keychain_runner else {}
         keychain = Keychain(redactor, **kwargs)
         factory = deps.duo_transport if args.apply else (

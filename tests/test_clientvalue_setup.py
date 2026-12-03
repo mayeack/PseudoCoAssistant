@@ -908,6 +908,88 @@ for status in ("Bypass", "disabled"):
                   for p in CAST if REGISTRY[1]["key"] in p["clients"]),
           f"rc={rc} in_odd={in_odd} " + text[-300:])
 
+# Hidden --clients / --personas overrides: with --apply, only the committed groups
+# and identities (a subset is accepted); anything else is refused before any call.
+CLIENTS_DOC = read_json(ROOT / "backend" / "data" / "client_sites" / "clients.json")
+PERSONAS_DOC = read_json(ROOT / "backend" / "data" / "client_personas.json")
+
+
+def override_files(tag, clients_doc, personas_doc):
+    cpath, ppath = TMP / f"clients-{tag}.json", TMP / f"personas-{tag}.json"
+    cpath.write_text(json.dumps(clients_doc))
+    ppath.write_text(json.dumps(personas_doc))
+    return ["--clients", str(cpath), "--personas", str(ppath)]
+
+
+class CountingKeychain(lab5_fakes.FakeKeychain):
+    calls = 0
+
+    def runner(self, *a, **k):
+        CountingKeychain.calls += 1
+        return super().runner(*a, **k)
+
+
+def guarded_run(duo_, argv, root):
+    buf = io.StringIO()
+    OUTPUTS.append(buf)
+    d = provision_client_groups.Deps(keychain_runner=CountingKeychain().runner, duo_transport=duo_.transport,
+                                     state_root=TMP / root, out=buf)
+    return provision_client_groups.main(argv, d), buf.getvalue()
+
+
+def _other_group(doc):
+    doc["clients"][0]["duo_group"] = "duo-admins"
+
+
+def _other_user(doc):
+    doc["personas"][0]["username"] = "admin.user"
+
+
+for label, cmut, pmut in (("a Duo group outside clients.json", _other_group, None),
+                          ("a username outside client_personas.json", None, _other_user),
+                          ("a clients file that is a list", lambda d_: d_.update(clients="x"), None)):
+    cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+    if cmut:
+        cmut(cdoc)
+    if pmut:
+        pmut(pdoc)
+    over = override_files("bad", cdoc, pdoc)
+    for argv in (["--apply"], ["--remove", "--apply"]):
+        duo4 = GroupDuo(lab5_fakes.Clock(1.8e9))
+        for p in CAST:
+            duo4.add_user(p["username"])
+        duo4.add_user("admin.user")
+        duo4.add_group("duo-admins")
+        before = copy.deepcopy((duo4.users, duo4.groups))
+        CountingKeychain.calls = 0
+        n_calls = len(duo4.calls) if hasattr(duo4, "calls") else None
+        rc, text = guarded_run(duo4, argv + over, root=f"duo4-{len(OUTPUTS)}")
+        check(f"Duo --clients/--personas with {label} ({' '.join(argv)}): exit 2, refused, no Keychain or Duo call",
+              rc == 2 and "RESULT: " in text and "refused" in text and CountingKeychain.calls == 0
+              and not duo4.mutations() and (duo4.users, duo4.groups) == before
+              and (n_calls is None or len(duo4.calls) == n_calls), text[-300:])
+# a dry run takes any file and changes nothing
+cdoc = copy.deepcopy(CLIENTS_DOC)
+_other_group(cdoc)
+duo5 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo5.add_user(p["username"])
+rc, text = guarded_run(duo5, override_files("dry", cdoc, PERSONAS_DOC), root="duo5")
+check("Duo dry run with another clients file: runs, changes nothing", rc in (0, 1) and "RESULT:" in text
+      and "refused" not in text and not duo5.mutations(), text[-300:])
+# a subset of the committed groups and identities is accepted with --apply
+cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+pdoc["personas"] = pdoc["personas"][:2]
+duo6 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo6.add_user(p["username"])
+rc, text = guarded_run(duo6, ["--apply"] + override_files("subset", cdoc, pdoc), root="duo6")
+check("Duo --apply with a subset of the committed identities: accepted", rc == 0 and "refused" not in text,
+      text[-300:])
+# an unreadable file is refused without a traceback
+rc, text = guarded_run(duo6, ["--apply", "--clients", str(TMP / "no-such-clients.json")], root="duo6")
+check("Duo --clients with a file that cannot be read: exit 2, refused", rc == 2 and "refused" in text, text[-300:])
+
 # ============================================================================ 5. scenarios
 print("--- 5. drive_scenarios")
 check("scenarios.json is valid against clients.json and the personas",
