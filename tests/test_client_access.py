@@ -127,8 +127,23 @@ check("the lab personas map to the clients the plan gives them",
       {u: client_access.assignment_for_persona(u, PACK).clients for u in client_access.personas()} == {
           "marcus.bell": tuple(sorted((_A, _B))), "elena.sousa": (_A,), "grace.lin": (_A,),
           "dana.lee": (_B,), "ravi.patel": (_B,), "sam.ortiz": (_B,), "jo.kim": ()})
-check("the personas file names only Duo groups the registry knows (or none)",
-      all(set(gs) <= set(GROUP.values()) for gs in client_access.personas().values()))
+check("the personas file names clients only by registry key (or none)",
+      all(set(ks) <= set(KEYS) for ks in client_access.personas().values()))
+_raw_personas = client_access.PERSONAS_FILE.read_text()
+check("the personas file types no Duo group, display name or alias (a rename is one edit to clients.json)",
+      not any(n in _raw_personas for c in DATA for n in [c["duo_group"], c["display_name"], *c.get("aliases", [])]))
+# Rename every client's Duo group (and display name) in a copy of clients.json:
+# the personas still map to the same clients, with no edit to their file.
+_renamed = Path(_TMP) / "renamed-pack"
+_renamed.mkdir()
+(_renamed / "clients.json").write_text(json.dumps({**json.loads((PACK / "clients.json").read_text()), "clients": [
+    {**c, "duo_group": c["duo_group"] + "-renamed", "display_name": c["display_name"] + " Renamed"} for c in DATA]}))
+check("a Duo group renamed in clients.json: every persona keeps its clients",
+      {u: client_access.assignment_for_persona(u, _renamed).clients for u in client_access.personas()}
+      == {u: client_access.assignment_for_persona(u, PACK).clients for u in client_access.personas()})
+check("a persona's assignment goes through the registry's Duo groups",
+      client_access.assignment_for_persona("marcus.bell", _renamed).groups
+      == tuple(GROUP[k] + "-renamed" for k in KEYS))
 
 # ---------------------------------------------------------------- 2. Duo groups
 print("\n[2] Duo groups of the verified identity, grace, fail closed")

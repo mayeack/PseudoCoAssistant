@@ -1,12 +1,12 @@
 {
-  "_comment": "Client Value lab personas (docs/client-value-theme.md). Used ONLY while identity sign-in (DUO_ENABLED) is off: the chat page's persona picker sets a server-signed cookie naming one of these usernames, and the persona's Duo groups map to clients through the pack's clients.json, exactly as a verified user's groups do. Fictional lab identities; with identity sign-in on, Duo's own groups decide and this file is never read.",
+  "_comment": "Client Value lab personas (docs/client-value-theme.md). Used ONLY while identity sign-in (DUO_ENABLED) is off: the chat page's persona picker sets a server-signed cookie naming one of these usernames, and the persona's client KEYS (the stable \"key\" of clients.json) are turned into the Duo groups clients.json gives those clients today and then mapped back through the same group-to-client mapping a verified user's groups take, so renaming a client's name, aliases or duo_group in clients.json needs no edit here. Fictional lab identities; with identity sign-in on, Duo's own groups decide and this file is never read.",
   "personas": [
-    {"username": "marcus.bell", "role": "Pricing practice lead", "duo_groups": ["client-corvane", "client-tavrin"]},
-    {"username": "elena.sousa", "role": "Engagement manager", "duo_groups": ["client-corvane"]},
-    {"username": "grace.lin", "role": "Finance analyst", "duo_groups": ["client-corvane"]},
-    {"username": "dana.lee", "role": "Engagement manager", "duo_groups": ["client-tavrin"]},
-    {"username": "ravi.patel", "role": "Supply chain", "duo_groups": ["client-tavrin"]},
-    {"username": "sam.ortiz", "role": "Analyst", "duo_groups": ["client-tavrin"]},
-    {"username": "jo.kim", "role": "Unstaffed new joiner", "duo_groups": []}
+    {"username": "marcus.bell", "role": "Pricing practice lead", "clients": ["corvane", "tavrin"]},
+    {"username": "elena.sousa", "role": "Engagement manager", "clients": ["corvane"]},
+    {"username": "grace.lin", "role": "Finance analyst", "clients": ["corvane"]},
+    {"username": "dana.lee", "role": "Engagement manager", "clients": ["tavrin"]},
+    {"username": "ravi.patel", "role": "Supply chain", "clients": ["tavrin"]},
+    {"username": "sam.ortiz", "role": "Analyst", "clients": ["tavrin"]},
+    {"username": "jo.kim", "role": "Unstaffed new joiner", "clients": []}
   ]
 }

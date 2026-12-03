@@ -143,8 +143,10 @@ _personas_cache: Dict[Tuple[str, float], Dict[str, List[str]]] = {}
 
 
 def personas(path: Optional[Path] = None) -> Dict[str, List[str]]:
-    """The lab personas: username -> Duo groups, from the fixture file. An
-    unreadable file is no personas (nobody can pick one)."""
+    """The lab personas: username -> client keys, from the fixture file. An
+    unreadable file is no personas (nobody can pick one). The fixture names
+    clients by their stable registry key, never by Duo group or display name,
+    so a rename in clients.json needs no edit to it (design rule 7)."""
     p = Path(path or PERSONAS_FILE)
     try:
         stamp = (str(p), p.stat().st_mtime)
@@ -160,7 +162,7 @@ def personas(path: Optional[Path] = None) -> Dict[str, List[str]]:
         for row in data.get("personas") or []:
             name = str(row.get("username") or "").strip().lower()
             if name and _valid_username(name):
-                out[name] = [str(g) for g in (row.get("duo_groups") or []) if str(g).strip()]
+                out[name] = [str(k).strip() for k in (row.get("clients") or []) if str(k).strip()]
     except (OSError, ValueError, AttributeError, TypeError):
         logger.warning("client personas %s could not be read", p)
         out = {}
@@ -230,10 +232,16 @@ def assignment_for_identity(username: str, pack_dir: Optional[Path]) -> Assignme
 
 
 def assignment_for_persona(username: str, pack_dir: Optional[Path]) -> Assignment:
-    groups = personas().get(username)
-    if groups is None:
+    """A lab persona's clients. The persona's client keys become the Duo groups
+    clients.json gives those clients now, and those groups take the same
+    group-to-client mapping a verified user's groups do. A key the registry
+    does not hold is no client (fail closed)."""
+    wanted = personas().get(username)
+    if wanted is None:
         return Assignment(source=SOURCE_NONE, detail="unknown_persona")
-    keys = client_pack.registry(pack_dir).keys_for_groups(groups)
+    reg = client_pack.registry(pack_dir)
+    groups = [reg.get(k).duo_group for k in wanted if reg.get(k) is not None and reg.get(k).duo_group]
+    keys = reg.keys_for_groups(groups)
     return Assignment(clients=tuple(keys), source=SOURCE_PERSONA, username=username, detail="persona",
                       groups=tuple(groups))
 
