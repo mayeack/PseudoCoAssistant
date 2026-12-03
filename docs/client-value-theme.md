@@ -54,7 +54,7 @@ The node hands these facts to the Agent Control prompt stage, response stage and
 
 ### Session memory
 
-The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.
+The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. An off-topic turn is not a follow-up: it takes neither, so its `requested_client` is `none`, its `client_access` is `none_named`, and it is refused as off topic only, even right after a question about a client the consultant is not assigned to. It leaves the memory as it was, so the next real follow-up still gets the earlier client. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.
 
 ## Conversation history after an assignment change
 

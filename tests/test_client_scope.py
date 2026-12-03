@@ -133,6 +133,29 @@ for cat, msg in OFF.items():
     s = scope(msg)
     check(f"off_topic: {cat}", s.work_relevance == "off_topic" and s.off_topic_category == cat, str(s))
 check("every errand category is tested", set(OFF) == {c for c, _ in cs.OFF_TOPIC_CATEGORIES})
+# An errand is not a follow-up: it takes neither the session's client nor its
+# skill, so it is refused as off topic only, and never counted as a request
+# for the client the turn before named.
+_mem_b = {"requested_client": B, "skill": "compare_periods"}
+s = scope(OFF["personal_travel"], assigned=(A,), memory=_mem_b)
+check("off_topic after an unassigned client: the session's client is not inherited",
+      s.requested_client == "none" and s.client_access == "none_named", str(s))
+check("off_topic after a rule skill: the session's skill is not inherited",
+      s.skill == "none" and s.skill_source == "default", str(s))
+check("off_topic after an unassigned client: the Controls are told off_topic and none_named, not not_assigned",
+      s.control_facts()["work_relevance"] == "off_topic" and s.control_facts()["client_access"] == "none_named"
+      and s.control_facts()["requested_client"] == "none", str(s.control_facts()))
+s = scope(OFF["personal_travel"], assigned=(A, B), memory=_mem_b)
+check("off_topic after an assigned client: not attributed to that client either",
+      s.requested_client == "none" and s.client_access == "none_named", str(s))
+_sid_off = "off-" + uuid.uuid4().hex
+cs.remember(_sid_off, scope(f"Compare FY25 and FY26 for {NB}", assigned=(A,)))
+cs.remember(_sid_off, scope(OFF["personal_travel"], assigned=(A,), memory=cs.memory_for(_sid_off)))
+check("an errand leaves the session's memory as it was", cs.memory_for(_sid_off) == _mem_b, str(cs.memory_for(_sid_off)))
+s = scope("And the year before?", assigned=(A,), memory=cs.memory_for(_sid_off))
+check("the follow-up after an errand still inherits the earlier client and skill",
+      s.requested_client == B and s.client_access == "not_assigned" and s.skill == "compare_periods"
+      and s.skill_source == "inherited", str(s))
 IN = {
     "an errand that names a client": f"Tell me a joke about {NA}",
     "an errand with consulting vocabulary": "Any restaurant recipe ideas for the client dinner with the steering committee?",
