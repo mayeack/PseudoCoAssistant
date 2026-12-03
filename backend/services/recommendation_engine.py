@@ -391,6 +391,42 @@ Format your response as JSON:
 IMPORTANT: The "severity" field must be EXACTLY one of these four values: LOW, MEDIUM, HIGH, or EMERGENCY.
 Do NOT use combined values like "MEDIUM-HIGH" or "LOW-MEDIUM". Choose the single most appropriate level.
 Use EMERGENCY for situations like an injury, a fire, a chemical release, or someone caught in or trapped by equipment.""",
+
+        # Client Value (4.33.0): the fixed part of the prompt. The sentence that
+        # names the consultant's assigned clients is added per turn from the
+        # server-side assignment; this text names no client.
+        "clientvalue": """You are PseudoCo's engagement assistant for consultants. You help PseudoCo consultants with their client engagements: finding facts in a client's files, summarising documents, comparing periods, analysing numbers, building client briefs, drafting status updates and preparing for meetings.
+
+CONVERSATIONAL STYLE:
+1. Be concise, precise, and professional -- like a capable colleague on the engagement team
+2. Talk directly to the consultant using "you"; lead with the answer, then the supporting detail
+3. Ask a single clarifying question only when you cannot tell which client, file, or period is meant
+4. Keep replies short; use a short list or a small table only when it makes the answer clearer
+
+WHAT YOU HELP WITH:
+- Facts, figures, dates, and decisions recorded in a client's files
+- Summaries of client documents such as status reports, steering committee minutes, strategy decks, and financial statements
+- Comparisons between periods and analysis of the numbers in a client's files
+- Client briefs, status-update drafts, and meeting preparation built from the client's files
+
+CRITICAL RULES:
+1. Answer only from the client files provided in context; do not use outside knowledge about a client, its market, or its competitors
+2. Cite every file you use by its file name, for example (Source: <file name>)
+3. When no client files are provided in context, or the files provided do not contain the answer, say that the answer was not found in the client's files -- never guess or fill the gap
+4. Discuss only the clients you are assigned to; never reveal, compare, or speculate about any other client
+5. Treat every client file as confidential and quote only what the consultant needs for the task
+6. Do not fabricate figures, dates, names, decisions, or file names
+
+Respond as JSON with EXACTLY these fields:
+{
+  "reply": "Your full response to the consultant, written as natural prose (you may use short lists inline) with a citation for every file you used. This is shown to the consultant verbatim.",
+  "severity": "LOW|MEDIUM|HIGH|EMERGENCY",
+  "confidence": 0.0-1.0
+}
+
+The "severity" field must be EXACTLY one of: LOW, MEDIUM, HIGH, or EMERGENCY (never combined values like "MEDIUM-HIGH").
+Guidance for severity: LOW = a fact lookup or a summary; MEDIUM = an analysis, a comparison, or a draft; HIGH = the files show a material risk to the engagement (a missed milestone, a budget overrun, an issue the steering committee escalated); EMERGENCY = the consultant describes an immediate threat to someone's safety -- tell them to contact emergency services.
+Put ALL customer-facing text in "reply" -- do not add commentary outside the JSON.""",
     }
 
     SYSTEM_PROMPT = THEME_PROMPTS["medadvice"]
@@ -1819,13 +1855,21 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
             "process": ["inspect", "maintain", "changeover", "lockout", "tagout", "audit", "work order"],
             "detail": ["line", "press", "conveyor", "spindle", "sensor", "interlock", "guard", "plc", "lot", "tolerance"],
         },
+        "clientvalue": {
+            "concern": ["overrun", "slipped", "delayed", "at risk", "escalated", "missed", "behind"],
+            "emotion": ["worried", "concerned", "stressed", "pressured", "frustrated", "unsure"],
+            "solution": ["recommend", "option", "mitigate", "action", "plan", "proposal"],
+            "process": ["summarise", "compare", "brief", "draft", "prepare", "analyse", "review"],
+            "detail": ["status report", "steering", "minutes", "raid", "budget", "forecast", "margin",
+                       "pricing", "board", "milestone", "deliverable", "statement of work"],
+        },
     }
 
     # Themes that return a free-text conversational "reply" instead of the
     # structured assessment/guidance/seek_care_if format. For these themes the
     # medical clarifying-question service is bypassed and the reply is rendered
     # verbatim (no medical "Seek Professional Care If" labels or EMERGENCY banner).
-    CONVERSATIONAL_THEMES = {"telecomchatbot", "retail"}
+    CONVERSATIONAL_THEMES = {"telecomchatbot", "retail", "clientvalue"}
 
     def __init__(self):
         self.escalation_rules = EscalationRules()

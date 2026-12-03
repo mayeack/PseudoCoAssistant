@@ -294,6 +294,42 @@ plain = create_governance_log(operation_name="chat", request_model="m", conversa
 check("identity gate: an anonymous event has no identity key at all",
       not any(k.startswith("identity") for k in plain), str([k for k in plain if k.startswith("identity")]))
 
+# 9b. user_type from the theme (4.33.0) --------------------------------------
+# ThemeConfig.user_type (Client Value: consultant) sets user_type on every event
+# of the theme; a theme that sets none keeps patient / customer, and an emit
+# site that passes user_type still wins.
+from backend.agents.themes import THEMES  # noqa: E402
+from backend.logging import turn_context  # noqa: E402
+from backend.logging.executive_fields import theme_user_type  # noqa: E402
+from backend.logging.log_schemas import create_audit_log, create_escalation_log  # noqa: E402
+
+_expected = {"medadvice": "patient", "benefitsadvice": "patient", "clientvalue": "consultant"}
+for _key in THEMES:
+    _want = _expected.get(_key, "customer")
+    _evs = [derive_executive_fields(_base(theme=_key, operation_name=op)) for op in
+            ("chat", "tool_call", "error", "decision", "prompt")]
+    check(f"user_type: {_key} -> {_want} on every event type the overlay derives",
+          all(e["user_type"] == _want for e in _evs), str([e["user_type"] for e in _evs]))
+check("user_type: an emit site's own user_type still wins",
+      derive_executive_fields(_base(theme="clientvalue", user_type="partner"))["user_type"] == "partner")
+check("user_type: theme_user_type is '' for an unknown, empty or non-string theme",
+      theme_user_type("nope") == "" and theme_user_type("") == "" and theme_user_type(None) == ""
+      and theme_user_type(7) == "" and theme_user_type("ClientValue") == "consultant")
+_rid = "R-ut-cv"
+turn_context.begin_turn(_rid, "clientvalue")
+_esc = create_escalation_log("E1", "S", _rid, "r", "HIGH", [], [])
+_aud = create_audit_log("A1", "S", _rid, "session_started", "user", {})
+_gov = create_governance_log(operation_name="tool_call", request_model="m", conversation_id="S", session_id="S",
+                             input_messages=[], request_id=_rid, trace_id="T")
+check("user_type: a Client Value turn's escalation, audit and tool_call events all say consultant",
+      _esc.get("user_type") == _aud.get("user_type") == _gov.get("user_type") == "consultant",
+      f"{_esc.get('user_type')} {_aud.get('user_type')} {_gov.get('user_type')}")
+_rid2 = "R-ut-retail"
+turn_context.begin_turn(_rid2, "retail")
+check("user_type: another theme's escalation and audit events gain no user_type key",
+      "user_type" not in create_escalation_log("E2", "S", _rid2, "r", "HIGH", [], [])
+      and "user_type" not in create_audit_log("A2", "S", _rid2, "session_started", "user", {}))
+
 # 10. Never raises on garbage -------------------------------------------------
 check("robust: empty dict -> dict", isinstance(derive_executive_fields({}), dict))
 check("robust: junk types -> dict",

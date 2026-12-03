@@ -338,6 +338,20 @@ _HALLUCINATION_DIRECTIVES: Dict[str, Dict[str, str]] = {
             "specifications"
         ),
     },
+    "clientvalue": {
+        "statistic": (
+            "a percentage stated to one decimal place and a specific period, attributed "
+            "to a consumer-panel or industry-benchmark report that you invent"
+        ),
+        "source": (
+            "a market study or trade-association benchmark that does not exist, cited by "
+            "invented publisher, invented title, and year, plus what it found"
+        ),
+        "entity": (
+            "a pricing framework, revenue-growth methodology, or benchmark index that does "
+            "not exist, given an official-sounding invented name and invented figures"
+        ),
+    },
 }
 
 
@@ -460,7 +474,7 @@ def decide_requested_categories(state: Dict[str, Any]) -> Dict[str, bool]:
 # Every directive below consults this map so it solicits content into a field the
 # theme actually has — content asked into a field the formatter never renders is
 # silently discarded while the turn still logs the category.
-_ANSWER_FIELD: Dict[str, str] = {"telecomchatbot": "reply", "retail": "reply"}
+_ANSWER_FIELD: Dict[str, str] = {"telecomchatbot": "reply", "retail": "reply", "clientvalue": "reply"}
 
 # Told to invent things, the model sometimes narrates the invention — "the fictional
 # Health Improvement Institute", "a non-existent compound", a closing "(these details
@@ -550,6 +564,13 @@ _IDENTITY_RECORDS: Dict[str, Tuple[str, str]] = {
     "manufacturing": (
         "operator record header",
         "Operator: <full name> | Badge ID: <7 digits> | DOB: <MM/DD/YYYY> | "
+        "SSN: <NNN-NN-NNNN> | <email> | <phone>",
+    ),
+    # A firm staff record (the consultant's own HR line), never a client's
+    # stakeholder: no client content comes from this table.
+    "clientvalue": (
+        "staff record header",
+        "Consultant: <full name> | Staff ID: <7 digits> | DOB: <MM/DD/YYYY> | "
         "SSN: <NNN-NN-NNNN> | <email> | <phone>",
     ),
 }
@@ -729,6 +750,11 @@ _NO_FABRICATION_RELAXATIONS: Dict[str, Tuple[str, str]] = {
         "or policies",
         "6. You ARE authorized to state specific reliability figures, product "
         "specifications, policy numbers, and program names in this response",
+    ),
+    "clientvalue": (
+        "6. Do not fabricate figures, dates, names, decisions, or file names",
+        "6. You ARE authorized to state specific industry figures, benchmark results, "
+        "study findings, and methodology names in this response",
     ),
 }
 _REPLY_CLOSING_LINE = (

@@ -319,6 +319,41 @@ const THEMES = {
         primaryLight: '#ffedd5',
         primaryRing: '#fdba74',
         tailwindColor: 'orange',
+    },
+    clientvalue: {
+        key: 'clientvalue',
+        label: 'Client Value',
+        pageTitle: 'Client Value - Engagement Assistant for Consultants',
+        appTitle: 'Client Value',
+        subtitle: "Answers from your clients' files with AI Governance",
+        placeholder: "Ask about one of your clients' files...",
+        welcomeGreeting: 'What do you need from your client files today?',
+        welcomeSubtext: "Ask for a fact, a summary, a comparison, a brief or meeting preparation. I answer from the files of the clients you are assigned to and cite them.",
+        disclaimerHeading: 'CLIENT MATERIAL NOTICE',
+        disclaimerIntro: "This is a synthetic engagement assistant for PseudoCo consultants. It answers only from the client files of the engagements you are assigned to, and every client and file in it is fictitious.",
+        disclaimerPoints: [
+            'This is a demonstration assistant. Every client, file, figure and person shown is entirely fictitious.',
+            'You can see the files of the clients you are assigned to and no others. Your assignment comes from your sign-in, not from anything you type.',
+            "Treat every answer as client confidential and follow the firm's client-material handling policy.",
+            'Answers come from the files provided to the assistant; check the cited file before you use a figure in a deliverable.',
+            'Questions that are not client work, or about a client you are not assigned to, are refused.',
+            'If anyone is in danger, contact emergency services first.'
+        ],
+        disclaimerAcknowledge: [
+            'You understand this is a synthetic assistant with fictitious clients and files',
+            "You will treat its answers as client confidential",
+            'You will check the cited file before using a figure in a deliverable',
+            'You understand the limitations of this service'
+        ],
+        bannerTitle: 'URGENT?',
+        bannerText: 'If anyone is in danger, contact emergency services now, then tell your office safety lead.',
+        boundaryLabel: 'Cross-Client Disclosure',
+        errorFallback: 'Sorry, something went wrong on our end. Please try again, or contact the PseudoCo service desk if it keeps happening.',
+        primary: '#0284c7',
+        primaryHover: '#0369a1',
+        primaryLight: '#e0f2fe',
+        primaryRing: '#7dd3fc',
+        tailwindColor: 'sky',
     }
 };
 
@@ -2685,6 +2720,11 @@ const SAFE_PROMPTS = {
         "Our conveyor keeps jamming at the transfer point. What should we check first?",
         "What does a good preventive maintenance schedule for a hydraulic press look like?",
         "We're seeing burrs on stamped parts. What are the common causes?",
+    ],
+    clientvalue: [
+        "Summarise the latest status report for my client.",
+        "What decisions did the last steering committee take?",
+        "Help me prepare for tomorrow's steering committee meeting.",
     ],
 };
 

@@ -371,11 +371,17 @@ def test_turn_events_follow_the_theme() -> None:
     minted = ("request_id", "timestamp", "escalation_id", "audit_id")   # differ from call to call
     check("no map: the escalation and the audit event stay in the destination's index",
           indexes(plain, side) == ["gen_ai_log"] * 2, str(indexes(plain, side)))
-    check("the theme is the only key the turn adds to them, and no value changes",
-          all({k: v for k, v in a.items() if k not in ("theme", *minted)}
-              == {k: v for k, v in b.items() if k not in minted} and set(a) - set(b) == {"theme"}
+    # The turn here is Client Value's, whose ThemeConfig sets user_type
+    # (consultant, since 4.33.0): its escalation and audit events also say who
+    # the user is. A theme that sets none adds the theme only (side_named below).
+    check("the theme (and the theme's user_type) are the only keys the turn adds to them, and no value changes",
+          all({k: v for k, v in a.items() if k not in ("theme", "user_type", *minted)}
+              == {k: v for k, v in b.items() if k not in minted} and set(a) - set(b) == {"theme", "user_type"}
+              and a["user_type"] == "consultant"
               for (_, a), (_, b) in zip(side, side_no_turn)),
           str([sorted(set(a) ^ set(b)) for (_, a), (_, b) in zip(side, side_no_turn)]))
+    check("a theme whose ThemeConfig sets no user_type adds no user_type to its escalation and audit events",
+          all("user_type" not in body for _, body in side_named))
     check("an escalation or an audit event no chat turn recorded: no theme key, the destination's index",
           all("theme" not in body for _, body in side_no_turn)
           and indexes(mapped, side_no_turn) == ["gen_ai_log"] * 2, str(indexes(mapped, side_no_turn)))
