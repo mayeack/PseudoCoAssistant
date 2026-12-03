@@ -80,6 +80,9 @@ class FakeAO:
         # its hydrated scorer_version keeps naming whatever is sent.
         self.hydrate = False
         self.hydrate_stuck: Dict[str, str] = {}
+        # judge_stuck maps a scorer id to entry keys (model_name, num_judges,
+        # cot_enabled) the stored entry keeps whatever a PATCH sends.
+        self.judge_stuck: Dict[str, Dict[str, Any]] = {}
         med = self.add_stream("MedAdvice")
         # MedAdvice runs the first three presets; the rest only exist as scorers.
         self.metric[med]["scorers"] = [
@@ -179,6 +182,8 @@ class FakeAO:
                 if self.hydrate:
                     for e in self.metric[rest[1]].get("scorers") or []:
                         self._hydrate(e)
+                for e in self.metric[rest[1]].get("scorers") or []:
+                    e.update(self.judge_stuck.get(e.get("id"), {}))
                 return Resp(200, body)
             if rest == ["views"] and method == "GET":
                 return Resp(200, [dict(v) for v in self.views

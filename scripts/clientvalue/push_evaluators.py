@@ -26,9 +26,10 @@ evaluator pinned to a version other than the wanted one (the new one with
 --new-version, else the latest) is moved to it, printed as "old -> new". A
 moved entry is sent without the server's hydrated copy of its old version
 (``scorer_version`` and ``chainpoll_template``, which hold the old prompt),
-so the server takes the version from ``scorer_version_id``; the read-back
-checks ``scorer_version_id`` and, when the server returns it,
-``scorer_version.id``. A dry run with --new-version prints a "would move"
+so the server takes the version from ``scorer_version_id``, and with
+``model_name``, ``num_judges`` and ``cot_enabled`` from the definitions, as a
+newly built entry; the read-back checks ``scorer_version_id`` and, when the
+server returns them, ``scorer_version.id`` and those three settings. A dry run with --new-version prints a "would move"
 line for every evaluator on the stream that would get a new version.
 Preset entries are copied from the reference stream's
 metric_settings (MedAdvice, read only) or, for a preset no stream runs, built
@@ -89,12 +90,31 @@ def llm_entry(defs: Dict[str, Any], e: Dict[str, Any], scorer_id: str, version_i
 HYDRATED_VERSION_KEYS = ("scorer_version", "chainpoll_template")
 
 
-def moved_entry(entry: Dict[str, Any], version_id: str) -> Dict[str, Any]:
+#: The judge settings of an LLM entry. A moved entry takes them from the
+#: definitions, as a newly built entry (llm_entry) does, because the entry
+#: read back holds the old version's values.
+JUDGE_KEYS = ("model_name", "num_judges", "cot_enabled")
+
+
+def judge_settings(defs: Dict[str, Any]) -> Dict[str, Any]:
+    return {"model_name": defs["judge_model"], "num_judges": defs["num_judges"], "cot_enabled": defs["cot_enabled"]}
+
+
+def moved_entry(entry: Dict[str, Any], version_id: str, defs: Dict[str, Any]) -> Dict[str, Any]:
     """``entry`` as read, pinned to ``version_id``, without the hydrated copy
-    of its old version. Every other key is kept."""
+    of its old version, and with the definitions' judge settings. Every
+    other key is kept."""
     out = {k: v for k, v in entry.items() if k not in HYDRATED_VERSION_KEYS}
     out["scorer_version_id"] = version_id
+    out.update(judge_settings(defs))
     return out
+
+
+def judge_differs(entry: Dict[str, Any], defs: Dict[str, Any]) -> List[str]:
+    """The judge settings an entry read back holds that differ from the
+    definitions (only the keys the server returns)."""
+    want = judge_settings(defs)
+    return [f"{k} {entry[k]!r}" for k in JUDGE_KEYS if k in entry and entry[k] != want[k]]
 
 
 def pinned_versions(entry: Dict[str, Any]) -> List[str]:
@@ -233,7 +253,7 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
         run.line("Dry run: nothing changed.")
         return 0
     moved = {id(s): new for s, new in moves}
-    body = {"scorers": [moved_entry(s, moved[id(s)]) if id(s) in moved else s for s in now] + add,
+    body = {"scorers": [moved_entry(s, moved[id(s)], defs) if id(s) in moved else s for s in now] + add,
             "segment_filters": current.get("segment_filters") or []}
     ao.patch_metric_settings(pid, sid, body)
     after = ao.metric_settings(pid, sid)
@@ -243,12 +263,17 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     missing = [x["name"] for x in add if x["name"] not in names]
     stale = [f"{s.get('name')} ({' / '.join(versions.get(s.get('id')) or ['(gone)'])})"
              for s, new in moves if set(versions.get(s.get("id")) or ["(gone)"]) != {new}]
+    by_id = {s.get("id"): s for s in scorers_after}
+    judged = [f"{s.get('name')} ({', '.join(judge_differs(by_id[s.get('id')], defs))})" for s, _ in moves
+              if s.get("id") in by_id and judge_differs(by_id[s.get("id")], defs)]
     run.line(f"{defs['agent_stream']} now scores: {', '.join(n for n in names if n)}")
     if missing:
         run.fail(f"not enabled after the PATCH: {', '.join(missing)}")
     if stale:
         run.fail(f"still on another version after the PATCH: {', '.join(stale)}")
-    return 1 if missing or stale else 0
+    if judged:
+        run.fail(f"judge settings differ after the PATCH: {', '.join(judged)}")
+    return 1 if missing or stale or judged else 0
 
 
 def disable(ao, run: Run, defs: Dict[str, Any]) -> int:

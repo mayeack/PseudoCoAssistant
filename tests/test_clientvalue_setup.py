@@ -710,6 +710,29 @@ check("an entry that is not moved (a preset) is written back as read, hydrated k
 after = {x["id"]: x for x in fake.metric[cv]["scorers"] if x["id"] in ours}
 check("after the move the server's scorer_version names the new version",
       all(x["scorer_version"]["id"] == x["scorer_version_id"] != ours[i]["scorer_version_id"] for i, x in after.items()))
+# a moved entry takes model_name, num_judges and cot_enabled from the
+# definitions, as a newly built entry does, not the old hydrated values
+JUDGE = {"model_name": EVALS["judge_model"], "num_judges": EVALS["num_judges"], "cot_enabled": EVALS["cot_enabled"]}
+OLD_JUDGE = {"model_name": "Old Judge 1.0", "num_judges": 3, "cot_enabled": not EVALS["cot_enabled"]}
+fake.metric[cv]["scorers"] = [dict(x, **OLD_JUDGE) if x["id"] in ours else x for x in fake.metric[cv]["scorers"]]
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply", "--new-version"], d)
+sent = next(b_ for m, p_, b_ in fake.requests[n:] if m == "PATCH")["scorers"]
+sent_ours = [x for x in sent if x["id"] in ours]
+check("a moved entry is sent with the definitions' model_name, num_judges and cot_enabled",
+      rc == 0 and len(sent_ours) == 6 and all({k: x.get(k) for k in JUDGE} == JUDGE for x in sent_ours),
+      json.dumps([{k: x.get(k) for k in JUDGE} for x in sent_ours[:2]]) + out.getvalue()[-300:])
+# a server that keeps the old judge settings: the read-back reports it
+judged_id = next(iter(ours))
+fake.judge_stuck = {judged_id: dict(OLD_JUDGE)}
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply", "--new-version"], d)
+check("read-back: a moved entry still on the old judge model, count or chain of thought is a FAIL, exit 1",
+      rc == 1 and re.search(rf"judge settings differ after the PATCH: .*{re.escape(ours[judged_id]['name'])}",
+                            out.getvalue()) is not None and "Old Judge 1.0" in out.getvalue(), out.getvalue()[-600:])
+fake.judge_stuck = {}
+fake.metric[cv]["scorers"] = [dict(x, **JUDGE) if x["id"] == judged_id else x for x in fake.metric[cv]["scorers"]]
 # a server whose hydrated scorer_version keeps the old version: the read-back reports it
 stuck_id = next(iter(ours))
 stuck_name = ours[stuck_id]["name"]
