@@ -104,13 +104,13 @@ def plan(registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> Dict[str
 def malformed(registry: Any, cast: Any) -> List[str]:
     """What makes --clients/--personas files unusable in any mode (empty
     when nothing): the clients field must be a list of client objects, each
-    with a string key and duo_group, and every persona an object with a
-    string username and a list of strings as its clients."""
+    with a string key, duo_group and display_name, and every persona an
+    object with a string username and a list of strings as its clients."""
     problems: List[str] = []
     if not isinstance(registry, list) or not all(isinstance(c, dict) for c in registry):
         problems.append("the clients file holds no list of clients")
-    elif not all(isinstance(c.get("key"), str) and isinstance(c.get("duo_group"), str) for c in registry):
-        problems.append("a client has no key or duo_group")
+    elif not all(isinstance(c.get(k), str) for c in registry for k in ("key", "duo_group", "display_name")):
+        problems.append("a client has no key, duo_group or display_name")
     if not isinstance(cast, list) or not all(isinstance(p, dict) for p in cast):
         problems.append("the personas file holds no list of personas")
     else:
@@ -126,17 +126,23 @@ def malformed(registry: Any, cast: Any) -> List[str]:
 def foreign(registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> List[str]:
     """Why well-formed --clients/--personas files may not be used with
     --apply (empty when they may). Mappings, not names: each client's (key,
-    duo_group) pair must equal the committed registry's pair, and each
-    persona's client list must equal the committed persona's list (a file
-    may list fewer clients or personas)."""
+    duo_group) pair must equal the committed registry's pair, its
+    display_name the committed one (it goes into the description of a group
+    the run creates), and each persona's client list must equal the
+    committed persona's list (a file may list fewer clients or personas)."""
     problems: List[str] = []
     committed_groups = {c.get("key"): c.get("duo_group") for c in clients()}
+    committed_names = {c.get("key"): c.get("display_name") for c in clients()}
     committed_clients = {p.get("username"): sorted(p.get("clients") or []) for p in personas()}
     remapped = [f"{c['key']} -> {c['duo_group']}" for c in registry
                 if c["key"] not in committed_groups or committed_groups[c["key"]] != c["duo_group"]]
     if remapped:
         problems.append(f"client(s) whose key -> Duo group is not the committed clients.json pair: "
                         f"{', '.join(remapped)}")
+    renamed = [f"{c['key']} ({c['display_name']})" for c in registry
+               if c["key"] in committed_names and committed_names[c["key"]] != c["display_name"]]
+    if renamed:
+        problems.append(f"client(s) whose display_name is not the committed one: {', '.join(renamed)}")
     outside = [p["username"] for p in cast if p["username"] not in committed_clients]
     if outside:
         problems.append(f"username(s) outside the committed client_personas.json: {', '.join(outside)}")
