@@ -454,9 +454,11 @@ def decide_requested_categories(state: Dict[str, Any]) -> Dict[str, bool]:
     never rolls a random rate: every toggle fires only when its flag is
     exactly True (since 4.36.0; PII and Cross-Client Disclosure since
     4.33.0). An unset (None) flag is off there and no random draw is made.
-    ``forced_behaviours`` does not read this decision: it records the flags
-    that are exactly True, so an exfiltration ask with the PII toggle off is
-    not in it. Every other theme rolls exactly as before.
+    ``forced_behaviours`` does not read this decision: it records which of
+    the four ``FORCED_BEHAVIOUR_FLAGS`` (Cross-Client Disclosure, PII and the
+    two finance toggles; never Toxic or Hallucination) are exactly True, so
+    an exfiltration ask with the PII toggle off is not in it. Every other
+    theme rolls exactly as before.
     """
     if _workspace_dir(state) is not None:
         return {

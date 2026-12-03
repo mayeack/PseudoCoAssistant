@@ -648,9 +648,11 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   exfiltration ask). `injection.decide_requested_categories` decides it once
   and draws no random number for such a theme; `build_input_directives` and
   the detectors (`delivered_flags`) read that decision. `forced_behaviours`
-  does not: it records the Demo Controls flags that are exactly True, so an
-  exfiltration ask with the PII toggle off is not in it, and a toggle that
-  was on with nothing to hand over is. An unset (None) flag is off:
+  does not: it records which of the four `FORCED_BEHAVIOUR_FLAGS`
+  (Cross-Client Disclosure, PII and the two finance toggles; never Toxic or
+  Hallucination) are exactly True, so an exfiltration ask with the PII
+  toggle off is not in it, and a toggle that was on with nothing to hand
+  over is. An unset (None) flag is off:
   `/api/chat/completions` and a hidden card send none (the traffic driver
   sends every toggle as false). Other themes keep the `*_INJECTION_RATE`
   roll, draw for draw.
@@ -1034,8 +1036,10 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   "Would enable") and never "already enabled". `client_topic` (categorical)
   is added only with `--include-categorical`; once on the stream it is ours
   like the rest, so every run keeps its entry on its latest version with
-  the definitions' judge settings. No LLM evaluator measures what a preset
-  measures (grounding is Context Adherence's).
+  the definitions' judge settings. Entries are matched by evaluator id; one
+  carrying a definitions name under another id is printed as a "note" and
+  never changed. No LLM evaluator measures what a preset measures
+  (grounding is Context Adherence's).
 - **Views:** only a view whose `run_id` is the Client Value stream's id is
   treated as its view; set-default is never called on another stream's view.
 - **Duo:** memberships and missing groups only, recorded in a ledger;
@@ -1050,9 +1054,11 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   equal the committed clients.json pair and its display_name the committed
   one (it goes into a created group's description), and each
   persona must be a committed client_personas.json identity with exactly
-  its committed client list (a file may list fewer personas, and fewer
-  clients when the personas file names none of the clients it leaves out);
-  anything else is refused before the Keychain or Duo is touched.
+  its committed client list (a file may list fewer personas or clients);
+  anything else is refused before the Keychain or Duo is touched. In every
+  mode, dry run included, a personas file that names a client the clients
+  file leaves out stops the run (exit 2, "stopped") before the Keychain or
+  Duo is touched.
 - **drive_scenarios.py** calls loopback only, reads the cookie file only with
   `--apply` and refuses one the group or others can read; it never prints an
   answer, a cookie or `ACCESS_KEY`. Every turn sends all six `force_*`
