@@ -990,6 +990,94 @@ check("Duo --apply with a subset of the committed identities: accepted", rc == 0
 rc, text = guarded_run(duo6, ["--apply", "--clients", str(TMP / "no-such-clients.json")], root="duo6")
 check("Duo --clients with a file that cannot be read: exit 2, refused", rc == 2 and "refused" in text, text[-300:])
 
+
+# With --apply the guard compares mappings, not names: each client's (key,
+# duo_group) pair and each persona's client list must equal the committed ones.
+def _swap_groups(doc):
+    a, b = doc["clients"][0], doc["clients"][1]
+    a["duo_group"], b["duo_group"] = b["duo_group"], a["duo_group"]
+
+
+def _everyone_in_both(doc):
+    for p in doc["personas"]:
+        p["clients"] = [c["key"] for c in CLIENTS_DOC["clients"]]
+
+
+def _one_extra_client(doc):
+    p = next(p for p in doc["personas"] if len(p["clients"]) == 1)
+    p["clients"] = p["clients"] + [next(c["key"] for c in CLIENTS_DOC["clients"] if c["key"] not in p["clients"])]
+
+
+def _persona_clients_int(doc):
+    doc["personas"][0]["clients"] = 5
+
+
+def _persona_clients_ints(doc):
+    doc["personas"][0]["clients"] = [5]
+
+
+def _persona_clients_missing(doc):
+    doc["personas"][0].pop("clients")
+
+
+def _clients_int(doc):
+    doc["clients"] = 5
+
+
+def _client_not_object(doc):
+    doc["clients"].append("client-other")
+
+
+remap_cases = (("the duo_group of the two clients swapped", _swap_groups, None),
+               ("every persona assigned to both clients", None, _everyone_in_both),
+               ("a persona given one extra client", None, _one_extra_client))
+shape_cases = (('{"clients": 5}', _clients_int, None),
+               ("a client that is not an object", _client_not_object, None),
+               ("a persona with clients: 5", None, _persona_clients_int),
+               ("a persona with clients: [5]", None, _persona_clients_ints),
+               ("a persona without clients", None, _persona_clients_missing))
+for label, cmut, pmut in remap_cases + shape_cases:
+    cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+    if cmut:
+        cmut(cdoc)
+    if pmut:
+        pmut(pdoc)
+    over = override_files("remap", cdoc, pdoc)
+    modes = [["--apply"], ["--remove", "--apply"]] + ([[]] if (label, cmut, pmut) in shape_cases else [])
+    for argv in modes:
+        duo7 = GroupDuo(lab5_fakes.Clock(1.8e9))
+        for p in CAST:
+            duo7.add_user(p["username"])
+        before = copy.deepcopy((duo7.users, duo7.groups))
+        CountingKeychain.calls = 0
+        try:
+            rc, text = guarded_run(duo7, argv + over, root=f"duo7-{len(OUTPUTS)}")
+            exc = None
+        except Exception as e:  # noqa: BLE001
+            rc, text, exc = None, "", f"{type(e).__name__}: {e}"
+        check(f"Duo --clients/--personas with {label} ({' '.join(argv) or 'dry run'}): exit 2, refused, "
+              "no Keychain or Duo call, no traceback",
+              exc is None and rc == 2 and "RESULT: " in text and "refused" in text and CountingKeychain.calls == 0
+              and not duo7.mutations() and (duo7.users, duo7.groups) == before, exc or text[-300:])
+# fewer personas, each with its committed clients, and the committed clients: accepted
+cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+pdoc["personas"] = [p for p in pdoc["personas"] if len(p["clients"]) == 2]
+duo8 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo8.add_user(p["username"])
+rc, text = guarded_run(duo8, ["--apply"] + override_files("fewer", cdoc, pdoc), root="duo8")
+check("Duo --apply with fewer personas, each with its committed clients: accepted",
+      rc == 0 and "refused" not in text and len(duo8.mutations()) > 0, text[-300:])
+# a dry run still takes a remapped file (shape-valid), and changes nothing
+cdoc = copy.deepcopy(CLIENTS_DOC)
+_swap_groups(cdoc)
+duo9 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo9.add_user(p["username"])
+rc, text = guarded_run(duo9, override_files("dry-swap", cdoc, PERSONAS_DOC), root="duo9")
+check("Duo dry run with a remapped clients file: runs, changes nothing", rc in (0, 1) and "refused" not in text
+      and "RESULT:" in text and not duo9.mutations(), text[-300:])
+
 # ============================================================================ 5. scenarios
 print("--- 5. drive_scenarios")
 check("scenarios.json is valid against clients.json and the personas",
