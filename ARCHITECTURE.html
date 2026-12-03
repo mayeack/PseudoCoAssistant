@@ -68,7 +68,7 @@
 │                                                                 │
 │   Themes: medadvice · taxadvice · benefitsadvice · legaladvice  │
 │           · financeadvice · telecomchatbot · retail             │
-│           · manufacturing                                       │
+│           · manufacturing · clientvalue                         │
 └───────────────────────────────┬───────────────────────────────┘
                                  │ nodes delegate to ▼
 ┌─────────────────▼─────────────────────────────────────────────┐
@@ -200,6 +200,9 @@ graph of small, independently observable nodes.</p>
 <pre><code>attachment_intake -&gt; policy -&gt; prompt_defense -&gt; intake -&gt; domain(theme)
       -&gt; safety -&gt; injection -&gt; compliance -&gt; response_defense -&gt; governance
 </code></pre>
+<p>A theme with a client workspace (<code>ThemeConfig.workspace</code>, Client Value) adds
+<code>client_scope</code> between <code>policy</code> and <code>prompt_defense</code> (<code>pre_nodes_for</code>); every
+other theme's chain is the one above.</p>
 <p><strong>Components:</strong>
 - <strong>Supervisor / Router</strong> (<code>supervisor.py</code>): sets correlation IDs (<code>request_id</code>,
   <code>trace_id</code>), resolves the Application Theme, logs the input event, and routes to
@@ -217,6 +220,11 @@ graph of small, independently observable nodes.</p>
     plus document); internal agents get only a metadata note; deterministic logic
     keeps the typed message (<code>docs/attachments.md</code>)
   - <code>policy</code> - internal policy block check
+  - <code>client_scope</code> - client-workspace themes only: which client the turn names,
+    whether the consultant is assigned to it, whether it is work and which skill it
+    needs, by rule and without a model; hands the facts to the Agent Control
+    stages and the client fields to every event of the turn
+    (<code>docs/client-value-theme.md</code>)
   - <code>prompt_defense</code> / <code>response_defense</code> - Cisco AI Defense guardrail
   - <code>intake</code> - clarifying questions
   - <code>domain</code> - theme LLM call (built per theme by <code>make_domain_agent</code>)
@@ -225,9 +233,10 @@ graph of small, independently observable nodes.</p>
   - <code>compliance</code> - final display formatting
   - <code>governance</code> - emits the Splunk governance log events
 - <strong>Themes</strong> (<code>themes/</code>): <code>medadvice</code> (default), <code>taxadvice</code>, <code>benefitsadvice</code>,
-  <code>legaladvice</code>, <code>financeadvice</code>, <code>telecomchatbot</code>, <code>retail</code>, <code>manufacturing</code>. Each is
-  a <code>ThemeConfig</code> sourcing its prompt/patterns from the content library;
-  <code>telecomchatbot</code> and <code>retail</code> are conversational (free-text <code>reply</code>).
+  <code>legaladvice</code>, <code>financeadvice</code>, <code>telecomchatbot</code>, <code>retail</code>, <code>manufacturing</code>,
+  <code>clientvalue</code>. Each is a <code>ThemeConfig</code> sourcing its prompt/patterns from the
+  content library; <code>telecomchatbot</code>, <code>retail</code> and <code>clientvalue</code> are conversational
+  (free-text <code>reply</code>). <code>clientvalue</code> is the one theme with a client workspace.
 - <strong>LLM factory</strong> (<code>llm.py</code>): builds <code>ChatAnthropic</code> / <code>ChatBedrockConverse</code> /
   <code>ChatOpenAI</code> from <code>settings.ai_provider</code> and normalizes responses (text, usage,
   metadata) for the governance logger.</p>

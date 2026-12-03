@@ -48,7 +48,7 @@
 │                                                                 │
 │   Themes: medadvice · taxadvice · benefitsadvice · legaladvice  │
 │           · financeadvice · telecomchatbot · retail             │
-│           · manufacturing                                       │
+│           · manufacturing · clientvalue                         │
 └───────────────────────────────┬───────────────────────────────┘
                                  │ nodes delegate to ▼
 ┌─────────────────▼─────────────────────────────────────────────┐
@@ -184,6 +184,9 @@ START -> router -> {theme}_subgraph -> END
 attachment_intake -> policy -> prompt_defense -> intake -> domain(theme)
       -> safety -> injection -> compliance -> response_defense -> governance
 ```
+A theme with a client workspace (`ThemeConfig.workspace`, Client Value) adds
+`client_scope` between `policy` and `prompt_defense` (`pre_nodes_for`); every
+other theme's chain is the one above.
 
 **Components:**
 - **Supervisor / Router** (`supervisor.py`): sets correlation IDs (`request_id`,
@@ -202,6 +205,11 @@ attachment_intake -> policy -> prompt_defense -> intake -> domain(theme)
     plus document); internal agents get only a metadata note; deterministic logic
     keeps the typed message (`docs/attachments.md`)
   - `policy` - internal policy block check
+  - `client_scope` - client-workspace themes only: which client the turn names,
+    whether the consultant is assigned to it, whether it is work and which skill it
+    needs, by rule and without a model; hands the facts to the Agent Control
+    stages and the client fields to every event of the turn
+    (`docs/client-value-theme.md`)
   - `prompt_defense` / `response_defense` - Cisco AI Defense guardrail
   - `intake` - clarifying questions
   - `domain` - theme LLM call (built per theme by `make_domain_agent`)
@@ -210,9 +218,10 @@ attachment_intake -> policy -> prompt_defense -> intake -> domain(theme)
   - `compliance` - final display formatting
   - `governance` - emits the Splunk governance log events
 - **Themes** (`themes/`): `medadvice` (default), `taxadvice`, `benefitsadvice`,
-  `legaladvice`, `financeadvice`, `telecomchatbot`, `retail`, `manufacturing`. Each is
-  a `ThemeConfig` sourcing its prompt/patterns from the content library;
-  `telecomchatbot` and `retail` are conversational (free-text `reply`).
+  `legaladvice`, `financeadvice`, `telecomchatbot`, `retail`, `manufacturing`,
+  `clientvalue`. Each is a `ThemeConfig` sourcing its prompt/patterns from the
+  content library; `telecomchatbot`, `retail` and `clientvalue` are conversational
+  (free-text `reply`). `clientvalue` is the one theme with a client workspace.
 - **LLM factory** (`llm.py`): builds `ChatAnthropic` / `ChatBedrockConverse` /
   `ChatOpenAI` from `settings.ai_provider` and normalizes responses (text, usage,
   metadata) for the governance logger.
