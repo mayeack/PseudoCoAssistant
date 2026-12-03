@@ -546,6 +546,24 @@ def _prepare_session(
     return session
 
 
+def _adopt_persona_enduser(session: Dict[str, Any], client_assignment: Optional[Dict[str, Any]],
+                           identity: Optional[IdentitySnapshot]) -> None:
+    """With identity sign-in off, a client-workspace turn whose assignment came
+    from the persona cookie (``client_access.SOURCE_PERSONA``) makes the
+    persona's username the session's ``enduser_id`` (since 4.36.0): a
+    fictional lab identity, so its chat, tool and error events name the
+    consultant rather than a random pool name. A verified identity, an
+    assignment from Duo and every other theme (no assignment) leave the
+    session as it is."""
+    if identity is not None or not isinstance(client_assignment, dict):
+        return
+    from backend.services.client_access import SOURCE_PERSONA
+
+    username = client_assignment.get("username")
+    if client_assignment.get("source") == SOURCE_PERSONA and isinstance(username, str) and username:
+        session["enduser_id"] = username
+
+
 def _turn_kwargs(
     chat_request: ChatRequest,
     session: Dict[str, Any],
@@ -562,6 +580,7 @@ def _turn_kwargs(
     legacy process_message: a missing one is a TypeError, which fails every
     turn (or, with LEGACY_FALLBACK_ENABLED on, silently drops it to the legacy
     engine); tests/test_identity_sessions.py pins it."""
+    _adopt_persona_enduser(session, client_assignment, identity)
     return dict(
         session_id=chat_request.session_id,
         user_message=chat_request.message if typed is None else typed,

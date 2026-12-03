@@ -12,7 +12,8 @@
   5. spoofing over HTTP: request body fields, a query parameter, headers, a
      claim in the prompt, client-supplied history and a forged cookie never
      change the assigned_clients the turn's event records; nor does an
-     attachment's text reach client_scope;
+     attachment's text reach client_scope; in persona mode the persona's
+     username is the enduser_id of the turn's chat, tool and error events;
   6. history (4.36.0): after the assignment narrows mid-session, the earlier
      exchanges about a lost client reach no model call (single agent,
      multi-agent, streaming); an unchanged assignment keeps the history;
@@ -375,7 +376,64 @@ settings.duo_enabled = True
 r, ev = turn(f"What is {NAME[other]}'s revenue?", cookies=grace_cookie)
 check("identity sign-in on, nobody signed in, a valid persona cookie: no clients",
       ev.get("assigned_clients") == "" and ev.get("client_access") == "not_assigned", str(ev)[:200])
+check("identity sign-in on, nobody signed in: enduser_id is not the persona (unchanged)",
+      ev.get("enduser_id") and ev.get("enduser_id") != "grace.lin", str(ev.get("enduser_id")))
 settings.duo_enabled = False
+
+# Persona mode (identity sign-in off): the persona's username is the session's
+# enduser_id on the chat, tool and error events of a Client Value turn.
+_mine = NAME[grace_clients.split(",")[0]]
+
+
+def _enduser_ids(log_type=None, op=None):
+    return {e.get("enduser_id") for t, e in _built
+            if (log_type is None or t == log_type) and (op is None or e.get("operation_name") == op)}
+
+
+for _url in ("/api/chat/message", "/api/chat/message/stream"):
+    r, ev = turn(f"Summarise the latest status report for {_mine}.", cookies=grace_cookie, url=_url)
+    _tools = [e for t, e in _built if t == "governance" and e.get("operation_name") == "tool_call"]
+    check(f"persona mode ({_url}): the chat event's enduser_id is the persona",
+          r.status_code == 200 and ev.get("enduser_id") == "grace.lin", str(ev.get("enduser_id")))
+    check(f"persona mode ({_url}): every tool event's enduser_id is the persona",
+          bool(_tools) and {e.get("enduser_id") for e in _tools} == {"grace.lin"},
+          str({e.get("enduser_id") for e in _tools}))
+_sid = str(uuid.uuid4())
+_c = TestClient(app)
+_c.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona("grace.lin"))
+for _i in range(2):
+    _built.clear()
+    _c.post("/api/chat/message", headers=H, json={"session_id": _sid, "message": f"Status for {_mine}?",
+                                                  "theme": "clientvalue", "disclaimer_accepted": True})
+    check(f"persona mode, turn {_i + 1} of one session: the persona on every event of the turn",
+          _enduser_ids("governance") == {"grace.lin"}, str(_enduser_ids("governance")))
+_saved_fns = [(m, m.invoke_agent) for n, m in list(sys.modules.items())
+              if n.startswith("backend.agents") and getattr(m, "invoke_agent", None) is not None]
+
+
+def _down(*_a, **_k):
+    raise llm.ChatModelError("model server down")
+
+
+for _m_, _fn in _saved_fns:
+    _m_.invoke_agent = _down
+try:
+    r, ev = turn(f"Summarise the latest status report for {_mine}.", cookies=grace_cookie)
+    _errs = [e for t, e in _built if t == "error"]
+    check("persona mode, the model fails: the error event's enduser_id is the persona",
+          r.status_code == 200 and len(_errs) == 1 and _errs[0].get("enduser_id") == "grace.lin",
+          str([e.get("enduser_id") for e in _errs]))
+finally:
+    for _m_, _fn in _saved_fns:
+        _m_.invoke_agent = _fn
+_built.clear()
+_c = TestClient(app)
+_c.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona("grace.lin"))
+r = _c.post("/api/chat/message", headers=H, json={"session_id": str(uuid.uuid4()), "message": "Where is my order?",
+                                                  "theme": "retail", "disclaimer_accepted": True})
+_ids = _enduser_ids("governance")
+check("another theme with the persona cookie and no identity: a pool name, never the persona (unchanged)",
+      r.status_code == 200 and len(_ids) == 1 and None not in _ids and "grace.lin" not in _ids, str(_ids))
 
 # An attachment's text never reaches client_scope: it reads the typed message only.
 from backend.agents.nodes import client_scope as scope_node  # noqa: E402
