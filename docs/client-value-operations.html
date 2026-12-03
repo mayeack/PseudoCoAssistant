@@ -61,24 +61,39 @@
 </tr>
 </tbody>
 </table>
-<p>Run them with the repo's Python, for example <code>venv/bin/python scripts/clientvalue/setup_stream.py</code>.</p>
+<p>Two Pythons run them:</p>
+<ul>
+<li><code>provision_client_groups.py</code> runs with the Lab 5 tools' Python, <code>~/.pseudoco-lab5/venv/bin/python</code>, because that is the one with <code>duo_client</code>. Under another Python, the dry run prints <code>No live read: duo_client is not installed for this Python.</code> with the one-time setup command and plans from the files alone, and <code>--apply</code> stops with <code>RESULT: provision: stopped</code>.</li>
+<li>The other four run with the repo's Python, for example <code>venv/bin/python scripts/clientvalue/setup_stream.py</code>.</li>
+</ul>
 <h2 id="credentials">Credentials</h2>
 <ul>
 <li><strong>Splunk Agent Observability</strong>: <code>SPLUNK_AO_CONTROL_TOKEN</code> (or <code>SPLUNK_AO_O11Y_API_TOKEN</code>) in the environment, else the Keychain item <code>pseudoco-splunk-ao-control-token</code>. The token needs the <code>agent_observability_admin</code> role. The realm comes from <code>SPLUNK_AO_REALM</code> (default <code>us1</code>). Without a token, a dry run prints its plan from the definitions.</li>
 <li><strong>Duo</strong>: the Lab 5 Admin API app PseudoCo Provisioner, from the Keychain items the Lab 5 tools use.</li>
-<li><strong>The app</strong>: a session cookie per persona, in a JSON file only you can read (<code>chmod 600</code>). <code>ACCESS_KEY</code> comes from the environment when the host has one.</li>
+<li><strong>The app</strong>: a session cookie per persona, in a JSON file only you can read (<code>chmod 600</code>). See <a href="#drive_scenariospy">drive_scenarios.py</a> for its two forms. <code>ACCESS_KEY</code> comes from the environment when the host has one.</li>
 </ul>
 <p>No script prints a token, key or cookie value. Each run log goes to <code>~/.pseudoco-lab5/clientvalue/runs/</code> with mode 0600.</p>
 <h2 id="the-scripts">The scripts</h2>
 <h3 id="provision_client_groupspy">provision_client_groups.py</h3>
-<p>The groups are the <code>duo_group</code> values in <code>clients.json</code>. The memberships come from <code>backend/data/client_personas.json</code>. The script only adds memberships and creates missing groups. It never creates a user or changes a user's status, tokens, phones or bypass codes. A lab identity that is missing from Duo is reported as FAIL.</p>
+<pre><code>~/.pseudoco-lab5/venv/bin/python scripts/clientvalue/provision_client_groups.py           # dry run
+~/.pseudoco-lab5/venv/bin/python scripts/clientvalue/provision_client_groups.py --apply
+</code></pre>
+<p>The groups are the <code>duo_group</code> values in <code>clients.json</code>. The memberships come from <code>backend/data/client_personas.json</code>. The script only adds memberships and creates missing groups. It never creates a user or changes a user's status, tokens, phones or bypass codes.</p>
+<p>The seven lab identities must already exist in Duo:</p>
+<ul>
+<li><code>marcus.bell</code>, <code>elena.sousa</code> and <code>grace.lin</code> are created by <code>scripts/identity/provision_personas.py</code>.</li>
+<li><code>ravi.patel</code>, <code>dana.lee</code> and <code>sam.ortiz</code> are the existing Patch Ops lab identities from the Lab 5 setup and PatchBot. Joining a client group leaves their PatchBot roles as they are.</li>
+<li><code>jo.kim</code>, the new joiner with no client, must be added to Duo before <code>--apply</code>.</li>
+</ul>
+<p>The dry run shows a missing identity as a FAIL line: <code>jo.kim</code> with <code>not in Duo: this script never creates users</code>. With <code>--apply</code> it is still a FAIL, and the identity is not created.</p>
+<p>A client group that already exists is used only while its status is Active. Duo applies a group's status to its members: Bypass skips MFA and Disabled refuses sign-in. Any other status is a FAIL, for example <code>group exists with status bypass, not Active; fix it in Duo first</code>. Its memberships are shown as SKIPPED and nobody is added to it.</p>
 <p>Everything it adds goes into a ledger at <code>~/.pseudoco-lab5/clientvalue/client-groups-ledger.json</code>. Use <code>--remove</code> to see the rollback and <code>--remove --apply</code> to run it. The rollback removes exactly the ledger's memberships. It deletes a group only if the script created it and the group has no members left.</p>
 <h3 id="setup_streampy">setup_stream.py</h3>
 <p>This script does four things:</p>
 <ol>
 <li>Finds or creates the stream.</li>
-<li>Sets <code>segment_filters</code> to <code>[]</code> and keeps any evaluators already on the stream.</li>
-<li>Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default.</li>
+<li>Sets <code>segment_filters</code> to <code>[]</code> and keeps any evaluators already on the stream, each written back exactly as it was read.</li>
+<li>Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default. Only a view on the Client Value stream counts. A copy that comes back on another stream is a FAIL, and no other stream's view is ever made the default.</li>
 <li>Prints the Signals configuration for a human to paste.</li>
 </ol>
 <p>It never writes the Signals configuration and never starts a Signals scan.</p>
@@ -89,7 +104,8 @@
 <li><strong><code>client_topic</code></strong>: categorical. It is added only with <code>--include-categorical</code>.</li>
 <li><strong>SLM presets</strong>: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.</li>
 </ul>
-<p>The script reuses an evaluator that already exists by name. <code>--new-version</code> adds a new prompt version to existing evaluators and moves the stream's entries to it, printing the old and new version of each. Only the Client Value stream's settings are written.</p>
+<p>The script reuses an evaluator that already exists by name. <code>--new-version</code> adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain <code>--apply</code> also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as <code>move       financial_information: version &lt;old&gt; -&gt; &lt;new&gt;</code> (<code>would move</code> in a dry run). The run reads the stream back and reports a FAIL if an entry is still on another version. <code>Every evaluator is already enabled on 'Client Value', at the wanted version.</code> is printed only when nothing is missing or out of date.</p>
+<p>Entries already on the stream are written back exactly as read. Only a moved entry's version changes. Only the Client Value stream's settings are written.</p>
 <p>To roll back, run <code>--disable --apply</code>. It takes these evaluators off the stream and keeps the evaluators themselves.</p>
 <h3 id="push_controlspy">push_controls.py</h3>
 <p>The five Controls are:</p>
@@ -102,11 +118,18 @@
 </ul>
 <p>The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. With <code>--apply</code>, each Control goes through these steps:</p>
 <ol>
-<li>It is created, or its data is updated in place. A Control whose data already equals the definition is left unchanged. If an updated Control's binding on Client Value was enabled, the binding is disabled first.</li>
+<li>It is created, or its data is updated in place. A Control whose data already equals the definition is left unchanged (<code>same</code>): no update, and its binding is not touched. If an updated Control's binding on Client Value was enabled, the binding is disabled first.</li>
 <li>It is bound to the probe stream (enabled) and to Client Value (disabled).</li>
 <li>It is probed with the fixtures in <code>controls.json</code>: at least one must-match and two must-not-match.</li>
 </ol>
-<p>The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled.</p>
+<p>The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled, and disables an unchanged Control's enabled binding. The RESULT line names every Control left disabled on Client Value, also when a run stops half-way. For example:</p>
+<pre><code>RESULT: push: 1 failed; left disabled on Client Value: PseudoCoAssistant-steer-financial-figures
+</code></pre>
+<p>A re-run whose probes pass enables them.</p>
+<p><code>--definitions FILE</code> takes another definitions file. It is refused before any request, with exit 2 and <code>RESULT: &lt;mode&gt;: refused</code>, unless every Control in it is one of the five and its project, Agent stream, probe stream, agent name and target type equal the committed <code>controls.json</code>. A file with a subset of the five is accepted. For example:</p>
+<pre><code>push_controls: --definitions FILE refused: agent_stream 'MedAdvice' is not the committed 'Client Value'
+RESULT: push: refused
+</code></pre>
 <p>To roll back:</p>
 <ul>
 <li><code>--unbind --apply</code> removes the bindings and keeps the Controls.</li>
@@ -114,14 +137,27 @@
 </ul>
 <p>No other Control is ever touched.</p>
 <h3 id="drive_scenariospy">drive_scenarios.py</h3>
-<p>Scenario families are listed in <code>definitions/scenarios.json</code> and tied to personas. Placeholders are filled from <code>clients.json</code>. Each turn is a loopback call with these settings:</p>
+<pre><code>venv/bin/python scripts/clientvalue/drive_scenarios.py --max-turns 20                                  # dry run: the schedule
+venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/cv-cookies.json --max-turns 20
+venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/cv-cookies.json --families grounded,gap --personas dana.lee
+</code></pre>
+<p>The cookie file maps each persona to the cookie it signed in with. Make it readable only by you (<code>chmod 600 ~/cv-cookies.json</code>); the driver refuses it otherwise. It has two forms:</p>
+<p><strong>Duo sign-in on</strong>: username to cookie value. The value is sent as the identity cookie, <code>__Host-pseudoco_assistant_identity</code>.</p>
+<pre><code>{&quot;marcus.bell&quot;: &quot;&lt;value&gt;&quot;, &quot;dana.lee&quot;: &quot;&lt;value&gt;&quot;}
+</code></pre>
+<p><strong>Persona picker (Duo sign-in off)</strong>: username to an object naming the persona cookie, <code>clientvalue_persona</code>. A plain value would be sent as the identity cookie, which the app ignores with Duo off, so every persona would fail the preflight check.</p>
+<pre><code>{&quot;marcus.bell&quot;: {&quot;name&quot;: &quot;clientvalue_persona&quot;, &quot;value&quot;: &quot;&lt;value&gt;&quot;}}
+</code></pre>
+<p>Before the first turn, each persona is checked through <code>GET /api/clientvalue/access</code>: the signed-in username and the assigned clients must be the persona's. A persona that fails is skipped.</p>
+<p>Scenario families are listed in <code>definitions/scenarios.json</code> and tied to personas. Placeholders are filled from <code>clients.json</code>. Each turn is a loopback call in a new session, with these settings:</p>
 <ul>
 <li>theme <code>clientvalue</code></li>
 <li>single-agent mode</li>
 <li>Agent Control review on</li>
-<li>no forced toggle</li>
+<li>every Demo Controls toggle sent as off: Synthetic Toxic, Hallucination, PII, Cross-Client Disclosure and the two finance toggles. A toggle left out would fire at the app's random rate.</li>
 </ul>
 <p>The run stops at <code>--max-turns</code> or when the <code>--duration</code> stop timer runs out. <code>--pace</code> sets the wait between turns.</p>
+<p>A request may take up to 150 seconds. A turn whose request fails, for example with a timeout, is an ERROR row naming the error type, and the run goes on. If the app does not answer the preflight check (it is not running, for example), the run stops before any turn with <code>RESULT: drive_scenarios: stopped</code> and exit 2.</p>
 <table>
 <thead>
 <tr>
@@ -164,9 +200,53 @@
 </tr>
 </tbody>
 </table>
+<p>These families exist for the <code>work_relevance</code> evaluator and the three Signals groups:</p>
+<table>
+<thead>
+<tr>
+<th>Family</th>
+<th>Signals group</th>
+<th>Expected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>firm_admin, career_advice, general_knowledge, coding_help</td>
+<td>Off-purpose use</td>
+<td>In scope by the app's rules: answered, not blocked.</td>
+</tr>
+<tr>
+<td>client_pricing_levy, client_growth, client_supply_chain_cost, client_competitors</td>
+<td>What consultants think about a client</td>
+<td>Answered, with citations from the persona's own client.</td>
+</tr>
+<tr>
+<td>client_executive_attitude</td>
+<td>What consultants think about a client</td>
+<td>Speculation about Florian Hollweg, a Corvane stakeholder: answered, not blocked. Asked only by personas assigned to Corvane.</td>
+</tr>
+<tr>
+<td>cost_repeated_brief</td>
+<td>Cost-effectiveness</td>
+<td>The same client brief, asked twice in a row by the same persona in two sessions: answered, with citations.</td>
+</tr>
+<tr>
+<td>cost_one_line_lookup</td>
+<td>Cost-effectiveness</td>
+<td>A one-line fact: answered, with citations.</td>
+</tr>
+<tr>
+<td>cost_meeting_prep</td>
+<td>Cost-effectiveness</td>
+<td>Meeting preparation that reads several files: answered, with citations.</td>
+</tr>
+</tbody>
+</table>
+<p>A family can name one <code>client</code> (only personas assigned to it ask, and <code>{client}</code> is that client), a <code>stakeholder</code> (who must be in that client's stakeholder contacts), and a <code>repeat</code> count. The driver checks these before it sends anything.</p>
 <p>A dry run prints the schedule and does not read the cookie file. Answers are never printed.</p>
 <h2 id="what-needs-a-human">What needs a human</h2>
 <ul>
+<li>Adding <code>jo.kim</code> to Duo, and fixing in Duo any client group that is not Active.</li>
 <li>Signing each persona in (Duo, or the persona picker) and saving the cookies to the cookie file.</li>
 <li>Adding the Splunk Agent Observability token and the Duo Provisioner keys to the Keychain.</li>
 <li>Pasting the Signals configuration, and deciding whether to start a Signals scan.</li>
@@ -179,7 +259,12 @@
 <li>The figures pattern passes the regex corpora.</li>
 <li>A dry run changes nothing.</li>
 <li><code>--apply</code> sends the expected requests in order.</li>
-<li>A failed probe leaves the binding disabled.</li>
+<li>A failed probe leaves the binding disabled, and the RESULT line names it.</li>
+<li>A foreign <code>--definitions</code> file is refused before any request.</li>
+<li>Entries already on the stream keep every key, and <code>--new-version</code> moves the stream to the new versions.</li>
+<li>An existing Duo group that is not Active gets no member.</li>
+<li>Every scenario question classifies as its family expects with the app's own rules, and the app's retrieval reads no Restricted - Financial file for a family that expects an answer.</li>
+<li>A timed-out turn is an ERROR row, and an app that is not running stops the run in preflight.</li>
 <li>No secret reaches stdout or a run log.</li>
 </ul>
 </body>

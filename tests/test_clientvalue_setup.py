@@ -879,6 +879,16 @@ check("drive: every Demo Controls toggle is sent, as false (none is left to a ra
       str(sorted(k for k in msgs[0] if k.startswith("force_"))))
 check("drive: every request carries the persona's cookie and the access key",
       all("Cookie" in h and h.get("Authorization", "").startswith("Basic ") for _, _, _, h in app.requests))
+check("drive: a plain cookie-file value is sent as the identity cookie (Duo sign-in on)",
+      all(h["Cookie"].startswith("__Host-pseudoco_assistant_identity=") for _, _, _, h in app.requests))
+cf_obj = TMP / "cookies-picker.json"
+cf_obj.write_text(json.dumps({u: {"name": "clientvalue_persona", "value": v} for u, v in COOKIES.items()}))
+os.chmod(cf_obj, 0o600)
+picker = FakeApp()
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf_obj), "--max-turns", "4", "--pace", "0"], picker)
+check("drive: the object form names the persona cookie (persona picker, Duo sign-in off)",
+      rc == 0 and picker.requests and all(h["Cookie"].startswith("clientvalue_persona=") for _, _, _, h in picker.requests),
+      text[-300:])
 check("drive: each persona is checked once before its turns",
       len([1 for m, p, _, _ in app.requests if p == "/api/clientvalue/access"]) == len({t for t in
           [app.persona(h) for _, p, _, h in app.requests if p == "/api/chat/message"]}))
