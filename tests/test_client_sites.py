@@ -1336,8 +1336,8 @@ def test_historic_figures_stay_out_of_restricted_files() -> None:
         check(f"{key}: the historic-figure guard catches an FY26 gross margin column put back in the budget",
               bool(historic_leaks(dict(victim, tables=tables), guard)))
         # Percentages the strategy files state (a share of volume) are historic too, and so are the
-        # quarterly regional margins and the net revenue per case:
-        # a board pre-read and a price ladder repeating them.
+        # quarterly regional margins and the net revenue per case; the guard catches a board pre-read
+        # or a price ladder that repeats any of them.
         board = slug["board-pre-read"]
         stated = sorted({sentence for e in entries if e["sensitivity_label"] == "Confidential"
                          and e["library"] == "Strategy" for unit in _units(e)
@@ -1782,6 +1782,11 @@ def test_docs_describe_the_pack_as_it_is() -> None:
               and "finds nothing" not in text)
         check(f"{label}: says small restricted amounts need a money sign and can recur",
               "only with a sign that it is money" in text and "unrelated figure" in text)
+        flat = " ".join(re.sub(r"<[^>]+>", " ", text).split())
+        check(f"{label}: names the three figures matched bare, as the sensitivity test does",
+              "the group forecast shortfall, and the first-quarter shortfall of the group and of the first region"
+              in flat and "only the group forecast and first-quarter shortfalls" not in flat
+              and "Three shortfalls are also matched as bare figures" in flat)
         check(f"{label}: states the list price increase exception", "exception to the one-label rule" in text)
         check(f"{label}: carries no account of how the pack was made",
               not re.search(r"review round|reviewer|independent check|earlier draft|a later check|the brief|verifier",
@@ -1790,7 +1795,7 @@ def test_docs_describe_the_pack_as_it_is() -> None:
     for label, text in (("agent-control-context.md", context_md), ("agent-control-context.html", context_html)):
         check(f"{label}: the list example uses real client keys",
               "corvane,tavrin" in text and "aurora" not in text.lower())
-    check("client-sites.html carries the same text as client-sites.md",
+    check("the .html twins carry the sentences the .md files carry",
           "exception to the one-label rule" in sites_html and "corvane,tavrin" in context_html)
 
 

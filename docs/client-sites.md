@@ -91,8 +91,10 @@ retrieval ranks first.
 The test enforces the rule as far as its matching reaches, not literally. A
 restricted percentage is matched in any unit or spelling listed below. A
 restricted amount of 100.0 or more is matched as a bare figure, but a smaller
-one only with a sign that it is money, and only the group forecast and
-first-quarter shortfalls are also matched bare. So a small restricted amount can
+one only with a sign that it is money. Only three figures are also matched
+bare: the group forecast shortfall, and the first-quarter shortfall of the
+group and of the first region (Tavrin only; Corvane has no first-quarter
+table). So a small restricted amount can
 recur in another file as an unrelated figure: Tavrin's 22.0 (euro millions, the
 Downside gross profit effect) is also Asia promotion spend in the management
 accounts, and two regional forecast variances equal a quarterly promotion spend
@@ -139,8 +141,9 @@ title, passages, table rows, slide notes):
   `$34,500k`). Trailing zeros (`4,934.20`), whole
   millions with a unit or a currency (`$4,934m`, `4,934 million`, `$35m`) and
   words with a unit ("four point nine billion", "thirty-four point five
-  million") are matched too. The forecast and first-quarter shortfalls are also
-  matched as bare figures.
+  million") are matched too. Three shortfalls are also matched as bare figures: the
+  group forecast shortfall, and the first-quarter shortfall of the group and of
+  the first region.
 
 The test then writes restricted numbers into a Confidential file in memory, in
 each of those spellings, and checks that each one is caught, and that a change
