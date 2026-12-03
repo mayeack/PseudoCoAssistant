@@ -79,6 +79,13 @@ class PseudoCoAssistantState(TypedDict, total=False):
     # so neither is part of CORE_STATE_CONTRACT.
     client_assignment: Dict[str, Any]
     client_scope: Dict[str, Any]
+    # ``client_workspace`` (since 4.34.0, docs/client-value-workspace.md): what
+    # the ``client_workspace`` PRE node retrieved: the files given to the model
+    # (file_id, file_name, file_type, sensitivity_label, sharepoint_site,
+    # site_title, ...), the governed calls, the caps, the turn's retrieval
+    # fields and the ``context`` block the synthesizer appends. Shared chain,
+    # so not part of CORE_STATE_CONTRACT.
+    client_workspace: Dict[str, Any]
 
     # ---- Correlation / timing (set by the router node) ----
     request_id: str

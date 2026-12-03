@@ -45,6 +45,7 @@ import time
 from typing import Any, Dict, List, Mapping, Tuple
 
 from backend.agents.llm import ChatModelError, invoke_agent
+from backend.agents.nodes.client_workspace import workspace_governance_fields
 from backend.agents.nodes.agent_common import SYNTHESIZER_MAX_TOKENS, request_model, trace_entry
 from backend.agents.nodes.attachment import (
     attachment_governance_fields,
@@ -365,7 +366,8 @@ def agent_control_node(state: Dict[str, Any]) -> Dict[str, Any]:
             llm_model=state.get("llm_model"),
             usage_data=governance_usage_data({**state, **updates}),
             governance_overrides={**governance_identity_overrides(state),
-                                  **attachment_governance_fields(state)},
+                                  **attachment_governance_fields(state),
+                                  **workspace_governance_fields(state)},
             theme=state.get("theme"),
             prompt_verdict=state.get("agent_control_prompt"),
         )

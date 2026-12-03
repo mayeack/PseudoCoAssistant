@@ -309,7 +309,8 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     ``profile.min_score``, or matching fewer than a third of the query's
     terms, is not a hit, so a question the files do not cover
     returns nothing (``result_count`` 0). Ties go to the newer file. Metadata
-    only: a search returns no content."""
+    only: a search returns no content. ``title_match`` says a query term is in
+    the file's title or name (the question asks for that file)."""
     arguments = {"query": str(query or ""), "sites": list(allowed_sites(pack_dir, sites))}
     files = list(_files_of(pack_dir, sites).values())
     qterms = query_terms(query, pack_dir)
@@ -328,10 +329,10 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     for f, d in docs:
         score, matched = _score(d, qterms, idf)
         if score >= profile.min_score and len(matched) >= need:
-            scored.append((score, str(f.get("modified") or ""), f, matched))
+            scored.append((score, str(f.get("modified") or ""), f, matched, bool(set(matched) & d.title)))
     scored.sort(key=lambda x: (-x[0], _neg(x[1]), x[2]["file_id"]))
-    result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched}
-                   for score, _m, f, matched in scored[: max(0, profile.search_top_k)]]
+    result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched, "title_match": title_match}
+                   for score, _m, f, matched, title_match in scored[: max(0, profile.search_top_k)]]
     result.result_count = len(result.hits)
     return result
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict
 
+from backend.agents.nodes.client_workspace import workspace_governance_fields
 from backend.agents.nodes.attachment import (
     attachment_governance_fields,
     block_banner_suffix,
@@ -104,6 +105,7 @@ def response_defense_node(state: Dict[str, Any]) -> Dict[str, Any]:
             # none ran). The prompt block above runs before either stage.
             governance_overrides={**governance_identity_overrides(state),
                                   **attachment_governance_fields(state),
+                                  **workspace_governance_fields(state),
                                   **control_turn_fields(state)},
             theme=state.get("theme"),
         )

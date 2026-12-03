@@ -53,6 +53,18 @@ def turn_outcome(decision_pre: Optional[str], decision_post: Optional[str], poli
 WORKSPACE_TURN_KEYS = (
     "requested_client", "assigned_clients", "client_access", "work_relevance", "skill", "skill_source",
     "prompt_hash", "answer_chars", "model_call_count", "forced_behaviours",
+    # Since 4.34.0: what the client_workspace node retrieved
+    # (docs/client-value-workspace.md). ``file_sensitivity_max`` is "" when no
+    # file reached the model.
+    "tools_used", "tool_call_count", "files_returned", "file_sensitivity_max", "retrieved_chars",
+)
+#: The flat fields of a SharePoint tool-call event (``operation_name="tool_call"``,
+#: ``agent_surface="sharepoint"``, since 4.34.0), frozen in TA-client-value's
+#: docs/data-contract.md ("Tool-call event"). Passed by the client_workspace
+#: node only; None (dropped) on every other event.
+SHAREPOINT_TOOL_KEYS = (
+    "sharepoint_site", "file_id", "file_name", "file_type", "sensitivity_label", "search_query",
+    "result_count", "returned_chars",
 )
 #: What a Control field says on a client-workspace turn when it has no value.
 NOT_RUN = "not_run"
@@ -79,7 +91,9 @@ def fill_workspace_fields(entry: Dict[str, Any], record: Dict[str, Any]) -> None
     derived by the caller."""
     defaults = {"requested_client": "none", "assigned_clients": "", "client_access": "none_named",
                 "work_relevance": "in_scope", "skill": "none", "skill_source": "default",
-                "prompt_hash": "", "model_call_count": 0, "forced_behaviours": ""}
+                "prompt_hash": "", "model_call_count": 0, "forced_behaviours": "",
+                "tools_used": "", "tool_call_count": 0, "files_returned": 0, "file_sensitivity_max": "",
+                "retrieved_chars": 0}
     for key in WORKSPACE_TURN_KEYS:
         if entry.get(key) is not None:
             continue
@@ -310,6 +324,13 @@ def create_governance_log(
         # retriever span; None (and dropped) otherwise. Not a DB column — AO/HEC
         # only, like tool_thrash.
         "internal_docs": kwargs.get("internal_docs"),
+        # A client-workspace turn's SharePoint calls (since 4.34.0,
+        # docs/client-value-workspace.md): {caps, truncated, calls: [{tool_name,
+        # call_id, decision, site, file metadata, result_count, returned_chars,
+        # duration_ms, hits / content (trimmed)}]}. The Agent Observability path
+        # rebuilds one tool or retriever span per call; None (and dropped) on
+        # any other turn. Not a DB column, like internal_docs.
+        "sharepoint_calls": kwargs.get("sharepoint_calls"),
         # The document attached to the turn (docs/attachments.md): {tool_name,
         # call_id, kind, name, mime, bytes, sha256, pages, pages_read, chars,
         # truncated, status, duration_ms[, error]} -- metadata only, never the
@@ -334,6 +355,10 @@ def create_governance_log(
         "tool_decision": kwargs.get("tool_decision"),
         "tool_denied_reason": kwargs.get("tool_denied_reason"),
         "agent_surface": kwargs.get("agent_surface"),
+        # A SharePoint tool call of a client-workspace turn (since 4.34.0):
+        # the site, the file and what the call returned. Flat scalars, so they
+        # are written ahead of the payload (flat_scalars_first).
+        **{key: kwargs.get(key) for key in SHAREPOINT_TOOL_KEYS},
         "user_type": kwargs.get("user_type"),
 
         # Error and infra fields
