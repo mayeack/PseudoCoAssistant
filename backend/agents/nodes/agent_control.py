@@ -46,7 +46,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 from backend.agents.llm import ChatModelError, invoke_agent
 from backend.agents.nodes.client_workspace import workspace_governance_fields
-from backend.agents.nodes.agent_common import SYNTHESIZER_MAX_TOKENS, request_model, trace_entry
+from backend.agents.nodes.agent_common import SYNTHESIZER_MAX_TOKENS, request_model, span_model, trace_entry
 from backend.agents.nodes.attachment import (
     attachment_governance_fields,
     block_banner_suffix,
@@ -267,12 +267,13 @@ def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, An
         agent_start = time.perf_counter()
         with otel.agent_span(agent_name, theme=theme):
             try:
-                with otel.llm_span(request_model=request_model(provider, model_override), provider=provider) as llm_sp:
+                span_req, span_provider, emit_kw = span_model(theme, provider, model_override)
+                with otel.llm_span(request_model=span_req, provider=span_provider) as llm_sp:
                     response = invoke_agent(
                         settings, agent_name=agent_name, system=_STEER_SYSTEM,
                         messages=[{"role": "user", "content": _steer_prompt(guidance, text)}],
                         max_tokens=SYNTHESIZER_MAX_TOKENS, temperature=_STEER_TEMPERATURE,
-                        model_override=model_override,
+                        model_override=model_override, **emit_kw,
                     )
                     otel.record_llm_result(
                         llm_sp, response_id=response.id, response_model=response.model,

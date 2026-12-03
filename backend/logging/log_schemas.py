@@ -163,6 +163,28 @@ def flat_scalars_first(entry: Dict[str, Any]) -> Dict[str, Any]:
     return {**flat, **{k: v for k, v in entry.items() if k not in flat}}
 
 
+def apply_theme_emission(entry: Dict[str, Any]) -> None:
+    """Report an event under its theme's emitted model, in place
+    (``model_emitter.theme_emission``): ``request_model``, ``provider_name``
+    when the theme names one, and ``response_model`` when the event has one.
+    A no-op for every theme without its own model and while the global
+    override is on. Never raises."""
+    try:
+        from backend.model_emitter import theme_emission
+
+        emission = theme_emission(entry.get("theme"))
+    except Exception:  # noqa: BLE001 - logging must never break a turn
+        emission = None
+    if not emission:
+        return
+    model, provider = emission
+    entry["request_model"] = model
+    if entry.get("response_model") is not None:
+        entry["response_model"] = model
+    if provider:
+        entry["provider_name"] = provider
+
+
 def create_governance_log(
     operation_name: str,
     request_model: str,
@@ -414,6 +436,12 @@ def create_governance_log(
         )
     if workspace is not None:
         record_turn_outcome(log_entry)
+
+    # A theme that names its own reported model (ThemeConfig.emit_model, since
+    # 4.34.0; Client Value): its events report that model and provider while
+    # the global Demo model-name override is off, before the executive overlay
+    # prices the event. Nothing changes for a theme without one.
+    apply_theme_emission(log_entry)
 
     # Executive overlay: derive the board-level normalized fields (risk_score,
     # policy_action, business_outcome, estimated_cost, contains_phi,

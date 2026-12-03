@@ -173,4 +173,10 @@ THEME = ThemeConfig(
     workspace="client_sites",
     workspace_profile=WORKSPACE,
     user_type="consultant",
+    # Real turns are reported under one named hosted model (TA-client-value
+    # data contract, "Models"; plan decision D-07) unless the global emission
+    # override is on: a Sonnet-class id the override offers and the price
+    # table prices by its "claude-sonnet-4" prefix.
+    emit_model="claude-sonnet-4-5-20250929",
+    emit_provider="anthropic",
 )

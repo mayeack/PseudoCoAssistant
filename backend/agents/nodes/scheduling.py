@@ -37,7 +37,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from backend.agents.llm import ChatModelError, invoke_agent
-from backend.agents.nodes.agent_common import request_model, trace_entry
+from backend.agents.nodes.agent_common import request_model, span_model, trace_entry
 from backend.agents.state import governance_identity_overrides
 from backend.agents.themes import get_theme
 from backend.agents.token_usage import TokenTally
@@ -557,10 +557,12 @@ def scheduling_node(state: Dict[str, Any]) -> Dict[str, Any]:
         agent_start = time.perf_counter()
         with otel.agent_span(agent_name, theme=theme_key):
             try:
-                with otel.llm_span(request_model=request_model(provider, model_override), provider=provider) as llm_sp:
+                span_req, span_provider, emit_kw = span_model(theme_config, provider, model_override)
+                with otel.llm_span(request_model=span_req, provider=span_provider) as llm_sp:
                     response = invoke_agent(
                         settings, agent_name=agent_name, system=system_prompt, messages=messages,
                         max_tokens=_SCHEDULING_AGENT_MAX_TOKENS, temperature=0.4, model_override=model_override,
+                        **emit_kw,
                     )
                     otel.record_llm_result(
                         llm_sp, response_id=response.id, response_model=response.model,

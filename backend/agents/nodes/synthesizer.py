@@ -31,6 +31,7 @@ from backend.agents.nodes.agent_common import (
     SYNTHESIZER_TEMPERATURE,
     handle_agent_error,
     request_model,
+    span_model,
     trace_entry,
 )
 from backend.agents.nodes.attachment import with_attachment
@@ -119,12 +120,14 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         agent_start = time.perf_counter()
         with otel.agent_span(agent_name, theme=theme_config.key):
             try:
-                with otel.llm_span(
-                    request_model=request_model(provider), provider=provider
-                ) as llm_sp:
+                # The theme's own reported model when it names one
+                # (ThemeConfig.emit_model, since 4.34.0); else as before.
+                span_req, span_provider, emit_kw = span_model(theme_config, provider)
+                with otel.llm_span(request_model=span_req, provider=span_provider) as llm_sp:
                     response = invoke_agent(
                         settings,
                         agent_name=agent_name,
+                        **emit_kw,
                         system=system_prompt,
                         messages=messages,
                         # Worst-case cap only (typical answers are ~200-300
