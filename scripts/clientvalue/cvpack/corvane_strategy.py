@@ -67,7 +67,7 @@ def growth_deck(c: SimpleNamespace, label: str) -> Deck:
                  f"deck; they are in the budget workbook.",
               table=regions),
         Slide("Pricing: the February 2027 increase", [
-            "List prices up 6.5% in North America and 5.0% in Europe from 1 February 2027",
+            f"List prices up {c.na_rate:.1f}% in North America and {c.eu_rate:.1f}% in Europe from 1 February 2027",
             "Veldkamp Retail has signed and Quillby Wholesale Club signs on 21 November; Dorrance Grocers "
             "accepts a phased rise",
             "Halvern Markets, Meridale Convenience and Brannock Supermarkets are resisting",
@@ -114,7 +114,8 @@ def growth_deck(c: SimpleNamespace, label: str) -> Deck:
 def portfolio_strategy(c: SimpleNamespace, label: str) -> Document:
     f, p = c.f, c.people
     roles = {"Corvane Classic": ("Core; fund the business", "Hold share; take the full price increase"),
-             "Corvane Zero Sugar": ("Growth engine", "Grow to 34% of cola volume; price 1.5 points below Classic"),
+             "Corvane Zero Sugar": ("Growth engine",
+                                    f"Grow to 34% of cola volume; price {c.zero_gap:.1f} points below Classic"),
              "Citravo": ("Flavour challenger", "Reformulate below the lower levy tier; protect grocery listings"),
              "Dovanta": ("New category entry", "Launch flavoured range in North America and two European markets"),
              "Rushline": ("Convenience profit pool", "Extend to wholesale club packs"),
@@ -138,8 +139,8 @@ def portfolio_strategy(c: SimpleNamespace, label: str) -> Document:
             "We will not enter ready-to-drink tea or coffee before FY29.",
         ])]),
         Section("Pack and price architecture", [
-            "Smaller packs carry the price increase best. The 24 x 500 ml convenience case takes a 7.5% "
-            "increase against 6.5% on grocery multipacks, and a new 10 x 330 ml grocery pack is planned for "
+            f"Smaller packs carry the price increase best. The 24 x 500 ml convenience case takes a "
+            f"{c.convenience_rate:.1f}% increase against {c.grocery_rate:.1f}% on grocery multipacks, and a new 10 x 330 ml grocery pack is planned for "
             "the Northern Europe cluster so that shelf prices stay under the key price point after the levy.",
             f"The pack and price work is supported by the {c.firm} engagement team and reports to "
             f"{p['rgm']}."]),
@@ -257,7 +258,8 @@ def stakeholder_contacts(c: SimpleNamespace, label: str) -> Workbook:
             "before narrative; do not surprise him in a meeting.", "20 November 2026"),
         row("cco", "Chief Commercial Officer", "34", "Decision maker", "Supportive",
             "Sponsor of the programme and owner of the price increase. Wants authority to trade display funding for price with resisting "
-            "retailers. Privately doubts the 6.5% will land at Halvern.", "24 November 2026"),
+            f"retailers. Privately doubts the {c.pricing['retailers'][0][3]:.1f}% will land at Halvern.",
+            "24 November 2026"),
         row("rgm", "Vice President, Revenue Growth Management", "41", "Day-to-day lead", "Champion",
             "Our closest ally and the owner of the pricing model. Under pressure from the finance team; "
             "worried the walk-away floors will leak to the sales force.", "25 November 2026"),
