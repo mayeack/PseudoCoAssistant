@@ -206,6 +206,33 @@ def _log_agentic_failure(exc: BaseException) -> None:
     )
 
 
+def _workspace_theme(theme: Optional[str]) -> bool:
+    """Whether the theme that serves ``theme`` has a client workspace
+    (Client Value). Never raises; an unreadable registry counts as one, so a
+    turn that cannot be checked never reaches the legacy engine."""
+    try:
+        from backend.agents.themes import get_theme
+
+        return bool(get_theme(theme).workspace)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+async def _client_assignment(request: Request, theme: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The consultant's clients for a theme with a client workspace, from the
+    verified identity's Duo groups (or, with identity sign-in off, the signed
+    persona cookie): ``client_access.Assignment.to_state()``. None for every
+    other theme, which never asks. On the threadpool: a Duo lookup blocks."""
+    from backend.agents.themes import get_theme
+    from backend.services import client_access
+
+    cfg = get_theme(theme)
+    if not cfg.workspace:
+        return None
+    assignment = await run_in_threadpool(client_access.assigned_clients_for, request, cfg.workspace_dir)
+    return assignment.to_state()
+
+
 def _dispatch_chat_turn(**kwargs: Any) -> Dict[str, Any]:
     """Route a chat turn to the agentic LangGraph workflow or the legacy engine.
 
@@ -233,8 +260,12 @@ def _dispatch_chat_turn(**kwargs: Any) -> Dict[str, Any]:
             return run_turn(**kwargs)
         except Exception as exc:  # noqa: BLE001 - never fail the request on build issues
             _log_agentic_failure(exc)
-            if not settings.legacy_fallback_enabled:
+            if not settings.legacy_fallback_enabled or _workspace_theme(kwargs.get("theme")):
                 return _agentic_failure_result(exc, kwargs)
+    elif _workspace_theme(kwargs.get("theme")):
+        # The legacy engine has no client scope, no entitlement and no client
+        # fields: a client-workspace theme never runs on it (fail closed).
+        return _agentic_failure_result(RuntimeError("the agentic engine is off"), kwargs)
     return recommendation_engine.process_message(**kwargs)
 
 async def _apply_incident_mode() -> None:
@@ -427,6 +458,7 @@ def _turn_kwargs(
     identity: Optional[IdentitySnapshot] = None,
     typed: Optional[str] = None,
     attachment: Optional[Dict[str, Any]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Keyword arguments for one chat turn (run_turn / run_turn_stream / legacy).
 
@@ -463,6 +495,11 @@ def _turn_kwargs(
         # The verified identity session (Lab 5) from the identity middleware;
         # None on an anonymous turn. Never from the request body.
         identity_session=identity.to_state() if identity is not None else None,
+        # A client-workspace theme's assignment (Client Value, since 4.33.0),
+        # computed by this router from the verified identity's Duo groups or
+        # the signed persona cookie (_client_assignment); None for every
+        # other theme. Never from the request body.
+        client_assignment=client_assignment,
     )
 
 
@@ -527,10 +564,11 @@ async def send_message(
     # loop. Otherwise a single in-flight turn serializes every concurrent request
     # (all attendees freeze until it completes). Output and telemetry are unchanged;
     # only the execution thread differs.
+    client_assignment = await _client_assignment(request, chat_request.theme)
     response_data = await run_in_threadpool(
         _dispatch_chat_turn,
         **_turn_kwargs(chat_request, session, client_host, identity=identity,
-                       typed=typed, attachment=attachment),
+                       typed=typed, attachment=attachment, client_assignment=client_assignment),
     )
 
     _record_assistant_turn(session_id, session, response_data, db)
@@ -655,8 +693,10 @@ async def chat_completions(
     )
     identity = current_identity(request)
     session = _prepare_session(chat_request, client_host, db, identity=identity, history=history)
+    client_assignment = await _client_assignment(request, chat_request.theme)
     response_data = await run_in_threadpool(
-        _dispatch_chat_turn, **_turn_kwargs(chat_request, session, client_host, identity=identity)
+        _dispatch_chat_turn, **_turn_kwargs(chat_request, session, client_host, identity=identity,
+                                            client_assignment=client_assignment)
     )
     _record_assistant_turn(chat_request.session_id, session, response_data, db)
 
@@ -697,9 +737,13 @@ def _turn_event_stream(**kwargs: Any):
             return
         except Exception as exc:  # noqa: BLE001 - never fail the request on build issues
             _log_agentic_failure(exc)
-            if not settings.legacy_fallback_enabled:
+            if not settings.legacy_fallback_enabled or _workspace_theme(kwargs.get("theme")):
                 yield {"event": "final", "result": _agentic_failure_result(exc, kwargs)}
                 return
+    elif _workspace_theme(kwargs.get("theme")):
+        yield {"event": "final",
+               "result": _agentic_failure_result(RuntimeError("the agentic engine is off"), kwargs)}
+        return
     yield {"event": "final", "result": recommendation_engine.process_message(**kwargs)}
 
 
@@ -730,8 +774,9 @@ async def send_message_stream(
     session = _prepare_session(chat_request, client_host, db, identity=identity,
                                typed=typed, attachment=attachment)
     session_id = chat_request.session_id
+    client_assignment = await _client_assignment(request, chat_request.theme)
     turn_kwargs = _turn_kwargs(chat_request, session, client_host, identity=identity,
-                               typed=typed, attachment=attachment)
+                               typed=typed, attachment=attachment, client_assignment=client_assignment)
 
     async def _sse():
         # The turn is fully synchronous (see send_message); pump the sync

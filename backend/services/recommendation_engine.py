@@ -2487,6 +2487,9 @@ Put ALL customer-facing text in "reply" -- do not add commentary outside the JSO
         # end user and adds identity_verified / identity_source to every
         # governance event of the turn, exactly as on the agentic path.
         identity_session: Optional[Dict[str, Any]] = None,
+        # kwargs parity (since 4.33.0); a client-workspace theme never runs on
+        # this engine (backend/routers/chat.py _dispatch_chat_turn refuses it).
+        client_assignment: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Process user message and generate response

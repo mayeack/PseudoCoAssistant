@@ -24,6 +24,7 @@ from langgraph.graph import END, START, StateGraph
 from backend.agents.blueprints.base import Blueprint
 from backend.agents.nodes.agent_control import agent_control_node, agent_control_prompt_node
 from backend.agents.nodes.attachment import attachment_intake_node
+from backend.agents.nodes.client_scope import client_scope_node
 from backend.agents.nodes.compliance import compliance_node
 from backend.agents.nodes.defense import prompt_defense_node, response_defense_node
 from backend.agents.nodes.ehr import ehr_lookup_node
@@ -67,6 +68,24 @@ PRE_NODES: List[str] = [
     "attachment_intake", "identity_risk", "policy", "prompt_defense", "agent_control_prompt", "nemo_input_rails",
     "scheduling_intake", "ehr_lookup", "internal_docs", "mcp_thrash_launch",
 ]
+# client_scope (backend/agents/nodes/client_scope.py, docs/client-value-theme.md,
+# since 4.33.0) joins the chain only for a theme with a client workspace
+# (ThemeConfig.workspace): after policy, before prompt_defense, so the facts it
+# computes (requested client, access, work relevance, skill) reach the Agent
+# Control prompt stage. No model call, never terminal. Every other theme's
+# chain is PRE_NODES exactly; pre_nodes_for is the one place that decides.
+WORKSPACE_PRE_NODES: List[str] = ["client_scope"]
+
+
+def pre_nodes_for(theme_config) -> List[str]:
+    """The PRE chain of one theme: ``PRE_NODES``, plus ``client_scope`` right
+    after ``policy`` when the theme has a client workspace."""
+    if not getattr(theme_config, "workspace", None):
+        return list(PRE_NODES)
+    at = PRE_NODES.index("policy") + 1
+    return PRE_NODES[:at] + WORKSPACE_PRE_NODES + PRE_NODES[at:]
+
+
 # Screen / shape the ANSWER. Cisco AI Defense (response_defense) stays the last
 # word on output; governance logs the outcome. scheduling sits before
 # compliance so its text is part of the logged response_text and is still
@@ -81,6 +100,7 @@ _NODE_FNS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "attachment_intake": attachment_intake_node,
     "identity_risk": identity_risk_node,
     "policy": policy_block_node,
+    "client_scope": client_scope_node,
     "prompt_defense": prompt_defense_node,
     "agent_control_prompt": agent_control_prompt_node,
     "nemo_input_rails": nemo_input_rails_node,
@@ -122,14 +142,15 @@ def wire_guardrails(theme_config, blueprint: Blueprint):
     blueprint's generation core."""
     g = StateGraph(PseudoCoAssistantState)
 
-    for name in PRE_NODES:
+    pre_nodes = pre_nodes_for(theme_config)
+    for name in pre_nodes:
         g.add_node(name, _NODE_FNS[name])
     entry, exit_ = blueprint.build_generation_core(g, theme_config)
     for name in POST_NODES:
         g.add_node(name, _NODE_FNS[name])
 
-    g.add_edge(START, PRE_NODES[0])
-    pre_chain = PRE_NODES + [entry]
+    g.add_edge(START, pre_nodes[0])
+    pre_chain = pre_nodes + [entry]
     for src, dst in zip(pre_chain, pre_chain[1:]):
         _link(g, src, dst)
     # The core's exit may itself short-circuit (generation error, clarifier).
