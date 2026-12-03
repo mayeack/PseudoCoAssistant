@@ -134,6 +134,18 @@ class ThemeConfig:
     # Defaulted (a neutral service summary) so a ThemeConfig built without one
     # keeps working; every shipped theme sets its own.
     sample_document: SampleDocumentProfile = field(default=DEFAULT_SAMPLE_DOCUMENT)
+    # The name the chat page's Application Theme picker shows for this theme
+    # (frontend/index.html #themeThemes, chat.js THEMES[key].appTitle), when it
+    # is not ``label`` ("Retail Support" for Retail). The Settings page's
+    # Application Themes card lists themes by it (settings_store
+    # .get_theme_visibility); tests/test_theme_visibility.py pins it to the
+    # picker. Empty = ``label``.
+    app_title: str = ""
+
+    @property
+    def picker_title(self) -> str:
+        """The theme's name in the Application Theme picker."""
+        return self.app_title or self.label
 
     @property
     def agent_name(self) -> str:

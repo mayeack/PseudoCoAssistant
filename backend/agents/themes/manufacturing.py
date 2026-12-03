@@ -142,6 +142,7 @@ SAMPLE_DOCUMENT = SampleDocumentProfile(
 THEME = ThemeConfig(
     key="manufacturing",
     label="Manufacturing",
+    app_title="Manufacturing Ops",
     conversational=is_conversational("manufacturing"),
     system_prompt=prompt_for("manufacturing"),
     specialists=SPECIALISTS,

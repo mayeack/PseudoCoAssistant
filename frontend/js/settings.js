@@ -27,7 +27,7 @@ async function api(method, url, body) {
 // Each top-level card (logs / creds / hec) collapses via a chevron in its header.
 // State persists per-section in localStorage so it survives reloads.
 const COLLAPSE_KEY = 'medadvice.settings.collapsed';
-const SECTIONS = ['controls', 'logs', 'creds', 'aidefense', 'nemo', 'o11y', 'hec'];
+const SECTIONS = ['controls', 'themes', 'logs', 'creds', 'aidefense', 'nemo', 'o11y', 'hec'];
 
 function _readCollapsed() {
   try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY)) || {}; } catch (_) { return {}; }
@@ -120,6 +120,65 @@ async function saveDemoControls() {
 
 function setControlsStatus(msg, ok) {
   const el = document.getElementById('controlsStatus');
+  if (el) { el.textContent = msg; el.className = 'text-sm mt-3 ' + (ok ? 'text-green-600' : 'text-red-600'); }
+}
+
+// ------------------------------------------- Application Theme visibility
+// Which themes the Application Theme picker on /app offers. Keys and labels come
+// from GET /api/settings/themes — generated from the theme registry
+// (backend/agents/themes), labelled as the picker labels them — so a new theme
+// shows up here without a UI change. Checked = shown; at least one stays shown.
+let _themeVisibility = { themes: [] };
+
+function themeVisibilityHtml(t) {
+  return `<label class="flex items-start gap-2 text-sm text-gray-700">
+      <input type="checkbox" data-theme-key="${attr(t.key)}" ${t.visible ? 'checked' : ''}
+        class="mt-0.5 h-4 w-4 rounded border-gray-300 text-violet-600 focus:ring-2 focus:ring-violet-500">
+      <span>${esc(t.label)}</span>
+    </label>`;
+}
+
+function renderThemeVisibility() {
+  const box = document.getElementById('themeVisibilityList');
+  if (!box) return;
+  const themes = _themeVisibility.themes || [];
+  box.innerHTML = themes.length
+    ? themes.map(themeVisibilityHtml).join('')
+    : '<p class="text-sm text-gray-400">No themes registered.</p>';
+}
+
+async function loadThemeVisibility() {
+  try {
+    _themeVisibility = await api('GET', '/api/settings/themes');
+    renderThemeVisibility();
+  } catch (e) {
+    const box = document.getElementById('themeVisibilityList');
+    if (box) box.innerHTML = `<p class="text-red-600 text-sm">Failed to load: ${esc(e.message)}</p>`;
+    setThemesStatus('Error: ' + e.message, false);
+  }
+}
+
+async function saveThemeVisibility() {
+  const visible = {};
+  document.querySelectorAll('#themeVisibilityList [data-theme-key]').forEach(cb => {
+    visible[cb.dataset.themeKey] = cb.checked;
+  });
+  if (!Object.values(visible).some(Boolean)) {
+    setThemesStatus('Keep at least one theme shown.', false);
+    return;
+  }
+  try {
+    _themeVisibility = await api('PUT', '/api/settings/themes', { visible });
+    renderThemeVisibility();
+    const hidden = (_themeVisibility.themes || []).filter(t => !t.visible).length;
+    setThemesStatus(hidden
+      ? `Saved — ${hidden} theme${hidden === 1 ? '' : 's'} hidden; the chat page picks it up within 10 s.`
+      : 'Saved — every theme shown.', true);
+  } catch (e) { setThemesStatus('Error: ' + e.message, false); }
+}
+
+function setThemesStatus(msg, ok) {
+  const el = document.getElementById('themesStatus');
   if (el) { el.textContent = msg; el.className = 'text-sm mt-3 ' + (ok ? 'text-green-600' : 'text-red-600'); }
 }
 
@@ -639,6 +698,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const credsBox = document.getElementById('providerCredsList');
   if (credsBox) credsBox.addEventListener('input', () => { _credsDirty = true; });
   await loadDemoControls();
+  await loadThemeVisibility();
   await loadLogsDir();
   await loadProviderCreds();
   await loadIntegrations();

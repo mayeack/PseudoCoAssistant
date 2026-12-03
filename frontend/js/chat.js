@@ -464,6 +464,46 @@ function applyPatchbotPages(enabled) {
     group.disabled = !enabled;
 }
 
+// Drop the Application Themes hidden on the Settings page from the picker (GET
+// /api/server-info hidden_themes). The options stay in index.html and are hidden
+// here, like the PatchBot pages. Hiding is not gating: a hidden theme still
+// answers the API. A browser on a hidden theme moves to the first shown one
+// while the page loads, before the disclaimer is accepted
+// (loadThemeVisibilityEarly); the move is decided once, so a later poll never
+// switches an open conversation: that keeps its theme until the page is loaded
+// again.
+let _themeVisibilityApplied = false;
+
+// Called from DOMContentLoaded, before anything is sent: a visitor must not
+// read (and accept the disclaimer of) a theme the presenter hid. Whatever the
+// answer, the move is decided here; a failed read moves nothing.
+function loadThemeVisibilityEarly() {
+    fetch('/api/server-info')
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+            if (data) applyThemeVisibility(Array.isArray(data.hidden_themes) ? data.hidden_themes : []);
+        })
+        .catch(() => { /* best-effort: every theme stays shown */ })
+        .finally(() => { _themeVisibilityApplied = true; });
+}
+
+function applyThemeVisibility(hiddenKeys) {
+    const group = document.getElementById('themeThemes');
+    if (!group) return;
+    const hidden = new Set(hiddenKeys);
+    const options = Array.from(group.querySelectorAll('option'));
+    options.forEach(o => {
+        const off = hidden.has(o.value);
+        o.hidden = off;
+        o.disabled = off;
+    });
+    if (_themeVisibilityApplied) return;
+    _themeVisibilityApplied = true;
+    if (!hidden.has(currentTheme)) return;
+    const first = options.find(o => !o.hidden);
+    if (first) applyTheme(first.value);
+}
+
 // Show the facilitator's AI Trust Console in the theme picker only when this
 // browser may open it (GET /api/server-info trust_console): the server says
 // true only to a browser that unlocked Settings, on a host with a console.
@@ -512,6 +552,7 @@ document.addEventListener('DOMContentLoaded', function() {
     currentTheme = savedTheme;
     prevTailwindColor = (THEMES[savedTheme] || THEMES.medadvice).tailwindColor;
     applyTheme(savedTheme);
+    loadThemeVisibilityEarly();
 
     // Restore saved light/dark color scheme (the no-flash script in index.html
     // already set the class; this syncs the toggle buttons' active state).
@@ -690,6 +731,8 @@ async function refreshServerInfo() {
         _attachmentConfig = data.attachments || null;
         applyAttachmentGate();
         applyPatchbotPages(data.patchbot_enabled === true);
+        // An older server sends no hidden_themes: every theme stays shown.
+        applyThemeVisibility(Array.isArray(data.hidden_themes) ? data.hidden_themes : []);
         applyFacilitatorPages(data.trust_console === true);
         applyLlmControls(data.settings_access === true);
         // Every poll, not only when /api/identity/me is asked: once the gate

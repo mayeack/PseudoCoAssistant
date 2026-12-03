@@ -22,7 +22,7 @@ The room key alone gets **403** with this message, which names the header to sen
 {"detail": "Settings access required: unlock Settings at /settings-login in this browser, or send this host's Settings code in the X-Settings-Code header (presenter scripts read it from PSEUDOCO_SETTINGS_CODE)."}
 ```
 
-These stay on the room key, because the chat page and the presenter scripts drive them: `PUT /api/settings/ai-provider` without `fields` (the provider and model switch), `emit-model`, `mcp-thrash`, `demo-controls`, `blueprint`, and the reads the chat page makes (`GET /api/settings/*`, `/api/server-info`).
+These stay on the room key, because the chat page and the presenter scripts drive them: `PUT /api/settings/ai-provider` without `fields` (the provider and model switch), `emit-model`, `mcp-thrash`, `demo-controls`, `themes`, `blueprint`, and the reads the chat page makes (`GET /api/settings/*`, `/api/server-info`).
 
 ## Two ways in
 

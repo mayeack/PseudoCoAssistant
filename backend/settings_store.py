@@ -55,6 +55,10 @@ _DEFAULTS: Dict[str, Any] = {
     # the registry of keys is DEMO_CONTROLS below. Never mutate this dict —
     # load() copies the blob shallowly, so a stored dict may still be this one.
     "demo_controls": {},
+    # Which Application Themes the chat page's picker offers: {theme key: bool},
+    # OVERRIDES only (an unlisted theme is shown). Edited on the Settings page;
+    # the registry is backend.agents.themes.THEMES. Same never-mutate rule.
+    "theme_visibility": {},
 }
 _ID_RE = re.compile(r"[^a-z0-9-]+")
 
@@ -696,6 +700,63 @@ def set_demo_controls(visible: Dict[str, bool]) -> Dict[str, Any]:
     data["demo_controls"] = merged
     _persist(data)
     return get_demo_controls()
+
+
+# ---------------------------------------------------------------------------
+# Application Theme visibility (which themes the chat page's picker offers;
+# edited on the Settings page, persisted so the posture survives a restart)
+# ---------------------------------------------------------------------------
+# Hiding is not gating, the same rule as the Demo Controls: a hidden theme
+# leaves the picker (chat.js applyThemeVisibility, from GET /api/server-info
+# hidden_themes) and nothing else changes. Its turns still run through the API,
+# so generators, red-team runs and scripts that name it keep working.
+def _theme_registry():
+    # Imported here, not at the top: settings_store loads long before the agent
+    # chain, and the registry pulls in every theme module.
+    from backend.agents.themes import THEMES
+    return THEMES
+
+
+def get_theme_visibility() -> Dict[str, Any]:
+    """Every registered theme (key, picker label, visible) in picker order. The
+    store holds overrides only; an unlisted theme is shown, and a stored key
+    that is no longer a theme is ignored."""
+    stored = load().get("theme_visibility")
+    if not isinstance(stored, dict):
+        stored = {}
+    return {
+        "themes": [{"key": key, "label": theme.picker_title, "visible": bool(stored.get(key, True))}
+                   for key, theme in _theme_registry().items()],
+    }
+
+
+def hidden_theme_keys() -> List[str]:
+    """The keys of the hidden themes, in picker order (GET /api/server-info)."""
+    return [t["key"] for t in get_theme_visibility()["themes"] if not t["visible"]]
+
+
+def set_theme_visibility(visible: Dict[str, bool]) -> Dict[str, Any]:
+    """Merge ``{theme key: shown}`` into the stored overrides. An unknown key, a
+    non-bool, or a change that would leave no theme shown raises ValueError
+    before anything is written (the router turns that into a 422)."""
+    themes = _theme_registry()
+    unknown = [k for k in visible if k not in themes]
+    if unknown:
+        raise ValueError(f"unknown Application Theme: {', '.join(unknown)}. "
+                         f"Valid: {', '.join(themes)}")
+    bad = [k for k, v in visible.items() if not isinstance(v, bool)]
+    if bad:
+        raise ValueError(f"visible must be true or false for: {', '.join(bad)}")
+    data = load()
+    current = data.get("theme_visibility")
+    # A fresh dict, for the same reason as set_demo_controls.
+    merged = dict(current) if isinstance(current, dict) else {}
+    merged.update(visible)
+    if not any(merged.get(key, True) for key in themes):
+        raise ValueError("at least one Application Theme must stay shown")
+    data["theme_visibility"] = merged
+    _persist(data)
+    return get_theme_visibility()
 
 
 # ---------------------------------------------------------------------------

@@ -72,6 +72,20 @@ Dark mode is handled centrally for the neutral classes (`html.dark .bg-gray-50`,
 this format needs no dark-mode rule of its own. A card that invents its own
 palette does — which is another reason not to.
 
+## Application Theme visibility
+
+The Settings page's **Application Themes** card hides themes from the chat
+header's picker (`GET`/`PUT /api/settings/themes`, `settings_store`
+`theme_visibility`, overrides only). The chat page reads the hidden keys from
+`GET /api/server-info` `hidden_themes` and `chat.js applyThemeVisibility` sets
+`hidden` + `disabled` on those options at run time. Never remove a theme's
+`<option>` from `#themeThemes` or hard-code it hidden: `tests/test_themes.py`
+needs every registered theme in the picker. Hiding is not gating: a hidden
+theme still answers the API. The card lists themes by `ThemeConfig.picker_title`
+(`app_title`, or `label` when empty), which must equal the picker option's text
+and `chat.js` `appTitle`; a new theme whose picker name differs from its
+`label` sets `app_title`. `tests/test_theme_visibility.py` pins all of this.
+
 ## Blueprint feature parity
 
 `backend/agents/blueprints/` holds the selectable agentic architectures
@@ -385,7 +399,7 @@ credential routes behind the page:
   the room key alone gets 403. A new route that writes a credential, a
   destination URL or a log path goes behind the same dependency. What the chat
   page drives (provider and model without `fields`, emit-model, mcp-thrash,
-  demo-controls, blueprint, its GET reads) stays on the room key.
+  demo-controls, themes, blueprint, its GET reads) stays on the room key.
 - **No code on the host: the credential routes stay on the room key**, as
   before 4.28.0 (older Show boxes, presenter scripts seeding HEC), with one
   startup warning. Never make the gate fail closed there without the user's
