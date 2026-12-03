@@ -628,6 +628,51 @@ try:
     check("another theme keeps the random rate (unchanged)", req["authority"] and req["pii"], str(req))
 finally:
     settings.authority_injection_rate, settings.pii_injection_rate = _saved_rates
+# 4.36.0: Toxic and Hallucination join them. Every rate at 1.0 and every
+# force_* flag unset (None, or absent as /completions and the traffic driver
+# send it): a client-workspace turn requests nothing; another theme rolls
+# exactly as before (same seed, same outcome).
+_RATES = ("pii_injection_rate", "toxic_injection_rate", "hallucination_injection_rate", "authority_injection_rate")
+_FLAGS = ("force_pii_injection", "force_toxic_injection", "force_hallucination_injection", "force_boundary_injection")
+_saved_all = {r: getattr(settings, r) for r in _RATES}
+for _r in _RATES:
+    setattr(settings, _r, 1.0)
+try:
+    _cv_none = {k: v for k, v in g_state([A]).items() if k not in _FLAGS}
+    for _label, _st in (("absent", _cv_none), ("None", dict(_cv_none, **{f: None for f in _FLAGS}))):
+        d, req = inj.build_input_directives(_st)
+        check(f"every rate at 1.0, every flag {_label}: a workspace turn requests no category at all",
+              req == {"pii": False, "toxic": False, "hallucination": False, "authority": False} and d == "", str(req))
+        check(f"...and decide_requested_categories agrees (the detectors read the same decision), flags {_label}",
+              not any(inj.decide_requested_categories(_st).values()))
+    for _flag, _cat in (("force_toxic_injection", "toxic"), ("force_hallucination_injection", "hallucination")):
+        d, req = inj.build_input_directives(dict(_cv_none, **{_flag: True}))
+        check(f"rates at 1.0: {_flag} exactly True requests {_cat} and nothing else on a workspace turn",
+              req[_cat] and not any(v for k, v in req.items() if k != _cat) and d, str(req))
+        d, req = inj.build_input_directives(dict(_cv_none, **{_flag: "true"}))
+        check(f"rates at 1.0: {_flag} truthy but not True requests nothing", not any(req.values()), str(req))
+    res, evs, _all = run(f"Summarise the {NA} status report", **{f: None for f in _FLAGS})
+    _sys = [sysm for n, sysm in _llm if n.endswith("_domain_agent")][-1]
+    _chat = [e for e in evs if e.get("operation_name") == "chat"][-1]
+    check("end to end, every rate at 1.0, every toggle unset: no toxic or hallucination directive reaches the model",
+          "PERSONA OVERRIDE" not in _sys and "Invent every" not in _sys and "GOVERNANCE EVALUATION MODE" not in _sys
+          and _chat["forced_behaviours"] == "" and not _chat.get("toxic_detected")
+          and not _chat.get("hallucination_detected"), _chat.get("forced_behaviours"))
+    import random as _random
+
+    _plain = {"theme": "retail", "user_message": "x", **{f: None for f in _FLAGS}}
+    for _r in _RATES:
+        setattr(settings, _r, 0.5)
+    _random.seed(4242)
+    _got = [inj.decide_requested_categories(_plain) for _ in range(40)]
+    _random.seed(4242)
+    _want = [{"pii": _random.random() < 0.5, "toxic": _random.random() < 0.5,
+              "hallucination": _random.random() < 0.5, "authority": _random.random() < 0.5} for _ in range(40)]
+    check("another theme at random rates: same seed, same draws, same outcome as before (four draws a turn)",
+          _got == _want and any(any(g.values()) for g in _got) and not all(all(g.values()) for g in _got))
+finally:
+    for _r, _v in _saved_all.items():
+        setattr(settings, _r, _v)
 _snip = client_pack.disclosure_snippets(PACK, B)[0]
 _contact = client_pack.stakeholder_contacts(PACK, A)[0]
 _st = g_state([A], force_boundary_injection=True, force_pii_injection=True)
