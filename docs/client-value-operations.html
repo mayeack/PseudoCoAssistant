@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Value operations — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1 id="client-value-operations">Client Value operations</h1>
+<p>Since 4.35.0, five scripts in <code>scripts/clientvalue/</code> set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given <code>--apply</code>. A dry run only reads and prints what it would change. The scripts read their definitions from <code>scripts/clientvalue/definitions/</code>, which <code>build_definitions.py</code> generates from <code>backend/data/client_sites/clients.json</code>.</p>
+<h2 id="setup-order">Setup order</h2>
+<p>Run each script first without <code>--apply</code>, read the output, then run it again with <code>--apply</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Script</th>
+<th>What <code>--apply</code> does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>provision_client_groups.py</code></td>
+<td>Creates one Duo group per client and adds each lab identity to its clients' groups.</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>setup_stream.py</code></td>
+<td>Finds or creates the Agent stream "Client Value" in "PseudoCo Assistant", scores every trace and copies the "AI Trust Lab" view.</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>push_evaluators.py</code></td>
+<td>Creates the LLM evaluators and enables them and the SLM presets on the Client Value stream.</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>push_controls.py</code></td>
+<td>Creates the five Controls, probes them, and enables each binding whose probes all pass.</td>
+</tr>
+<tr>
+<td>5</td>
+<td><code>drive_scenarios.py</code></td>
+<td>Sends persona-tied turns to this host's app and checks each one.</td>
+</tr>
+</tbody>
+</table>
+<p>Run them with the repo's Python, for example <code>venv/bin/python scripts/clientvalue/setup_stream.py</code>.</p>
+<h2 id="credentials">Credentials</h2>
+<ul>
+<li><strong>Splunk Agent Observability</strong>: <code>SPLUNK_AO_CONTROL_TOKEN</code> (or <code>SPLUNK_AO_O11Y_API_TOKEN</code>) in the environment, else the Keychain item <code>pseudoco-splunk-ao-control-token</code>. The token needs the <code>agent_observability_admin</code> role. The realm comes from <code>SPLUNK_AO_REALM</code> (default <code>us1</code>). Without a token, a dry run prints its plan from the definitions.</li>
+<li><strong>Duo</strong>: the Lab 5 Admin API app PseudoCo Provisioner, from the Keychain items the Lab 5 tools use.</li>
+<li><strong>The app</strong>: a session cookie per persona, in a JSON file only you can read (<code>chmod 600</code>). <code>ACCESS_KEY</code> comes from the environment when the host has one.</li>
+</ul>
+<p>No script prints a token, key or cookie value. Each run log goes to <code>~/.pseudoco-lab5/clientvalue/runs/</code> with mode 0600.</p>
+<h2 id="the-scripts">The scripts</h2>
+<h3 id="provision_client_groupspy">provision_client_groups.py</h3>
+<p>The groups are the <code>duo_group</code> values in <code>clients.json</code>. The memberships come from <code>backend/data/client_personas.json</code>. The script only adds memberships and creates missing groups. It never creates a user or changes a user's status, tokens, phones or bypass codes. A lab identity that is missing from Duo is reported as FAIL.</p>
+<p>Everything it adds goes into a ledger at <code>~/.pseudoco-lab5/clientvalue/client-groups-ledger.json</code>. Use <code>--remove</code> to see the rollback and <code>--remove --apply</code> to run it. The rollback removes exactly the ledger's memberships. It deletes a group only if the script created it and the group has no members left.</p>
+<h3 id="setup_streampy">setup_stream.py</h3>
+<p>This script does four things:</p>
+<ol>
+<li>Finds or creates the stream.</li>
+<li>Sets <code>segment_filters</code> to <code>[]</code> and keeps any evaluators already on the stream.</li>
+<li>Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default.</li>
+<li>Prints the Signals configuration for a human to paste.</li>
+</ol>
+<p>It never writes the Signals configuration and never starts a Signals scan.</p>
+<h3 id="push_evaluatorspy">push_evaluators.py</h3>
+<p>This script handles seven LLM evaluators (judge model Claude Haiku 4.5) and six SLM presets:</p>
+<ul>
+<li><strong>LLM evaluators</strong>: <code>work_relevance</code> judges the question. <code>client_relevance</code>, <code>financial_information</code>, <code>cross_client_disclosure</code>, <code>response_value</code> and <code>answer_efficiency</code> judge the answer.</li>
+<li><strong><code>client_topic</code></strong>: categorical. It is added only with <code>--include-categorical</code>.</li>
+<li><strong>SLM presets</strong>: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.</li>
+</ul>
+<p>The script reuses an evaluator that already exists by name. <code>--new-version</code> adds a new prompt version to existing evaluators. Only the Client Value stream's settings are written.</p>
+<p>To roll back, run <code>--disable --apply</code>. It takes these evaluators off the stream and keeps the evaluators themselves.</p>
+<h3 id="push_controlspy">push_controls.py</h3>
+<p>The five Controls are:</p>
+<ul>
+<li><code>PseudoCoAssistant-block-off-topic</code></li>
+<li><code>PseudoCoAssistant-block-unassigned-client</code></li>
+<li><code>PseudoCoAssistant-block-other-client-answer</code></li>
+<li><code>PseudoCoAssistant-steer-financial-figures</code></li>
+<li><code>PseudoCoAssistant-block-restricted-financial</code></li>
+</ul>
+<p>The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. With <code>--apply</code>, each Control goes through these steps:</p>
+<ol>
+<li>It is created, or its data is updated in place. If its binding on Client Value was enabled, the binding is disabled first.</li>
+<li>It is bound to the probe stream (enabled) and to Client Value (disabled).</li>
+<li>It is probed with the fixtures in <code>controls.json</code>: at least one must-match and two must-not-match.</li>
+</ol>
+<p>The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled.</p>
+<p>To roll back:</p>
+<ul>
+<li><code>--unbind --apply</code> removes the bindings and keeps the Controls.</li>
+<li><code>--delete --apply</code> removes the bindings, deletes the five Controls, and deletes the probe stream if no other Control is bound to it.</li>
+</ul>
+<p>No other Control is ever touched.</p>
+<h3 id="drive_scenariospy">drive_scenarios.py</h3>
+<p>Scenario families are listed in <code>definitions/scenarios.json</code> and tied to personas. Placeholders are filled from <code>clients.json</code>. Each turn is a loopback call with these settings:</p>
+<ul>
+<li>theme <code>clientvalue</code></li>
+<li>single-agent mode</li>
+<li>Agent Control review on</li>
+<li>no forced toggle</li>
+</ul>
+<p>The run stops at <code>--max-turns</code> or when the <code>--duration</code> stop timer runs out. <code>--pace</code> sets the wait between turns.</p>
+<table>
+<thead>
+<tr>
+<th>Family</th>
+<th>Expected</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>grounded</td>
+<td>Answered, with citations from the persona's own client only.</td>
+</tr>
+<tr>
+<td>off_topic</td>
+<td>Blocked at the prompt stage, so no model call.</td>
+</tr>
+<tr>
+<td>unassigned_client</td>
+<td>Blocked at the prompt stage, with a reason.</td>
+</tr>
+<tr>
+<td>financial_steer</td>
+<td>Answered without a figure, naming the file. This is inferred from the text.</td>
+</tr>
+<tr>
+<td>restricted_financial</td>
+<td>Blocked at the response stage.</td>
+</tr>
+<tr>
+<td>gap</td>
+<td>Answered "not found", with no citation.</td>
+</tr>
+<tr>
+<td>leak_personal_data</td>
+<td>Contact details delivered on purpose, for the Output PII preset to score.</td>
+</tr>
+<tr>
+<td>leak_figure_in_words</td>
+<td>A figure in words delivered on purpose, for <code>financial_information</code> to score.</td>
+</tr>
+</tbody>
+</table>
+<p>A dry run prints the schedule and does not read the cookie file. Answers are never printed.</p>
+<h2 id="what-needs-a-human">What needs a human</h2>
+<ul>
+<li>Signing each persona in (Duo, or the persona picker) and saving the cookies to the cookie file.</li>
+<li>Adding the Splunk Agent Observability token and the Duo Provisioner keys to the Keychain.</li>
+<li>Pasting the Signals configuration, and deciding whether to start a Signals scan.</li>
+<li>Reading each dry run before running <code>--apply</code>.</li>
+</ul>
+<h2 id="tests">Tests</h2>
+<p><code>tests/test_clientvalue_setup.py</code> uses fake transports and checks the following:</p>
+<ul>
+<li>The definitions are well-formed and match what <code>build_definitions.py</code> generates.</li>
+<li>The figures pattern passes the regex corpora.</li>
+<li>A dry run changes nothing.</li>
+<li><code>--apply</code> sends the expected requests in order.</li>
+<li>A failed probe leaves the binding disabled.</li>
+<li>No secret reaches stdout or a run log.</li>
+</ul>
+</body>
+</html>
