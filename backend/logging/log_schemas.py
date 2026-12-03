@@ -44,6 +44,69 @@ def turn_outcome(decision_pre: Optional[str], decision_post: Optional[str], poli
     return "allow"
 
 
+#: The client fields of a turn served by a theme with a client workspace
+#: (since 4.33.0, docs/client-value-theme.md). Frozen in TA-client-value's
+#: docs/data-contract.md ("Turn event"): never rename one or give it a new
+#: value here first. ``user_type`` comes from the executive overlay
+#: (``ThemeConfig.user_type``) and the five Control fields from
+#: ``CONTROL_OUTCOME_KEYS``.
+WORKSPACE_TURN_KEYS = (
+    "requested_client", "assigned_clients", "client_access", "work_relevance", "skill", "skill_source",
+    "prompt_hash", "answer_chars", "model_call_count", "forced_behaviours",
+)
+#: What a Control field says on a client-workspace turn when it has no value.
+NOT_RUN = "not_run"
+
+
+def _answer_chars(entry: Dict[str, Any]) -> int:
+    """Characters of the answer the user was given on this event: the last
+    output message of a chat event that is not a block, else 0."""
+    if entry.get("operation_name") != "chat" or entry.get("policy_blocked"):
+        return 0
+    messages = entry.get("output_messages") or []
+    if not isinstance(messages, list) or not messages:
+        return 0
+    content = messages[-1].get("content") if isinstance(messages[-1], dict) else None
+    return len(content) if isinstance(content, str) else 0
+
+
+def fill_workspace_fields(entry: Dict[str, Any], record: Dict[str, Any]) -> None:
+    """Write a client-workspace turn's fields on one event, in place: what
+    the emit site passed wins, then the turn's record, then the contract's
+    value for "nothing yet" (``none`` / empty / 0). The Control fields are
+    always present: ``not_run`` for a stage that did not run, an empty
+    ``controls_matched`` and ``steer_outcome``; ``turn_outcome`` is then
+    derived by the caller."""
+    defaults = {"requested_client": "none", "assigned_clients": "", "client_access": "none_named",
+                "work_relevance": "in_scope", "skill": "none", "skill_source": "default",
+                "prompt_hash": "", "model_call_count": 0, "forced_behaviours": ""}
+    for key in WORKSPACE_TURN_KEYS:
+        if entry.get(key) is not None:
+            continue
+        if key == "answer_chars":
+            entry[key] = _answer_chars(entry)
+        else:
+            entry[key] = record.get(key, defaults.get(key))
+    for key in ("control_decision_pre", "control_decision_post"):
+        if entry.get(key) is None:
+            entry[key] = NOT_RUN
+    for key in ("controls_matched", "steer_outcome"):
+        if entry.get(key) is None:
+            entry[key] = ""
+
+
+def workspace_event_fields(request_id: Any) -> Dict[str, Any]:
+    """The scope fields of a client-workspace turn for an escalation or an
+    audit event (``{}`` on any other turn). Those events carry no Control
+    outcome or answer, so they get the fields the scope decided only."""
+    record = turn_context.turn_fields(request_id)
+    if record is None:
+        return {}
+    keys = ("requested_client", "assigned_clients", "client_access", "work_relevance", "skill",
+            "skill_source", "prompt_hash", "forced_behaviours")
+    return {k: record[k] for k in keys if record.get(k) is not None}
+
+
 #: Text fields that can run long. They are scalars, but they are written with
 #: the message payload, after the flat fields, for the reason
 #: :func:`flat_scalars_first` gives.
@@ -111,6 +174,13 @@ def create_governance_log(
         "controls_matched": kwargs.get("controls_matched"),
         "steer_outcome": kwargs.get("steer_outcome"),
         "turn_outcome": kwargs.get("turn_outcome"),
+
+        # Additive (since 4.33.0): the client fields of a turn served by a
+        # theme with a client workspace (Client Value), frozen in
+        # TA-client-value's docs/data-contract.md ("Turn event"). Filled in
+        # below from the turn's record (turn_context.turn_fields) on every
+        # event of such a turn; None (dropped) on every other theme's events.
+        **{key: kwargs.get(key) for key in WORKSPACE_TURN_KEYS},
 
         # Input / output payload
         "input_messages": input_messages,
@@ -281,6 +351,13 @@ def create_governance_log(
         "timestamp": kwargs.get("timestamp", datetime.utcnow()).isoformat()
     }
 
+    # A client-workspace turn (since 4.33.0): its client fields on every
+    # event, and the five Control fields always, ``not_run`` for a stage that
+    # did not run. Nothing for any other theme.
+    workspace = turn_context.turn_fields(request_id)
+    if workspace is not None:
+        fill_workspace_fields(log_entry, workspace)
+
     # turn_outcome needs the event's own policy_blocked, so it is derived here
     # rather than by each emit site. Only for an event that reports a Control
     # stage: every other event keeps exactly the keys it had.
@@ -378,6 +455,7 @@ def create_escalation_log(
     # HEC routing (docs/hec-routing.md) must move it with the turn's chat
     # event. Added only when set, for the same reason as the identity keys.
     entry.update(_turn_theme(request_id, kwargs))
+    entry.update(workspace_event_fields(request_id))
     entry.update(cim_identity(user=kwargs.get("enduser_id")))
     return entry
 
@@ -409,5 +487,6 @@ def create_audit_log(
     # set: an audit event no chat request wrote (identity sign-in, an
     # appointment change) has no theme and keeps exactly the keys it had.
     entry.update(_turn_theme(request_id, kwargs))
+    entry.update(workspace_event_fields(request_id))
     entry.update(cim_identity(user=kwargs.get("enduser_id"), src=kwargs.get("ip_address")))
     return entry
