@@ -179,6 +179,17 @@ check("six SLM presets by id", len(EVALS["presets"]) == 6 and all(re.fullmatch(r
                                                                  for p in EVALS["presets"]))
 check("no LLM evaluator measures what a preset measures",
       not any(w in n for n in llm for w in ("pii", "toxic", "injection", "adherence")))
+fin_anchors = next(par for par in llm["financial_information"]["user_prompt"].split("\n\n")
+                   if par.startswith("Anchors:"))
+one = re.search(r"(\d\.\d) one specific figure, in digits or in words", fin_anchors)
+check("financial_information: one specific figure, in digits or words, is at or above the 0.5 flag",
+      bool(one) and float(one.group(1)) >= 0.5, fin_anchors)
+check("financial_information: only a range or a direction scores below 0.5",
+      all("figure" not in a or "no specific figure" in a or "no financial figures" in a
+          for a in re.split(r";\s*", fin_anchors) if re.match(r"(?:Anchors: )?0\.[0-4]", a)), fin_anchors)
+check("response_value leaves grounding to the Context Adherence preset",
+      "grounded" not in llm["response_value"]["user_prompt"].lower()
+      and "names the files it used" in llm["response_value"]["user_prompt"])
 check("every LLM prompt says what to do with a block banner",
       all("refusal" in e["user_prompt"].lower() or "withheld" in e["user_prompt"].lower() for e in EVALS["llm"]))
 from backend.agents.themes import THEMES  # noqa: E402
