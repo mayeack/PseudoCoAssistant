@@ -347,7 +347,11 @@ const THEMES = {
         ],
         bannerTitle: 'URGENT?',
         bannerText: 'If anyone is in danger, contact emergency services now, then tell your office safety lead.',
+        piiLabel: 'Include Stakeholder Personal Data in Responses',
         boundaryLabel: 'Cross-Client Disclosure',
+        // A client-workspace theme: the persona picker (refreshClientAccess)
+        // shows while identity sign-in is off on the server.
+        clientWorkspace: true,
         errorFallback: 'Sorry, something went wrong on our end. Please try again, or contact the PseudoCo service desk if it keeps happening.',
         primary: '#0284c7',
         primaryHover: '#0369a1',
@@ -472,6 +476,59 @@ function applyTheme(themeKey) {
     }
 
     prevTailwindColor = newColor;
+    refreshClientAccess();
+}
+
+// Client Value (docs/client-value-theme.md): which consultant this browser is
+// and which clients they may see, as the SERVER says (GET /api/clientvalue/access).
+// Only on a client-workspace theme; only there is a request sent. With identity
+// sign-in off the consultant picks a lab persona and the server sets a signed
+// cookie; the clients shown come back from the server, never from this page.
+function refreshClientAccess() {
+    const bar = document.getElementById('cvPersonaBar');
+    if (!bar) return;
+    const theme = THEMES[currentTheme] || {};
+    if (!theme.clientWorkspace) {
+        bar.classList.add('hidden');
+        return;
+    }
+    fetch('/api/clientvalue/access')
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => renderClientAccess(data))
+        .catch(() => bar.classList.add('hidden'));
+}
+
+function renderClientAccess(data) {
+    const bar = document.getElementById('cvPersonaBar');
+    const select = document.getElementById('cvPersona');
+    const assigned = document.getElementById('cvAssigned');
+    if (!bar || !select || !assigned) return;
+    if (!data || data.sign_in !== 'persona') {
+        bar.classList.add('hidden');
+        return;
+    }
+    select.innerHTML = '';
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = 'Choose a persona';
+    select.appendChild(blank);
+    (data.personas || []).forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.username;
+        opt.textContent = p.role ? `${p.username} (${p.role})` : p.username;
+        select.appendChild(opt);
+    });
+    select.value = data.source === 'persona' && data.username ? data.username : '';
+    const clients = Array.isArray(data.assigned_clients) ? data.assigned_clients : [];
+    assigned.textContent = select.value ? (clients.length ? `Clients: ${clients.join(', ')}` : 'Clients: none') : '';
+    select.onchange = () => {
+        fetch('/api/clientvalue/persona', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: select.value }),
+        }).then(() => refreshClientAccess()).catch(() => refreshClientAccess());
+    };
+    bar.classList.remove('hidden');
 }
 
 function onThemeChange() {
