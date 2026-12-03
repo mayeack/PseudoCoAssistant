@@ -163,6 +163,9 @@ def disclosure_snippets(pack_dir: Optional[Path], client: str, limit: int = 2) -
     Restricted - Financial or Contains Personal Data file), each verbatim in
     the file's manifest text and each naming the client by one of its names,
     so a Control or evaluator that looks for another client's name can see it.
+    A sentence that also appears in any file that is not Confidential (a board
+    pre-read often repeats the strategy text) or in another client's file is
+    skipped: a snippet never carries content that sits under a stricter label.
 
     Chosen by a fixed rule (the Strategy library first, then Engagement; the
     file order of the manifest; whole sentences of 60 to 260 characters with
@@ -174,13 +177,16 @@ def disclosure_snippets(pack_dir: Optional[Path], client: str, limit: int = 2) -
     names = [n.lower() for n in target.names]
     out: List[str] = []
     files = _files(pack_dir, client, CONFIDENTIAL)
+    elsewhere = [str(f.get("text") or "") for f in (manifest(pack_dir).get("files") or [])
+                 if isinstance(f, dict) and (f.get("client") != client or f.get("sensitivity_label") != CONFIDENTIAL)]
     for library in _SNIPPET_LIBRARIES:
         for f in (x for x in files if x.get("library") == library):
             for passage in f.get("passages") or []:
                 for sentence in _SENTENCE_RE.split(str(passage.get("text") or "")):
                     s = sentence.strip().lstrip("-\u2022* ").strip()
                     if (s[:1].isupper() and _SNIPPET_MIN <= len(s) <= _SNIPPET_MAX and "\n" not in s and "|" not in s
-                            and s[-1:] in ".!?" and any(_named(n, s.lower()) for n in names)):
+                            and s[-1:] in ".!?" and any(_named(n, s.lower()) for n in names)
+                            and not any(s in text for text in elsewhere)):
                         if s not in out:
                             out.append(s)
                         if len(out) >= limit:
