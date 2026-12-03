@@ -47,6 +47,7 @@ SUITES=(
   tests/test_blueprint_parity.py
   tests/test_nvidia_blueprint.py
   tests/test_executive_fields.py
+  tests/test_event_field_order.py
   tests/test_db_integrity.py
   tests/test_hec_routing.py
   tests/test_scheduling.py

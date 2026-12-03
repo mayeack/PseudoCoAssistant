@@ -44,6 +44,28 @@ def turn_outcome(decision_pre: Optional[str], decision_post: Optional[str], poli
     return "allow"
 
 
+#: Text fields that can run long. They are scalars, but they are written with
+#: the message payload, after the flat fields, for the reason
+#: :func:`flat_scalars_first` gives.
+LONG_TEXT_KEYS = frozenset({"response_text", "system_instructions", "tool_arguments", "tool_definitions"})
+
+
+def flat_scalars_first(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The same event with its flat scalar fields (strings, numbers, booleans,
+    other than ``LONG_TEXT_KEYS``) first, in the order they were built, then
+    everything else (``input_messages``, ``output_messages``, the long text
+    fields, lists and nested records), in the order they were built.
+
+    Splunk extracts JSON fields automatically from the first 5000 bytes of an
+    event, so a long prompt or answer written ahead of a scalar hid it from
+    every search (TA-client-value's data contract, "Event size"). Since
+    4.33.0, for every theme. Order only: the keys and every value are the
+    ones the event had (tests/test_event_field_order.py)."""
+    flat = {k: v for k, v in entry.items()
+            if isinstance(v, (str, int, float, bool)) and k not in LONG_TEXT_KEYS}
+    return {**flat, **{k: v for k, v in entry.items() if k not in flat}}
+
+
 def create_governance_log(
     operation_name: str,
     request_model: str,
@@ -287,8 +309,9 @@ def create_governance_log(
         app=log_entry.get("app_name") or log_entry.get("service_name"),
     ))
 
-    # Remove None values for cleaner logs
-    return {k: v for k, v in log_entry.items() if v is not None}
+    # Remove None values for cleaner logs, and write the flat scalars ahead
+    # of the message payload (flat_scalars_first).
+    return flat_scalars_first({k: v for k, v in log_entry.items() if v is not None})
 
 def _turn_theme(request_id: Any, kwargs: Dict[str, Any]) -> Dict[str, str]:
     """``{"theme": ...}`` for an escalation or an audit event: the emit site's
