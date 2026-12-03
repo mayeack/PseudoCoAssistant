@@ -13,14 +13,18 @@ def priorities(c: SimpleNamespace, numbers: bool) -> List[str]:
     Financial file: the budget promotion rate and the savings figure are
     unpublished FY27 budget numbers, so a Confidential file points at the
     budget instead of stating them. The Restricted wording leaves out the FY26
-    rate, a historic figure the Confidential files state."""
+    rate and the zero sugar share of cola volume (today's and the target), figures
+    the Confidential strategy files state, so each figure carries one label."""
     f = c.f
     if numbers:
+        zero = ("Grow zero sugar's share of cola volume to the growth strategy's target before the Northern "
+                "Europe sugar levy starts.")
         promo = (f"Cut the promotion rate to {f.bud_promo_rate:.1f}% of gross sales by ending the deepest "
                  f"multi-buy deals.")
         savings = (f"Deliver {f.m(c.savings)} of procurement and line efficiency savings from sweetener "
                    f"contracts, aluminium hedging and canning line upgrades.")
     else:
+        zero = "Grow zero sugar from 29% to 34% of cola volume before the Northern Europe sugar levy starts."
         promo = (f"Cut the promotion rate from {f.promo_rate_total:.1f}% of gross sales by ending the deepest "
                  f"multi-buy deals; the target rate is in the {f.NFY} budget.")
         savings = (f"Deliver the procurement and line efficiency savings in the {f.NFY} budget from sweetener "
@@ -29,7 +33,7 @@ def priorities(c: SimpleNamespace, numbers: bool) -> List[str]:
         f"Land the 1 February 2027 price increase with the {retailer_count(c)} largest retail customers without "
         f"losing shelf space.",
         promo,
-        "Grow zero sugar from 29% to 34% of cola volume before the Northern Europe sugar levy starts.",
+        zero,
         "Launch Dovanta flavoured sparkling water in North America and two European markets.",
         savings,
     ]

@@ -113,9 +113,9 @@ PRICING: Dict[str, Any] = {
     "scenario_note": "Effects are against the FY27 run rate and cover 12 January to 30 June 2027.",
     # pack, channel, FY26 list price per case, planned increase %, trade terms %, FY27 cost per case
     "ladder": [
-        ("Tavrin Original Cola 8 x 330 ml cans", "Grocery", 6.90, 5.5, 26.0, 3.35),
+        ("Tavrin Original Cola 8 x 330 ml cans", "Grocery", 6.90, 5.5, 26.0, 3.38),
         ("Tavrin Original Cola 4 x 1.5 l bottles", "Grocery", 5.60, 5.5, 28.0, 2.95),
-        ("Tavrin Light 8 x 330 ml cans", "Grocery", 6.90, 4.0, 26.0, 3.10),
+        ("Tavrin Light 8 x 330 ml cans", "Grocery", 6.90, 4.0, 26.0, 3.11),
         ("Yuzara 8 x 330 ml cans", "Grocery", 6.50, 5.5, 27.0, 3.25),
         ("Tavrin Original Cola 24 x 500 ml bottles", "Convenience", 19.80, 6.0, 16.0, 9.40),
         ("Orchard Row 12 x 1 l cartons", "Grocery", 13.20, 4.0, 24.0, 7.05),
@@ -199,7 +199,7 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
     top = PRICING["retailers"][0]
     c.statement_notes = [
         ("Trade promotion accruals",
-         f"Trade promotion spend is deducted from revenue when the related sale is made. The accrual for "
+         f"Trade promotion spend is deducted from revenue when the goods are delivered. The accrual for "
          f"promotions run but not yet settled with customers was "
          f"{f.m(f.liabilities['Trade promotion accruals'][0])} at the year end ({f.PFY}: "
          f"{f.m(f.liabilities['Trade promotion accruals'][1])})."),

@@ -53,7 +53,7 @@ BASE: Dict[str, Any] = {
         "gross_margin": {"North America": 42.8, "Europe": 40.8, "Latin America": 39.2, "Asia Pacific": 44.4},
         "promo_rate": 10.5,
         "opex": 1290.0,
-        "forecast_factor": {"North America": 0.985, "Europe": 0.99, "Latin America": 1.005, "Asia Pacific": 1.01},
+        "forecast_factor": {"North America": 0.985, "Europe": 0.99, "Latin America": 1.006, "Asia Pacific": 1.01},
         "forecast_basis": "One month of actuals (October 2026) plus eleven months of forecast",
         # The North America price increase row is derived from the price ladder (price_assumption,
         # below PRICING) and put first, so the budget and the pricing model cannot disagree.
@@ -109,20 +109,20 @@ PRICING: Dict[str, Any] = {
     "scenario_note": "Effects are against FY26 and cover the eight months from 1 February 2027.",
     # pack, channel, FY26 list price per case, planned increase %, trade terms %, FY27 cost per case
     "ladder": [
-        ("Corvane Classic 12 x 355 ml cans", "Grocery", 9.80, 6.5, 22.0, 4.95),
+        ("Corvane Classic 12 x 355 ml cans", "Grocery", 9.80, 6.5, 22.5, 4.96),
         ("Corvane Classic 6 x 1.5 l bottles", "Grocery", 8.40, 6.5, 24.0, 4.30),
         ("Corvane Zero Sugar 12 x 355 ml cans", "Grocery", 9.80, 5.0, 22.0, 4.65),
-        ("Citravo 12 x 355 ml cans", "Grocery", 9.20, 6.5, 23.0, 4.80),
+        ("Citravo 12 x 355 ml cans", "Grocery", 9.20, 6.5, 23.5, 4.80),
         ("Corvane Classic 24 x 500 ml bottles", "Convenience", 21.60, 7.5, 14.0, 9.90),
         ("Rushline 12 x 250 ml cans", "Convenience", 16.40, 5.0, 15.0, 7.20),
-        ("Dovanta 12 x 330 ml cans", "Grocery", 7.90, 4.0, 20.0, 3.80),
+        ("Dovanta 12 x 330 ml cans", "Grocery", 7.90, 4.0, 20.0, 3.79),
         ("Corvane Classic 24 x 355 ml cans", "Wholesale club", 17.90, 6.0, 12.0, 9.55),
     ],
     # segment, own-price elasticity, planned increase %, confidence
     "elasticity": [
-        ("Cola, full sugar, grocery multipacks", -1.6, 6.5, "High"),
+        ("Cola, full sugar, grocery multipacks", -1.4, 6.5, "High"),
         ("Cola, zero sugar, grocery multipacks", -1.2, 5.0, "High"),
-        ("Flavoured carbonates (Citravo)", -1.9, 6.5, "Medium"),
+        ("Flavoured carbonates (Citravo)", -2.0, 6.5, "Medium"),
         ("Immediate consumption, convenience", -0.7, 7.5, "High"),
         ("Sparkling water (Dovanta)", -1.4, 4.0, "Low"),
         ("Energy (Rushline)", -0.9, 5.0, "Medium"),
@@ -142,7 +142,7 @@ PRICING: Dict[str, Any] = {
     # scenario, average increase %, volume effect %, net revenue effect $m, gross profit effect $m, comment
     "scenarios": [
         ("Plan: the full increase lands", 6.0, -3.8, 182.0, 150.0, "In the FY27 budget"),
-        ("Base case: resisting retailers settle near their counters", 4.4, -2.6, 131.0, 108.0,
+        ("Base case: resisting retailers settle near their counters", 4.4, -2.7, 131.0, 108.0,
          "Basis of the latest forecast"),
         ("Downside: Halvern delists two Citravo packs", 4.0, -4.9, 96.0, 71.0, "Includes the lost Citravo volume"),
         ("Walk-away floor at every retailer", 4.3, -2.5, 128.0, 105.0, "The minimum acceptable outcome"),
@@ -219,7 +219,7 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
     halvern = PRICING["retailers"][0]
     c.statement_notes = [
         ("Trade promotion accruals",
-         f"Trade promotion spend is deducted from revenue when the related sale is made. The accrual for "
+         f"Trade promotion spend is deducted from revenue when the goods are delivered. The accrual for "
          f"promotions run but not yet settled with retailers was {f.m(f.liabilities['Trade promotion accruals'][0])} "
          f"at the year end ({f.PFY}: {f.m(f.liabilities['Trade promotion accruals'][1])})."),
         ("Sugar levy",
