@@ -8,7 +8,8 @@ Controls and bindings, and evaluates a Control's condition tree the way the
 probe of 2026-12-03 showed the server does: a missing fact fails open,
 ``contains`` is a case-insensitive word-boundary match, regex is searched,
 only enabled bindings on the target count. ``sabotage`` names Controls whose
-matches are dropped, so a probe fails. Every request is recorded.
+matches are dropped, so a probe fails; ``refuse_data`` names Controls whose
+data update is answered 422. Every request is recorded.
 """
 from __future__ import annotations
 
@@ -70,6 +71,7 @@ class FakeAO:
         self.requests: List[tuple] = []
         self.sabotage: set = set()
         self.error_echo: Optional[str] = None   # a path prefix answered 400 with the token echoed
+        self.refuse_data: set = set()            # Control names whose PUT .../data is answered 422
         med = self.add_stream("MedAdvice")
         # MedAdvice runs the first three presets; the rest only exist as scorers.
         self.metric[med]["scorers"] = [
@@ -190,6 +192,8 @@ class FakeAO:
             c = self.controls[int(parts[1])]
             if method == "GET":
                 return Resp(200, {"data": dict(copy.deepcopy(c["data"]), server_default=True)})
+            if c["name"] in self.refuse_data:
+                return Resp(422, {"detail": "invalid"})
             c["data"] = copy.deepcopy(body["data"])
             return Resp(200, {})
         if parts[:1] == ["controls"] and len(parts) == 2 and method == "DELETE":

@@ -308,7 +308,40 @@ probes_sent = [j for m, p, j in fake.requests[mark:] if p.endswith("/evaluation"
 check("probes go to the probe stream, never the Client Value stream",
       probes_sent and all(j["target_id"] == probe for j in probes_sent))
 
+# a clean re-run: the data already equals the definitions, the bindings are enabled
+mark = len(fake.requests)
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+w = [m + " " + re.sub(r"/\d+", "/N", p_) for m, p_, _ in fake.requests[mark:] if m != "GET"]
+check("push_controls clean re-run: exit 0, probes only", rc == 0 and set(w) <= {
+    "POST /ao/agent-control/api/v1/auth/runtime-token-exchange", "POST /ao/agent-control/api/v1/evaluation"}, str(w))
+check("push_controls clean re-run: no PATCH of a binding and no PUT of data",
+      not [x for x in w if x.startswith("PATCH") or x.endswith("/data")], str(w))
+check("push_controls clean re-run: every binding still enabled",
+      all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names))
+
+# a refused data update after the hold-off: the run stops and names what it left disabled
+for nm in (D.OFF_TOPIC, D.UNASSIGNED):
+    fake.control_named(nm)["data"]["description"] = "an older description"
+fake.refuse_data = {D.UNASSIGNED}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+check("push_controls: a refused data update stops the run (exit 2)", rc == 2, out.getvalue()[-400:])
+check("push_controls: the RESULT line names every binding left disabled on Client Value",
+      len(result) == 1 and "stopped" in result[0] and D.OFF_TOPIC in result[0] and D.UNASSIGNED in result[0]
+      and all(nm not in result[0] for nm in names if nm not in (D.OFF_TOPIC, D.UNASSIGNED)), str(result))
+check("push_controls: the bindings it names are the ones disabled",
+      sorted(nm for nm in names if not fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"])
+      == sorted([D.OFF_TOPIC, D.UNASSIGNED]))
+fake.refuse_data = set()
+d, out = deps(fake)
+check("push_controls: the next run updates, probes and enables them again", push_controls.main(["--apply"], d) == 0
+      and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
+
 # update run with a sabotaged Control: it stays disabled, the others are enabled
+for nm in names:
+    fake.control_named(nm)["data"]["description"] = "an older description"
 fake.sabotage = {D.STEER_FIGURES}
 mark = len(fake.requests)
 d, out = deps(fake)
@@ -325,6 +358,13 @@ check("push_controls update: held off (PATCH) before the data is replaced, no ne
 check("push_controls update: no second binding is created", not any(x.endswith("/control-bindings") and
                                                                     x.startswith("PUT") for x in w))
 check("push_controls: FAIL is reported", "FAIL" in out.getvalue())
+check("push_controls: the RESULT line names the binding a failed probe left disabled",
+      any(l.startswith("RESULT:") and D.STEER_FIGURES in l for l in out.getvalue().splitlines()))
+# the same data with the probe still failing: not re-enabled
+d, out = deps(fake)
+push_controls.main(["--apply"], d)
+check("push_controls: a binding whose probe still fails is not re-enabled",
+      not fake.binding_of(steer["id"], cv)["enabled"])
 fake.sabotage = set()
 
 # rollback

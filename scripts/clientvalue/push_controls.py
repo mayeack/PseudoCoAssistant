@@ -15,8 +15,10 @@ there are ever created, changed, bound, unbound or deleted.
      creates it) and the probe stream "Client Value control probe" (created
      here if missing; it never receives traffic);
   2. creates each Control (PUT /controls) or updates its data in place
-     (PUT /controls/{id}/data). A Control already bound and enabled on the
-     Client Value stream has that binding switched off first;
+     (PUT /controls/{id}/data). A Control whose data already equals the
+     definition is left as it is (no PUT, its binding untouched). A Control
+     that is updated and already bound and enabled on the Client Value
+     stream has that binding switched off first;
   3. binds each Control to the probe stream (enabled) and to the Client Value
      stream (DISABLED);
   4. probes each Control through POST /evaluation against the probe stream,
@@ -24,7 +26,12 @@ there are ever created, changed, bound, unbound or deleted.
      must-not-match each), under the agent pseudoco-assistant-agent;
   5. enables a Control's binding on the Client Value stream only when every
      probe gave the expected action and no Control errored (one erroring
-     Control fails the whole stage open). A failed probe leaves it disabled.
+     Control fails the whole stage open). A failed probe leaves it disabled
+     (and disables an unchanged one that was enabled).
+
+The RESULT line names every one of the five left disabled on the Client
+Value stream, also when the run stops half-way (an API error after a binding
+was held off); a re-run that passes its probes enables them.
 
 Credential: SPLUNK_AO_CONTROL_TOKEN (or SPLUNK_AO_O11Y_API_TOKEN) in the
 environment, else the Keychain item pseudoco-splunk-ao-control-token: an API
@@ -101,7 +108,12 @@ def offline_plan(run: Run, defs: Dict[str, Any], why: str) -> int:
     return 0
 
 
-def push(ao, run: Run, defs: Dict[str, Any]) -> int:
+def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] = None) -> int:
+    """Create or update, bind, probe, enable. ``left_disabled`` collects, as
+    the run goes, every one of the five whose binding on the Client Value
+    stream is disabled at that moment, so a run that stops half-way can name
+    them."""
+    left_disabled = left_disabled if left_disabled is not None else []
     names = [c["name"] for c in defs["controls"]]
     pid = ao.project_id(defs["project"])
     streams = ao.streams(pid)
@@ -121,11 +133,14 @@ def push(ao, run: Run, defs: Dict[str, Any]) -> int:
             hit = existing.get(c["name"])
             cid = _cid(hit) if hit else None
             b = real.get(cid) if cid else None
-            state = "missing" if not hit else ("same data" if subset(c["data"], ao.control_data(cid)) else
-                                               "data differs")
+            same = bool(hit) and subset(c["data"], ao.control_data(cid))
+            state = "missing" if not hit else ("same data" if same else "data differs")
             bound = "not bound" if not b else ("enabled" if b.get("enabled") else "disabled")
-            rows.append([c["name"], f"#{cid}" if cid else "-", state, bound,
-                         "create, bind, probe, enable" if not hit else "update, probe, enable"])
+            plan = ("create, bind, probe, enable" if not hit else
+                    "probe only" if same and b and b.get("enabled") else
+                    "probe, enable" if same else
+                    "hold off, update, probe, enable" if b and b.get("enabled") else "update, probe, enable")
+            rows.append([c["name"], f"#{cid}" if cid else "-", state, bound, plan])
         run.line(table(rows, ["Control", "id", "now", f"on {defs['agent_stream']}", "with --apply"]))
         if not probe_sid:
             run.line(f"The probe stream {defs['probe_stream']!r} does not exist yet; --apply creates it.")
@@ -137,17 +152,24 @@ def push(ao, run: Run, defs: Dict[str, Any]) -> int:
         run.line(f"created the probe stream {defs['probe_stream']!r}")
     ids: Dict[str, int] = {}
     binding: Dict[str, int] = {}
+    enabled: Dict[str, bool] = {}
     for c in defs["controls"]:
         name, hit = c["name"], existing.get(c["name"])
         if hit:
             cid = _cid(hit)
             b = real.get(cid)
-            if b and b.get("enabled"):
-                ao.set_binding_enabled(int(b["id"]), False)
-                run.line(f"held off   {name}: its binding on {defs['agent_stream']} is disabled while it is "
-                         "updated and probed")
-            ao.set_control_data(cid, c["data"])
-            run.line(f"updated    {name} (#{cid})")
+            if subset(c["data"], ao.control_data(cid)):
+                # Nothing to change: no hold-off, no PUT. It is probed below.
+                run.line(f"same       {name} (#{cid}): data already equals the definition")
+            else:
+                if b and b.get("enabled"):
+                    ao.set_binding_enabled(int(b["id"]), False)
+                    b["enabled"] = False
+                    left_disabled.append(name)
+                    run.line(f"held off   {name}: its binding on {defs['agent_stream']} is disabled while it is "
+                             "updated and probed")
+                ao.set_control_data(cid, c["data"])
+                run.line(f"updated    {name} (#{cid})")
         else:
             cid = ao.create_control(name, c["data"])
             run.line(f"created    {name} (#{cid})")
@@ -155,7 +177,14 @@ def push(ao, run: Run, defs: Dict[str, Any]) -> int:
         if cid not in probe_b:
             ao.bind(probe_sid, cid, True)
         b = real.get(cid)
-        binding[name] = int(b["id"]) if b else ao.bind(sid, cid, False)
+        if b:
+            binding[name] = int(b["id"])
+            enabled[name] = bool(b.get("enabled"))
+        else:
+            binding[name] = ao.bind(sid, cid, False)
+            enabled[name] = False
+        if not enabled[name] and name not in left_disabled:
+            left_disabled.append(name)
 
     runtime = ao.runtime_token(probe_sid)
     rows, failed = [], 0
@@ -169,10 +198,21 @@ def push(ao, run: Run, defs: Dict[str, Any]) -> int:
             run.line(f"  probe {'ok  ' if ok else 'FAIL'} {name}: {p['note']}: expected {p['expect']}, got {got}")
         passed = all(results)
         if passed:
-            ao.set_binding_enabled(binding[name], True)
+            if not enabled[name]:
+                ao.set_binding_enabled(binding[name], True)
+                enabled[name] = True
+            if name in left_disabled:
+                left_disabled.remove(name)
             state = "enabled"
         else:
             failed += 1
+            if enabled[name]:
+                # Unchanged data, but a probe fails: the binding is enabled only
+                # while every probe passes.
+                ao.set_binding_enabled(binding[name], False)
+                enabled[name] = False
+                if name not in left_disabled:
+                    left_disabled.append(name)
             state = "left disabled"
         rows.append([name, f"#{ids[name]}", c["data"]["scope"]["stages"][0], c["data"]["action"]["decision"],
                      f"{sum(results)}/{len(results)}", state])
@@ -235,6 +275,12 @@ def rollback(ao, run: Run, defs: Dict[str, Any], delete: bool) -> int:
     return 0
 
 
+def _left(defs: Dict[str, Any], left_disabled: List[str]) -> str:
+    if not left_disabled:
+        return ""
+    return f"; left disabled on {defs['agent_stream']}: {', '.join(left_disabled)}"
+
+
 def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> int:
     deps = deps or Deps()
     ap = argparse.ArgumentParser(prog="push_controls.py", description=__doc__.split("\n\n")[0],
@@ -247,6 +293,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     args = ap.parse_args(argv)
     defs = json.loads(args.definitions.read_text()) if args.definitions else definition("controls.json")
     redactor = Redactor()
+    left_disabled: List[str] = []
     mode_name = "delete" if args.delete else "unbind" if args.unbind else "push"
     out = reporter(SCRIPT, deps, redactor, mode_name + ("" if args.apply else "-dry-run"))
     run = Run(out=out, apply=args.apply)
@@ -260,12 +307,12 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
         if args.unbind or args.delete:
             rc = rollback(ao, run, defs, delete=args.delete)
         else:
-            rc = push(ao, run, defs)
-        run.line(f"RESULT: {mode_name}: {run.failed} failed")
+            rc = push(ao, run, defs, left_disabled)
+        run.line(f"RESULT: {mode_name}: {run.failed} failed{_left(defs, left_disabled)}")
         return rc or (1 if run.failed else 0)
     except SetupError as exc:
         run.line(f"push_controls: {exc}")
-        run.line(f"RESULT: {mode_name}: stopped")
+        run.line(f"RESULT: {mode_name}: stopped{_left(defs, left_disabled)}")
         return 2
     finally:
         out.close()
