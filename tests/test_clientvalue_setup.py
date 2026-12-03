@@ -764,6 +764,70 @@ rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--families", "financi
 check("drive: a turn that misses its expectation is UNEXPECTED, and the answer is not printed",
       rc == 1 and "UNEXPECTED" in text and "$1.2bn" not in text)
 
+# A transport error (a slow turn, the app gone) never ends the run with a traceback.
+import httpx  # noqa: E402
+
+
+class SlowApp(FakeApp):
+    """The second chat turn times out; everything else answers."""
+
+    def __init__(self, fail_on=2):
+        super().__init__()
+        self.fail_on, self.turns = fail_on, 0
+
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        if url.endswith("/api/chat/message"):
+            self.turns += 1
+            if self.turns == self.fail_on:
+                raise httpx.ReadTimeout("timed out")
+        return super().request(method, url, params, json, headers)
+
+
+slow = SlowApp()
+try:
+    rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "5", "--pace", "0"], slow)
+except Exception as exc:  # noqa: BLE001
+    rc, text = None, f"UNCAUGHT {type(exc).__name__}"
+check("drive: a turn that times out is an ERROR row and the run goes on",
+      rc == 1 and slow.turns == 5 and re.search(r"ERROR\s+POST /api/chat/message as \S+: ReadTimeout", text)
+      and "RESULT: drive_scenarios: 5 sent, 1 not as expected" in text, text[-400:])
+
+
+class DownApp(FakeApp):
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        raise httpx.ConnectError("[Errno 61] Connection refused")
+
+
+try:
+    rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "3"], DownApp())
+except Exception as exc:  # noqa: BLE001
+    rc, text = None, f"UNCAUGHT {type(exc).__name__}"
+check("drive: an app that is not running stops in preflight with a RESULT line, exit 2",
+      rc == 2 and "ConnectError" in text and text.rstrip().endswith("RESULT: drive_scenarios: stopped"),
+      text[-300:])
+
+
+class TimeoutSpy:
+    """Stands in for HttpTransport when the run builds its own transport."""
+    seen = []
+
+    def __init__(self, timeout=None):
+        TimeoutSpy.seen.append(timeout)
+        self.app = FakeApp()
+
+    def request(self, *a, **k):
+        return self.app.request(*a, **k)
+
+
+_real_http = drive_scenarios.HttpTransport
+drive_scenarios.HttpTransport = TimeoutSpy
+try:
+    rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "2", "--pace", "0"], None)
+finally:
+    drive_scenarios.HttpTransport = _real_http
+check("drive: its own HTTP transport waits 150 s for a turn (a slow local model)",
+      rc == 0 and TimeoutSpy.seen == [150.0], str(TimeoutSpy.seen))
+
 # ============================================================================ 5b. public text
 BUILD_TEXT = re.compile(r"\bhandover\b|\bverifier\b|\bthe brief\b|\breviewers?\b|\breview rounds?\b|"
                         r"\bindependent checks?\b", re.IGNORECASE)

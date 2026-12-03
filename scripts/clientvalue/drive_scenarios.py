@@ -67,6 +67,10 @@ from cvsetup.common import (HttpTransport, MANIFEST_FILE, Redactor, SetupError, 
 SCRIPT = "drive_scenarios"
 IDENTITY_COOKIE = "__Host-pseudoco_assistant_identity"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+#: How long one request may take. A Client Value turn on a local model (retrieval
+#: plus a steer rewrite) can take well over a minute; the auto-prompter uses the
+#: same limit (backend/services/auto_prompter.py TURN_TIMEOUT_S).
+TURN_TIMEOUT_S = 150.0
 FILTERS = ("assigned", "unassigned_to_one", "any")
 
 NOT_FOUND_RE = re.compile(
@@ -233,6 +237,16 @@ def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]
     return bad
 
 
+def transport_errors() -> Tuple[type, ...]:
+    """What a failed request raises: httpx's errors (timeouts, refused or
+    dropped connections) and OSError."""
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - the repo's venv has httpx
+        return (OSError,)
+    return (httpx.HTTPError, OSError)
+
+
 class Driver:
     def __init__(self, transport: Transport, base: str, auth: Dict[str, str],
                  cookies: Dict[str, Tuple[str, str]]) -> None:
@@ -242,17 +256,24 @@ class Driver:
         name, value = self.cookies[persona]
         return {**self.auth, "Cookie": f"{name}={value}"}
 
-    def get(self, path: str, persona: str) -> Any:
-        r = self.t.request("GET", self.base + path, headers=self.headers(persona))
+    def send(self, method: str, path: str, persona: str, body: Optional[Dict[str, Any]] = None) -> Any:
+        """One request. A transport error (a timeout, a refused connection) or
+        a status other than 200 becomes a SetupError naming the method, the
+        path, the persona and the error's type, never its text, the cookie or
+        the answer."""
+        try:
+            r = self.t.request(method, self.base + path, json=body, headers=self.headers(persona))
+        except transport_errors() as exc:
+            raise SetupError(f"{method} {path} as {persona}: {type(exc).__name__}") from None
         if r.status != 200:
-            raise SetupError(f"GET {path} as {persona}: HTTP {r.status}")
+            raise SetupError(f"{method} {path} as {persona}: HTTP {r.status}")
         return r.body
 
+    def get(self, path: str, persona: str) -> Any:
+        return self.send("GET", path, persona)
+
     def post(self, path: str, persona: str, body: Dict[str, Any]) -> Any:
-        r = self.t.request("POST", self.base + path, json=body, headers=self.headers(persona))
-        if r.status != 200:
-            raise SetupError(f"POST {path} as {persona}: HTTP {r.status}")
-        return r.body
+        return self.send("POST", path, persona, body)
 
     def preflight(self, persona: Dict[str, Any], by_key: Dict[str, Any]) -> Optional[str]:
         a = self.get("/api/clientvalue/access", persona["username"])
@@ -336,7 +357,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
         missing = [u for u in needed if u not in cookies]
         if missing:
             raise SetupError(f"no cookie for {', '.join(missing)} in the cookie file")
-        transport = (deps.transport or HttpTransport)()
+        transport = deps.transport() if deps.transport else HttpTransport(timeout=TURN_TIMEOUT_S)
         drv = Driver(transport, base, basic_auth(env, redactor), cookies)
         by_key = {c["key"]: c for c in registry}
         manifest = read_json(MANIFEST_FILE)
