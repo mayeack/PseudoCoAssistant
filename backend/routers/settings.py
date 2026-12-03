@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from backend import settings_store
 from backend.config import settings
+from backend.hec.config import parse_theme_index_map
 from backend.hec.runtime import hec_runtime
 from backend.middleware import settings_gate
 from backend.model_emitter import MODEL_CHOICES, model_emitter
@@ -60,6 +61,9 @@ class HECDestinationWrite(BaseModel):
     sourcetype: Optional[str] = Field(default=None, max_length=200)
     host: Optional[str] = Field(default=None, max_length=200)
     sourcetype_map: Optional[Dict[str, str]] = None
+    # Per-theme index override (docs/hec-routing.md): an object, or the
+    # Settings field's "theme=index, theme=index" text. Stored as an object.
+    theme_index_map: Optional[Dict[str, str]] = None
     batch_size: Optional[int] = Field(default=None, ge=1, le=10000)
     flush_interval_s: Optional[float] = Field(default=None, ge=0.1, le=300.0)
     queue_max: Optional[int] = Field(default=None, ge=1, le=1000000)
@@ -70,6 +74,11 @@ class HECDestinationWrite(BaseModel):
     @classmethod
     def _url_https(cls, v):
         return _validate_https(v)
+
+    @field_validator("theme_index_map", mode="before")
+    @classmethod
+    def _theme_index_map(cls, v):
+        return parse_theme_index_map(v)  # an explicit null or "" clears the map
 
 
 # ---------------------------------------------------------------------------

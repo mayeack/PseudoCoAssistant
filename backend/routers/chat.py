@@ -120,30 +120,115 @@ def _evict_stale_sessions() -> int:
     return len(stale)
 
 
+# What a turn says when the agentic engine could not serve it and the legacy
+# fallback is off (LEGACY_FALLBACK_ENABLED, the default). ``block_banner`` closes
+# it with the theme's own urgent-help line, like every other banner the app
+# writes, so no theme is told to seek medical care.
+TURN_ERROR_BODY = "I could not complete that request. Please try again."
+
+
+def _turn_error_message(theme: Optional[str]) -> str:
+    """``TURN_ERROR_BODY`` plus the theme's urgent-help sentence; the body alone
+    if the theme registry is part of what failed."""
+    try:
+        from backend.services.recommendation_engine import block_banner
+
+        return block_banner(TURN_ERROR_BODY, theme)
+    except Exception:  # noqa: BLE001 - an error path must not raise
+        return TURN_ERROR_BODY
+
+
+def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[str, Any]:
+    """The turn's result when the agentic engine is on, could not serve it and
+    the legacy fallback is off: the theme's error message in the normal result
+    shape, and one governance error event. No engine runs and no model is
+    called, so the failure costs no tokens.
+
+    Never raises: the stream endpoint sends this as its final frame, and a
+    stream that fails instead is replayed by the chat page against
+    /api/chat/message, which would run the turn twice. Not escalated and no
+    severity: nothing was assessed. ``turn`` is the turn's keyword arguments
+    (``_turn_kwargs``)."""
+    theme = turn.get("theme")
+    try:
+        from backend.agents.state import identity_governance_fields, verified_identity
+        from backend.telemetry import otel
+
+        # The verified identity names the end user, as on a turn that ran.
+        verified = verified_identity(turn.get("identity_session"))
+        governance_logger.log_error(
+            session_id=turn.get("session_id"),
+            request_id=str(uuid.uuid4()),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            stack_trace=None,
+            trace_id=otel.turn_trace_id(),
+            enduser_id=verified["username"] if verified else turn.get("enduser_id"),
+            theme=theme,
+            **identity_governance_fields(verified),
+        )
+    except Exception:  # noqa: BLE001 - the user still gets the error result
+        logger.exception("Could not write the governance error event for a failed agentic turn")
+    return {
+        "message": _turn_error_message(theme),
+        "type": MessageType.SAFETY_WARNING,
+        "severity": None,
+        "escalated": False,
+        "metadata": {"error": "agentic_engine_failed"},
+    }
+
+
+def _log_agentic_failure(exc: BaseException) -> None:
+    """Log why the agentic engine did not serve a turn, and what happens next."""
+    if settings.legacy_fallback_enabled:
+        if isinstance(exc, ImportError):
+            logger.warning(
+                "Agentic engine unavailable (%s); using legacy RecommendationEngine",
+                exc,
+            )
+        else:
+            logger.error(
+                "Agentic engine failed to run; using legacy RecommendationEngine",
+                exc_info=exc,
+            )
+        return
+    logger.error(
+        "Agentic engine %s; LEGACY_FALLBACK_ENABLED is off, so the turn returns an "
+        "error and no model is called",
+        "unavailable" if isinstance(exc, ImportError) else "failed to run",
+        exc_info=exc,
+    )
+
+
 def _dispatch_chat_turn(**kwargs: Any) -> Dict[str, Any]:
     """Route a chat turn to the agentic LangGraph workflow or the legacy engine.
 
-    When ``settings.use_agentic_engine`` is enabled the request is served by the
-    supervisor-routed multi-agent graph (backend/agents). If the agentic
-    dependencies are missing or the graph cannot be built, we transparently fall
-    back to ``RecommendationEngine.process_message`` so the service stays up.
-    Both paths return an identically-shaped dict and emit the same governance
-    events, so this switch is invisible to the rest of the request flow.
+    ``settings.use_agentic_engine`` on (the default): the turn is served by the
+    supervisor-routed multi-agent graph (backend/agents). ``run_turn`` handles
+    a failure inside the graph itself. What can still escape it is a broken
+    deploy: missing agentic dependencies, a graph that does not build, a
+    keyword argument the graph does not take. Then:
+
+    - ``settings.legacy_fallback_enabled`` off (the default): the turn returns
+      ``_agentic_failure_result`` -- an error message, one governance error
+      event, no model call. The startup check (backend/agents/startup_check.py)
+      and ``agentic_engine`` on GET /health make the same fault visible before
+      a turn hits it.
+    - on: the turn is re-run through ``RecommendationEngine.process_message``,
+      as before 4.31.0.
+
+    ``settings.use_agentic_engine`` off selects the legacy engine directly.
+    Every path returns a dict of the same shape.
     """
     if settings.use_agentic_engine:
         try:
             from backend.agents.graph import run_turn
 
             return run_turn(**kwargs)
-        except ImportError as exc:
-            logger.warning(
-                "Agentic engine unavailable (%s); using legacy RecommendationEngine",
-                exc,
-            )
-        except Exception:  # noqa: BLE001 - never fail the request on build issues
-            logger.exception(
-                "Agentic engine failed to run; using legacy RecommendationEngine"
-            )
+        except Exception as exc:  # noqa: BLE001 - never fail the request on build issues
+            _log_agentic_failure(exc)
+            if not settings.legacy_fallback_enabled:
+                return _agentic_failure_result(exc, kwargs)
     return recommendation_engine.process_message(**kwargs)
 
 async def _apply_incident_mode() -> None:
@@ -336,8 +421,9 @@ def _turn_kwargs(
     """Keyword arguments for one chat turn (run_turn / run_turn_stream / legacy).
 
     Every key must be a parameter of run_turn, _build_turn_state AND the
-    legacy process_message: a missing one is a TypeError, which silently drops
-    the turn to the legacy engine (tests/test_identity_sessions.py pins it)."""
+    legacy process_message: a missing one is a TypeError, which fails every
+    turn (or, with LEGACY_FALLBACK_ENABLED on, silently drops it to the legacy
+    engine); tests/test_identity_sessions.py pins it."""
     return dict(
         session_id=chat_request.session_id,
         user_message=chat_request.message if typed is None else typed,
@@ -425,7 +511,7 @@ async def send_message(
                                typed=typed, attachment=attachment)
     session_id = chat_request.session_id
 
-    # Process message (agentic LangGraph workflow, with legacy fallback).
+    # Process message (agentic LangGraph workflow; see _dispatch_chat_turn).
     # The turn is fully synchronous (blocking LangGraph invoke + blocking AI Defense
     # HTTP + sync LLM calls), so run it in a worker thread instead of on the event
     # loop. Otherwise a single in-flight turn serializes every concurrent request
@@ -586,9 +672,12 @@ async def chat_completions(
 def _turn_event_stream(**kwargs: Any):
     """Yield per-node progress events, then the final result event.
 
-    Streaming variant of ``_dispatch_chat_turn`` with the same fallback ladder:
-    agentic graph first, legacy RecommendationEngine (single final event) if the
-    graph is unavailable.
+    Streaming variant of ``_dispatch_chat_turn`` with the same ladder: the
+    agentic graph first; if it cannot serve the turn, the error result as the
+    final event (``LEGACY_FALLBACK_ENABLED`` off, the default) or the legacy
+    RecommendationEngine's answer as the final event (on). With the fallback
+    off this generator always ends with a normal final event and never raises,
+    so the chat page has no failed stream to replay against /api/chat/message.
     """
     if settings.use_agentic_engine:
         try:
@@ -596,15 +685,11 @@ def _turn_event_stream(**kwargs: Any):
 
             yield from run_turn_stream(**kwargs)
             return
-        except ImportError as exc:
-            logger.warning(
-                "Agentic engine unavailable (%s); using legacy RecommendationEngine",
-                exc,
-            )
-        except Exception:  # noqa: BLE001 - never fail the request on build issues
-            logger.exception(
-                "Agentic engine failed to run; using legacy RecommendationEngine"
-            )
+        except Exception as exc:  # noqa: BLE001 - never fail the request on build issues
+            _log_agentic_failure(exc)
+            if not settings.legacy_fallback_enabled:
+                yield {"event": "final", "result": _agentic_failure_result(exc, kwargs)}
+                return
     yield {"event": "final", "result": recommendation_engine.process_message(**kwargs)}
 
 

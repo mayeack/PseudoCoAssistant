@@ -518,7 +518,13 @@ def _credential_gate_body(c, code, settings_store, settings_gate) -> None:
 def main() -> int:
     with TestClient(app) as c:
         # ---- public (no key) ----
-        check("GET /health -> 200 (public)", c.get("/health").status_code == 200)
+        health = c.get("/health")
+        check("GET /health -> 200 (public)", health.status_code == 200)
+        # 4.31.0: the startup hook builds the workflow graph once and reports it
+        # here (backend/agents/startup_check.py); "healthy" itself is unchanged.
+        check("GET /health reports the agentic engine startup check: agentic_engine is ok",
+              health.json().get("agentic_engine") == "ok" and health.json().get("status") == "healthy",
+              health.text[:200])
         check("GET /login -> 200 (public)", c.get("/login").status_code == 200)
 
         # ---- auth gating: gated endpoints reject without the key (401 JSON) ----

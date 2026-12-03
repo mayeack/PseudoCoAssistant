@@ -222,23 +222,39 @@ the subgraph's `END` (policy block, AI Defense block, clarifying question, or
 generation error). `attachment_intake` never does: a failed extraction is
 recorded as `status: "error"` and the turn goes on.
 
-**Feature flag & fallback:** `settings.use_agentic_engine` gates the workflow in
-`routers/chat.py`. If the agentic dependencies are missing or the graph fails to
-build, the request transparently falls back to
-`RecommendationEngine.process_message`. Both paths return an identically-shaped
-result and emit the same governance events.
+**Feature flags & failure handling:** `settings.use_agentic_engine` gates the
+workflow in `routers/chat.py`; off, the legacy
+`RecommendationEngine.process_message` serves every turn. On, a failure inside
+the graph is handled by `run_turn` itself. What can still escape it is a broken
+deploy (missing agentic dependencies, a graph that does not build), and
+`LEGACY_FALLBACK_ENABLED` decides what the turn does then:
+
+- **off (the default since 4.31.0, for every theme):** the turn returns a short
+  error message suited to the theme, in the normal result shape, and one
+  governance `error` event is written. The legacy engine does not run and no
+  model is called. The streaming endpoint ends with a normal final frame, so the
+  chat page has no failed stream to replay.
+- **on:** the turn is re-run through `RecommendationEngine.process_message`, as
+  before 4.31.0. That engine answers without the agentic chain.
+
+**Startup check:** `backend/agents/startup_check.py` builds the active
+blueprint's graph once when the app starts and logs at CRITICAL if it does not
+build. `GET /health` reports the outcome as `agentic_engine` (`ok`, `failed`,
+`pending`, `disabled`), so a broken deploy is visible before the first turn.
 
 ### 4. Service / Content Library
 
 #### Recommendation Engine
-**Role:** Retained as the content/patterns library and the legacy fallback engine.
+**Role:** Retained as the content/patterns library and the legacy engine
+(`USE_AGENTIC_ENGINE=False`, or `LEGACY_FALLBACK_ENABLED=True` when the graph
+cannot serve a turn).
 The agentic nodes delegate to it for theme prompts, response formatting, synthetic
 injection patterns, severity normalization, and AI Defense block copy, keeping a
 single source of truth.
 
 **Key Functions:**
-- `process_message()` - Legacy single-call entry point (fallback path)
-- `_generate_recommendation()` - AI provider call (fallback path)
+- `process_message()` - Legacy single-call entry point (legacy engine only)
+- `_generate_recommendation()` - AI provider call (legacy engine only)
 - `_format_recommendation()` - Response formatting, including the theme's EMERGENCY banner (reused by the `synthesizer` node)
 
 #### Clarifying Questions Service
@@ -317,6 +333,12 @@ single source of truth.
 - **File Handler**: Rotated JSON logs
 - **Database Handler**: Structured storage
 - **Console Handler**: Real-time monitoring
+- **Splunk HEC forwarders** (`backend/hec/`): every event is fanned out to each
+  enabled HEC destination, into that destination's index. An optional per-theme
+  index map (a destination's **Index by theme** setting, or
+  `HEC_THEME_INDEX_MAP`) sends the events of the themes it names to another
+  index; batches are split by index before they are sent. See
+  `docs/hec-routing.md`.
 
 ### 6. Data Layer
 

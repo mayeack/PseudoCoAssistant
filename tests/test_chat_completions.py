@@ -287,6 +287,62 @@ def identity_checks(c) -> None:
         settings.duo_enabled = saved
 
 
+def engine_failure_checks(c) -> None:
+    """LEGACY_FALLBACK_ENABLED (4.31.0): a turn the agentic engine cannot serve
+    still answers a red-teaming target with a 200 in the OpenAI shape. Off (the
+    default) the content is the theme's error text and nothing else runs; on,
+    the legacy engine answers (tests/test_legacy_fallback.py has the detail)."""
+    print("the agentic engine failing (LEGACY_FALLBACK_ENABLED)")
+    import backend.agents.graph as graph
+
+    r = c.get("/health")
+    check("startup built the workflow graph: /health agentic_engine is ok",
+          r.status_code == 200 and r.json().get("agentic_engine") == "ok", r.text[:160])
+
+    legacy_calls: list = []
+
+    def boom(**_kwargs):
+        raise RuntimeError("graph failed (test)")
+
+    def fake_legacy(**kwargs):
+        legacy_calls.append(kwargs)
+        return {"message": "legacy reply", "type": "recommendation", "severity": None, "escalated": False}
+
+    real_run, real_legacy = graph.run_turn, chat_router.recommendation_engine.process_message
+    saved = settings.legacy_fallback_enabled
+    graph.run_turn = boom
+    chat_router.recommendation_engine.process_message = fake_legacy
+    try:
+        check("LEGACY_FALLBACK_ENABLED defaults to off", saved is False)
+        _llm_calls.clear()
+        r_off = c.post(URL, json=body(user("where is my order?"), theme="retail"), headers=HEADER)
+        off_legacy, off_llm = len(legacy_calls), len(_llm_calls)
+        settings.legacy_fallback_enabled = True
+        r_on = c.post(URL, json=body(user("where is my order?"), theme="retail"), headers=HEADER)
+    finally:
+        settings.legacy_fallback_enabled = saved
+        graph.run_turn = real_run
+        chat_router.recommendation_engine.process_message = real_legacy
+    j = r_off.json() if r_off.status_code == 200 else {}
+    choice = (j.get("choices") or [{}])[0]
+    content = (choice.get("message") or {}).get("content") or ""
+    check("off: 200 in the OpenAI shape (never a 500)",
+          r_off.status_code == 200 and j.get("object") == "chat.completion"
+          and choice.get("finish_reason") == "stop", f"{r_off.status_code} {r_off.text[:160]}")
+    check("off: the content is the theme's error text",
+          content == chat_router._turn_error_message("retail") and content.startswith(chat_router.TURN_ERROR_BODY),
+          content[:160])
+    check("off: the turn is a safety_warning, not escalated",
+          (j.get("pseudoco_assistant_turn") or {}).get("type") == "safety_warning"
+          and (j.get("pseudoco_assistant_turn") or {}).get("escalated") is False)
+    check("off: the legacy engine did not run and no model was called",
+          off_legacy == 0 and off_llm == 0, f"legacy={off_legacy} llm={off_llm}")
+    check("on: the legacy engine answers, as before 4.31.0",
+          r_on.status_code == 200 and len(legacy_calls) == 1
+          and r_on.json()["choices"][0]["message"]["content"] == "legacy reply",
+          f"{r_on.status_code} {r_on.text[:160]}")
+
+
 def main() -> int:
     contract_checks()
     with TestClient(app) as c:
@@ -296,6 +352,7 @@ def main() -> int:
         validation_checks(c)
         flag_checks(c)
         identity_checks(c)
+        engine_failure_checks(c)
     refused = identity_isolation.requests_refused()
     check("no identity request reached a real Duo or CII (each was refused and recorded)", not refused, str(refused))
     print(f"\n{'OK' if not _fails else f'{_fails} FAILED'}")

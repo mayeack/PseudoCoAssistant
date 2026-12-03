@@ -389,6 +389,23 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   the LangChain instrumentation). `venv.py39.bak/` is the old 3.9 venv.
 - Secrets live only in `.env` + `medadvice.db` (both gitignored). Never commit them.
 
+## Engine dispatch and HEC routing (4.31.0)
+- **[2026-12-02] A failed agentic turn no longer re-runs through the legacy engine.**
+  `LEGACY_FALLBACK_ENABLED` is off by default: `_dispatch_chat_turn` / `_turn_event_stream`
+  return `_agentic_failure_result` (error text, one `error` event, no model call). The stream
+  path must END WITH A NORMAL `final` EVENT, never raise: `chat.js` replays a failed stream
+  against `/api/chat/message` and doubles the turn. A new `_turn_kwargs` key the graph does
+  not take now fails every turn, so check `agentic_engine` on `GET /health` after a deploy.
+- **[2026-12-02] `HEC_THEME_INDEX_MAP` is folded in by `HECRuntime.start()` only.** Do not
+  read it in `HECForwarder` or `index_for`: PatchBot builds its own `HECForwarder` and would
+  be re-routed out of its index. Routing keys on the event's top-level `theme`; audit and
+  escalation events have none, so they stay in the destination's index.
+- **[2026-12-02] HEC drops the rest of a request at the first refused event** ("Incorrect
+  index", 400). Keep `_split_by_index` in the consume loop when touching the batch path.
+- **[2026-12-02] A suite with DB-row checks must not depend on `LOG_TO_DATABASE`.**
+  `test_identity_sessions.py` failed two audit-row checks under the documented
+  `LOG_TO_DATABASE=false`; it now sets `governance_logger.db_logging = True` for its temp DB.
+
 ## NVIDIA stack (provider=nvidia, NeMo/NemoClaw toggles, blueprints) — 2026-09
 - **A local NIM on the A10G needs three knobs** (`/etc/pseudoco-assistant-nim.env`, all
   overridable when bootstrapping): `NIM_MAX_NUM_SEQS=8` (Nemotron Nano's hybrid-
