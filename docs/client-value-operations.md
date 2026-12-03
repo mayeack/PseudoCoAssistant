@@ -50,6 +50,8 @@ A client group that already exists is used only while its status is Active. Duo 
 
 Everything it adds goes into a ledger at `~/.pseudoco-lab5/clientvalue/client-groups-ledger.json`. Use `--remove` to see the rollback and `--remove --apply` to run it. The rollback removes exactly the ledger's memberships. It deletes a group only if the script created it and the group has no members left.
 
+The hidden `--clients` and `--personas` options take other files, for the tests. With `--apply`, also `--remove --apply`, the run is refused before the Keychain or Duo is touched, with exit 2 and `RESULT: <mode>: refused`, if the clients file names a Duo group that is not in `clients.json` or the personas file names a username that is not in `client_personas.json`. A subset is accepted. A dry run takes any file.
+
 ### setup_stream.py
 
 This script does four things:
@@ -69,9 +71,9 @@ This script handles seven LLM evaluators (judge model Claude Haiku 4.5) and six 
 - **`client_topic`**: categorical. It is added only with `--include-categorical`.
 - **SLM presets**: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.
 
-The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain `--apply` also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as `move       financial_information: version <old> -> <new>` (`would move` in a dry run). The run reads the stream back and reports a FAIL if an entry is still on another version. `Every evaluator is already enabled on 'Client Value', at the wanted version.` is printed only when nothing is missing or out of date.
+The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain `--apply` also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as `move       financial_information: version <old> -> <new>` (`would move` in a dry run). A dry run with `--new-version` does not create the new versions, so it prints `would move <name>: version <current> -> (new version)` for each evaluator on the stream. The run reads the stream back and reports a FAIL if an entry is still on another version. It checks `scorer_version_id` and, when the server returns it, `scorer_version.id`. `Every evaluator is already enabled on 'Client Value', at the wanted version.` is printed only when nothing is missing or out of date.
 
-Entries already on the stream are written back exactly as read. Only a moved entry's version changes. Only the Client Value stream's settings are written.
+Entries already on the stream are written back exactly as read, except a moved entry. The server returns each entry with `scorer_version` and `chainpoll_template`, its copy of the pinned version and that version's prompt. A moved entry is sent with the new `scorer_version_id` and without those two keys, so the server takes the new version and its prompt. Every other key is sent as read. An entry whose `scorer_version.id` names another version than its `scorer_version_id` is moved too. Only the Client Value stream's settings are written.
 
 To roll back, run `--disable --apply`. It takes these evaluators off the stream and keeps the evaluators themselves.
 
@@ -91,7 +93,7 @@ The server leaves disabled bindings out of an evaluation, so the probes run agai
 2. It is bound to the probe stream (enabled) and to Client Value (disabled).
 3. It is probed with the fixtures in `controls.json`: at least one must-match and two must-not-match.
 
-The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled, and disables an unchanged Control's enabled binding. The RESULT line names every Control left disabled on Client Value, also when a run stops half-way. For example:
+The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled, and disables an unchanged Control's enabled binding. The RESULT line names every Control left disabled on Client Value, also when a run stops half-way. Before its first change, the run counts every Control whose Client Value binding is missing or disabled, and a Control leaves that list only when its probes pass. So a stopped run also names a binding that an earlier run left disabled. For example:
 
 ```
 RESULT: push: 1 failed; left disabled on Client Value: PseudoCoAssistant-steer-financial-figures
@@ -99,7 +101,7 @@ RESULT: push: 1 failed; left disabled on Client Value: PseudoCoAssistant-steer-f
 
 A re-run whose probes pass enables them.
 
-`--definitions FILE` takes another definitions file. It is refused before any request, with exit 2 and `RESULT: <mode>: refused`, unless every Control in it is one of the five and its project, Agent stream, probe stream, agent name and target type equal the committed `controls.json`. A file with a subset of the five is accepted. For example:
+`--definitions FILE` takes another definitions file. It is refused before any request, with exit 2 and `RESULT: <mode>: refused`, unless every Control in it is one of the five and its project, Agent stream, probe stream, agent name and target type equal the committed `controls.json`. Each Control also needs a `data` with a scope (its stages), a condition and an action (its decision), and a non-empty `probes` list. A file with a subset of the five is accepted. For example:
 
 ```
 push_controls: --definitions FILE refused: agent_stream 'MedAdvice' is not the committed 'Client Value'
@@ -112,6 +114,20 @@ To roll back:
 - `--delete --apply` removes the bindings, deletes the five Controls, and deletes the probe stream if no other Control is bound to it.
 
 No other Control is ever touched.
+
+#### The two figures patterns
+
+The two output Controls each use their own regex pattern, from `scripts/clientvalue/cvsetup/figures.py`. Both are RE2 with the flag `IGNORECASE`.
+
+- **Restricted pattern**, used only by `PseudoCoAssistant-block-restricted-financial`, together with a Restricted - Financial file in the turn. It puts recall first. It matches any percentage, points or basis-points value (`3%`, `5.5 percent`, `37 pct`, `0.9 points`, `30 bps`), any decimal number, any thousands-separated number, any number next to a currency symbol, currency code or minor unit (`11.5 cents`, `45p`), and any number followed by a magnitude (`9.7m`, `1.2bn`, `3 million`). It needs no finance word. It never matches a bare integer, so years, FY27, Q3, `12 working days`, `28 files`, `20 November 2026`, telephone numbers and file names stay clear. Accepted: with a Restricted - Financial file in the turn, an answer with a dotted date (`12.01.2027`), a section number, a version number, a pack size (`1.5 l`) or a completion percentage (`80% complete`) is withheld too.
+- **Steer pattern**, used only by `PseudoCoAssistant-steer-financial-figures`. It puts precision first. It matches a currency amount, a money-scale unit, a percentage or points with a decimal point (`5.5%`, `5.5 percent`, `5.5 per cent`, `5.5 pct`, `5.5 pc`, `0.9 points`), signed points, a percentage next to a finance word, a figure after a finance word, and a table cell that holds only a decimal. It leaves alone a dotted date (`12.01.2027`), a clock time before a day (`10.30 on Monday`), distance and duration units (`per 12.5 miles`, `1.5 years`), a volume count (`2,400,000 cases`) and a pack size (`1.5-litre`).
+
+Accepted for the steer pattern:
+
+- It misses some figures: an integer percentage several words from its finance word or with none (`The walk-away floor for <retailer> is 3%.`), a bare decimal with no finance word next to it (`UK & Ireland: 650.4`), and a figure written in words. Such an answer is delivered as written. Catching it is the job of the `financial_information` evaluator and the Splunk detection.
+- It matches some ambiguous text, such as a percentage followed by "of" and up to two words before a finance word (`70% of shoppers notice price changes`). Such an answer is rewritten without the figure.
+
+The tests pin each of these, and check that the restricted pattern matches everything the steer pattern matches.
 
 ### drive_scenarios.py
 
@@ -187,12 +203,13 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 `tests/test_clientvalue_setup.py` uses fake transports and checks the following:
 
 - The definitions are well-formed and match what `build_definitions.py` generates.
-- The figures pattern passes the regex corpora.
+- Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches.
 - A dry run changes nothing.
 - `--apply` sends the expected requests in order.
-- A failed probe leaves the binding disabled, and the RESULT line names it.
-- A foreign `--definitions` file is refused before any request.
-- Entries already on the stream keep every key, and `--new-version` moves the stream to the new versions.
+- A failed probe leaves the binding disabled, and the RESULT line names it. A stopped run names every binding left disabled, also one it never reached.
+- A foreign or malformed `--definitions` file is refused before any request.
+- `--clients` and `--personas` files outside the committed groups and identities are refused with `--apply` before any call.
+- Entries already on the stream keep every key, and `--new-version` moves the stream to the new versions. A moved entry is sent without the old `scorer_version` and `chainpoll_template`, and a dry run with `--new-version` prints a `would move` line per evaluator.
 - An existing Duo group that is not Active gets no member.
 - Every scenario question classifies as its family expects with the app's own rules, and the app's retrieval reads no Restricted - Financial file for a family that expects an answer.
 - A timed-out turn is an ERROR row, and an app that is not running stops the run in preflight.
