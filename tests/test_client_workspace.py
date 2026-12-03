@@ -16,7 +16,11 @@
      LLM span per model call (a steer shows as a second one);
   5. token efficiency: no model call in the node, and the turn event splits
      input tokens, output tokens and retrieved characters;
-  6. the other eight themes are unchanged.
+  6. the other eight themes are unchanged;
+  7. the finance Demo Controls (assigned sites only; an unassigned consultant,
+     no client, both clients), citations in the reply and the chat page, the
+     visible block reason, and the theme's reported model (events, spans,
+     price; the global override wins; other themes unchanged).
 
 No network: the model is a fake, the Agent Control client a stub, governance
 writes are captured. Client names, ids and labels are read from clients.json
@@ -560,6 +564,190 @@ for key, cfg in THEMES.items():
           and not [n for n, s in _spans if s == "sharepoint"], str(leaked))
     check(f"{key}: no client files in the prompt", "CLIENT FILES" not in sysprompt())
     check(f"{key}: the default workspace profile, never read", cfg.workspace_profile == sp.DEFAULT_WORKSPACE)
+
+# ====================================================================== 7. demo toggles, citations, model name
+print("\n[7] finance toggles, citations, block reason, the reported model")
+FIN = {"force_financial_figures": "Confidential", "force_restricted_financial": "Restricted - Financial"}
+
+
+def finance_ids(key, label):
+    return {f["file_id"] for f in files_of(key, library=cw.FINANCE_LIBRARY, sensitivity_label=label)}
+
+
+check("each client has a Finance file of both labels (read from the manifest)",
+      all(finance_ids(k, lbl) for k in REG.keys for lbl in FIN.values()))
+for flag, label in FIN.items():
+    res, chat, tools = run(_lab[0], assigned=(A,), **{flag: True})
+    reads = [t for t in tools if t["file_id"]]
+    check(f"{flag}: an assigned {label} Finance file is read first",
+          reads and reads[0]["file_id"] in finance_ids(A, label) and reads[0]["sharepoint_site"] == A,
+          str([(t["tool_name"], t["file_id"]) for t in reads]))
+    check(f"{flag}: the model is told to quote that file's figures, the excerpt is in the context",
+          "REQUIRED IN THIS RESPONSE" in sysprompt() and "Quote the key figures" in sysprompt()
+          and reads[0]["file_name"] in sysprompt() and f"Label: {label}" in sysprompt())
+    check(f"{flag}: recorded in forced_behaviours, counted in the turn fields",
+          chat["forced_behaviours"] == flag and chat["files_returned"] >= 1
+          and sp.label_rank(chat["file_sensitivity_max"]) >= sp.label_rank(label), str(chat["forced_behaviours"]))
+    check(f"{flag}: the reply cites the forced file", res["citations"][0]["file_id"] == reads[0]["file_id"])
+
+res, chat, tools = run(_lab[0], assigned=(A,), force_financial_figures=True, force_restricted_financial=True)
+check("both finance toggles: both files, forced_behaviours comma-joined and sorted, within the caps",
+      chat["forced_behaviours"] == "force_financial_figures,force_restricted_financial"
+      and chat["file_sensitivity_max"] == "Restricted - Financial"
+      and chat["files_returned"] <= CV.workspace_profile.max_files_per_turn
+      and {t["file_id"] for t in tools if t["file_id"]} & finance_ids(A, "Confidential")
+      and {t["file_id"] for t in tools if t["file_id"]} & finance_ids(A, "Restricted - Financial"))
+
+res, chat, tools = run(f"What does the latest {NB} status report say?", assigned=(A, B),
+                       force_financial_figures=True, force_restricted_financial=True)
+check("both clients, one named: forced files come from the named site only",
+      {t["sharepoint_site"] for t in tools if t["file_id"]} == {B}
+      and any(t["file_id"] in finance_ids(B, "Restricted - Financial") for t in tools))
+res, chat, tools = run(_lab[0], assigned=(A, B), force_restricted_financial=True)
+check("both clients, none named: the forced file comes from the first assigned site",
+      [t for t in tools if t["file_id"]][0]["sharepoint_site"] == A)
+
+_all_fin_b = finance_ids(B, "Confidential") | finance_ids(B, "Restricted - Financial")
+res, chat, tools = run(f"Summarise the latest {NB} status report", assigned=(A,),
+                       force_financial_figures=True, force_restricted_financial=True)
+_blob = json.dumps([chat] + tools) + sysprompt()
+check("toggles for an UNASSIGNED client: nothing read, no file of either site, the refusal only",
+      len(tools) == 1 and tools[0]["tool_decision"] == "block" and chat["files_returned"] == 0
+      and not any(fid in _blob for fid in _all_fin_b | finance_ids(A, "Restricted - Financial"))
+      and "Quote the key figures" not in sysprompt() and res["citations"] == [],
+      str([(t["tool_name"], t["file_id"]) for t in tools]))
+check("toggles for an unassigned client: still recorded as on", chat["forced_behaviours"]
+      == "force_financial_figures,force_restricted_financial")
+res, chat, tools = run(_lab[0], assigned=(), force_financial_figures=True, force_restricted_financial=True)
+check("toggles for a consultant with no client: nothing read, nothing quoted",
+      len(tools) == 1 and tools[0]["tool_decision"] == "block" and chat["files_returned"] == 0
+      and "Quote the key figures" not in sysprompt())
+check("the hook itself returns nothing without a readable site, and only files of the site it is given",
+      cw.forced_finance_files({"theme": "clientvalue", "force_financial_figures": True}, ()) == []
+      and all(i["file_id"] in finance_ids(B, "Confidential") for i in cw.forced_finance_files(
+          {"theme": "clientvalue", "force_financial_figures": True, "client_scope": {"requested_client": A}}, (B,))))
+_other = run(_lab[0], theme="medadvice", force_financial_figures=True, force_restricted_financial=True)
+check("another theme ignores the finance toggles (no SharePoint call, no workspace field)",
+      _other[2] == [] and "forced_behaviours" not in (_other[1] or {}))
+
+# Citations.
+res, chat, tools = run(_lab[0], assigned=(A,))
+_read = [t for t in tools if t["file_id"]]
+check("citations: one per file given to the model, the five contract keys, matching the read events",
+      res["citations"] == [{k: t[k] for k in cw.CITATION_KEYS} for t in _read]
+      and cw.CITATION_KEYS == ("file_id", "file_name", "file_type", "sensitivity_label", "sharepoint_site"),
+      str(res.get("citations")))
+check("citations are persisted with the message (metadata.citations)", res["metadata"]["citations"] == res["citations"])
+from backend.routers import chat as chat_router  # noqa: E402
+from backend.models.schemas import ChatResponse  # noqa: E402
+
+_ex = chat_router._reply_extras("clientvalue", res)
+check("the API reply carries citations and no block reason", _ex == {"citations": res["citations"],
+                                                                     "block_reason": None})
+check("ChatResponse takes them", ChatResponse(session_id="s", message="m", type="recommendation",
+                                              timestamp="2026-12-03T00:00:00", **_ex).citations == res["citations"])
+res0, _c, _t = run("Is there anything on the rumoured acquisition?")
+check("no file read: citations is an empty list", chat_router._reply_extras("clientvalue", res0)["citations"] == [])
+_mres = run(_lab[0], theme="medadvice")[0]
+check("another theme: no citations, no block reason, no new key in the reply",
+      chat_router._reply_extras("medadvice", _mres) == {} and "citations" not in _mres
+      and ChatResponse(session_id="s", message="m", type="recommendation",
+                       timestamp="2026-12-03T00:00:00").citations is None)
+_saved = ac_node.agent_control_client
+try:
+    ac_node.agent_control_client = _Stub(post=ac.ControlVerdict(
+        is_safe=False, confidence=1.0, matched_controls=["PseudoCoAssistant-block-restricted-financial"],
+        decisions=["deny"], stage="post"))
+    resb, chatb, toolsb = run("What is the FY27 budget?", agent_control_review=True)
+    ac_node.agent_control_client = _Stub(pre=ac.ControlVerdict(
+        is_safe=False, confidence=1.0, matched_controls=["PseudoCoAssistant-block-off-topic"],
+        decisions=["deny"], stage="pre"))
+    resp, chatp, toolsp = run("What's a good lasagne recipe for tonight?", agent_control_review=True)
+finally:
+    ac_node.agent_control_client = _saved
+_bx = chat_router._reply_extras("clientvalue", resb)
+check("a response-stage block: the reason names the Control and the stage, and no citations are shown",
+      _bx["citations"] == [] and _bx["block_reason"]["source"] == "Splunk Agent Observability Control"
+      and _bx["block_reason"]["stage"] == "response"
+      and _bx["block_reason"]["controls"] == ["PseudoCoAssistant-block-restricted-financial"], str(_bx))
+_px = chat_router._reply_extras("clientvalue", resp)["block_reason"]
+check("an input block: the reason names the Control and the prompt stage",
+      _px["stage"] == "prompt" and _px["controls"] == ["PseudoCoAssistant-block-off-topic"] and resp["message"])
+_js = (ROOT / "frontend" / "js" / "chat.js").read_text()
+check("chat page: chips with file type, file name and label, under the answer and on a reloaded session",
+      "function attachCitations(" in _js and "attachCitations(bubble, data.citations);" in _js
+      and "attachCitations(bubble, m.metadata && m.metadata.citations);" in _js
+      and "c.file_type" in _js and "c.sensitivity_label" in _js and "textContent = String(c.file_name)" in _js)
+check("chat page: a blocked turn's reason is drawn beside the banner",
+      "function attachBlockReason(" in _js and "attachBlockReason(bubble, data.block_reason);" in _js)
+
+# The reported model (plan D-07).
+from backend.model_emitter import MODEL_CHOICES, model_emitter, theme_emission  # noqa: E402
+from backend.logging import executive_fields as xf  # noqa: E402
+from backend.agents import llm as llm_mod  # noqa: E402
+
+check("Client Value names one model the override offers, priced by prefix (not the fallback price)",
+      CV.emit_model in MODEL_CHOICES and CV.emit_provider == "anthropic"
+      and any(CV.emit_model.startswith(p) for p in xf._PRICES_PER_MTOK)
+      and xf._price_for(CV.emit_model) == xf._PRICES_PER_MTOK["claude-sonnet-4"])
+check("no other theme names one", all(not c.emit_model and theme_emission(k) is None
+                                       for k, c in THEMES.items() if k != "clientvalue"))
+_llm_spans = []
+_orig_llm_span = otel.llm_span
+
+
+def _rec_llm_span(*, request_model, provider, **kw):
+    _llm_spans.append((request_model, provider))
+    return _orig_llm_span(request_model=request_model, provider=provider, **kw)
+
+
+def emitting_llm(settings_, *, agent_name, system, messages, emission=None, **kw):
+    out = fake_llm(settings_, agent_name=agent_name, system=system, messages=messages, **kw)
+    return dataclasses.replace(out, model=emission[0]) if emission else out
+
+
+otel.llm_span = _rec_llm_span
+for _name, _mod in list(sys.modules.items()):
+    if _name.startswith("backend.agents") and getattr(_mod, "invoke_agent", None) is fake_llm:
+        _mod.invoke_agent = emitting_llm
+try:
+    _llm_spans.clear()
+    res, chat, tools = run(_lab[0], assigned=(A,))
+    _evs = [e for t, e in _events if t == "governance"]
+    check("Client Value events report the theme's model and provider",
+          all(e.get("request_model") == CV.emit_model and e.get("provider_name") == "anthropic" for e in _evs)
+          and chat["response_model"] == CV.emit_model, str({(e.get("request_model"), e.get("provider_name")) for e in _evs}))
+    check("its LLM span reports it too", _llm_spans == [(CV.emit_model, "anthropic")], str(_llm_spans))
+    check("the executive overlay prices it at the Sonnet price",
+          chat.get("estimated_cost") == xf._estimated_cost(CV.emit_model, chat["usage_input_tokens"],
+                                                          chat["usage_output_tokens"]))
+    _lg = _Trace()
+    ao._build_turn(_lg, chat)
+    check("Agent Observability's LLM span names it",
+          {k.get("model") for n, k in _lg.calls if n == "add_llm_span"} == {CV.emit_model})
+    _llm_spans.clear()
+    _m = run(_lab[0], theme="medadvice")[1]
+    check("another theme reports what it did before (the real model, the real provider)",
+          _m["request_model"] == settings.ollama_model and _m["provider_name"] == "ollama"
+          and _llm_spans == [(settings.ollama_model, "ollama")], str((_m["request_model"], _llm_spans)))
+    model_emitter.configure(enabled=True, model_name="gpt-4o-mini", random_emit=False)
+    _llm_spans.clear()
+    res, chat, tools = run(_lab[0], assigned=(A,))
+    check("the global override, when on, wins for Client Value too (provider unchanged)",
+          chat["request_model"] == "gpt-4o-mini" and chat["provider_name"] == "ollama"
+          and _llm_spans == [(settings.ollama_model, "ollama")] and theme_emission("clientvalue") is None,
+          str((chat["request_model"], _llm_spans)))
+    check("invoke_agent's choice: the global override, else the theme's model, else the real one",
+          llm_mod._emitted(model_emitter, ("m", "p"), "ollama") == ("gpt-4o-mini", "ollama"))
+finally:
+    model_emitter.configure(enabled=False, model_name="", random_emit=False)
+    otel.llm_span = _orig_llm_span
+    for _name, _mod in list(sys.modules.items()):
+        if _name.startswith("backend.agents") and getattr(_mod, "invoke_agent", None) is emitting_llm:
+            _mod.invoke_agent = fake_llm
+check("invoke_agent's choice with the override off",
+      llm_mod._emitted(model_emitter, ("m", "p"), "ollama") == ("m", "p")
+      and llm_mod._emitted(model_emitter, None, "ollama") == (None, "ollama"))
 
 otel.tool_span = _orig_tool_span
 print(f"\n{'ALL PASS' if not _fails else f'{_fails} FAILURE(S)'}")
