@@ -621,6 +621,27 @@ check("Duo: a missing identity is a FAIL and is not created",
       rc == 1 and "FAIL" in text and not duo2.by_name(CAST[0]["username"])
       and not any(pth == "/admin/v1/users" for _, _, pth in duo2.mutations()))
 
+# A client group that already exists is used only while its status is Active:
+# members of a Bypass group skip MFA, members of a Disabled group cannot sign in.
+for status in ("Bypass", "disabled"):
+    duo3 = GroupDuo(lab5_fakes.Clock(1.8e9))
+    for p in CAST:
+        duo3.add_user(p["username"])
+    odd = REGISTRY[0]["duo_group"]
+    duo3.add_group(odd)["status"] = status
+    odd_id = duo3.group(odd)["group_id"]
+    rc, text = duo_run(duo3, [], root=f"duo3-{status}")
+    check(f"Duo dry run: an existing {status} group is a FAIL naming its status",
+          rc == 1 and re.search(rf"FAIL\s+{re.escape(odd)}\s+.*status {status.lower()}", text, re.IGNORECASE)
+          and not duo3.mutations(), text[-400:])
+    rc, text = duo_run(duo3, ["--apply"], root=f"duo3-{status}")
+    in_odd = [u["username"] for u in duo3.users.values() if any(g["group_id"] == odd_id for g in u["groups"])]
+    check(f"Duo --apply: nobody is added to an existing {status} group; the other groups are provisioned",
+          rc == 1 and not in_odd and duo3.group(odd)["status"] == status
+          and all(REGISTRY[1]["duo_group"] in {g["name"] for g in duo3.by_name(p["username"])["groups"]}
+                  for p in CAST if REGISTRY[1]["key"] in p["clients"]),
+          f"rc={rc} in_odd={in_odd} " + text[-300:])
+
 # ============================================================================ 5. scenarios
 print("--- 5. drive_scenarios")
 check("scenarios.json is valid against clients.json and the personas",

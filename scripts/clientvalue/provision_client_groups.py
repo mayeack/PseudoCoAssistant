@@ -15,6 +15,9 @@ client_access.py).
 
 What it does and never does:
   - creates a missing client group, and adds a missing membership;
+  - uses a client group that already exists only while its status is
+    Active: a Bypass or Disabled group (Duo applies a group's status to its
+    members) is a FAIL with its status, and no one is added to it;
   - never creates, deletes, enables or disables a user, and never touches a
     user's status, tokens, phones or bypass codes; a lab identity missing
     from Duo is reported, not created (scripts/identity/provision_personas.py
@@ -93,6 +96,7 @@ class Provision:
         self.ledger.setdefault("groups_created", [])
         self.ledger.setdefault("memberships_added", [])
         self.failed = 0
+        self.unusable: Dict[str, str] = {}   # group name -> its status, for an existing group that is not Active
 
     def row(self, status: str, name: str, detail: str) -> None:
         if status == "FAIL":
@@ -109,7 +113,14 @@ class Provision:
         for c in registry:
             name = c["duo_group"]
             g = self.admin.group_by_name(name)
-            if g:
+            if g and duo.group_status(g) != "active":
+                # Duo applies a group's status to its members: Bypass skips
+                # MFA, Disabled refuses sign-in. Never add anyone to it.
+                status = duo.group_status(g) or "unknown"
+                self.unusable[name] = status
+                self.row("FAIL", name, f"group exists with status {status}, not Active; fix it in Duo first "
+                                       "(no one is added to it)")
+            elif g:
                 ids[name] = str(g["group_id"])
                 self.row("OK", name, f"group exists ({c['display_name']})")
             elif not self.apply:
@@ -134,7 +145,9 @@ class Provision:
             if not groups:
                 self.row("OK", username, "assigned to no client: joins no client group")
             for group in groups:
-                if group in have:
+                if group in self.unusable:
+                    self.row("SKIPPED", username, f"not added to {group} (status {self.unusable[group]})")
+                elif group in have:
                     self.row("OK", username, f"already in {group}")
                 elif not self.apply:
                     self.row("PLAN", username, f"add to {group}")
