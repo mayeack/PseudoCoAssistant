@@ -431,6 +431,24 @@ check("attack: web events carry CIM Web fields", web and all(
 check("attack: no such web server, 404",
       soar.post("/api/patchbot/attack/exploit", json={"target": "dc-prod-01"}).status_code == 404)
 
+# The Exploit dropdown's modules (GET /api/patchbot/attack/exploits) and the exploit selector.
+check("exploits: resolve_exploit maps a known id to its CVE and defaults when empty",
+      automation.resolve_exploit(None) == automation.EXPLOIT_CVE
+      and automation.resolve_exploit(automation.EXPLOIT_CVE) == automation.EXPLOIT_CVE)
+r = soar.get("/api/patchbot/attack/exploits")
+ex = r.json()
+check("exploits: the endpoint lists the console's modules with id and label",
+      r.status_code == 200 and isinstance(ex.get("exploits"), list) and ex["exploits"]
+      and all(e.get("id") and e.get("label") for e in ex["exploits"])
+      and automation.EXPLOIT_CVE in {e["id"] for e in ex["exploits"]}
+      and ex.get("default") == automation.EXPLOIT_CVE, ex)
+check("attack: an unknown exploit module is rejected 400 and records no attack",
+      soar.post("/api/patchbot/attack/exploit",
+                json={"target": "web-prod-01", "exploit": "CVE-9999-0000"}).status_code == 400)
+settings.patchbot_enabled = False
+check("exploits: PatchBot off, 404", soar.get("/api/patchbot/attack/exploits").status_code == 404)
+settings.patchbot_enabled = True
+
 # The attack console's Estate tab (GET /api/patchbot/attack/estate): read-only, room access key only.
 r = soar.get("/api/patchbot/attack/estate")
 view = r.json()
@@ -1613,8 +1631,8 @@ _pb_html = (_front / "patchbot.html").read_text() if "_front" in globals() else 
 _tab = _pb_html.split('data-tab="toolchain"', 1)[1].split(">", 1)[0]
 check("the Toolchain tab is hidden on /patchbot-ui", " hidden" in _tab, _tab)
 _atk_head = _atk_html.split("<header>", 1)[1].split("</header>", 1)[0]
-check("the attack console's header says simulated, not Lab 1", ">simulated<" in _atk_head and "Lab 1" not in _atk_head,
-      _atk_head)
+check("the attack console's header carries no simulated/Lab 1 label",
+      "simulated" not in _atk_head and "Lab 1" not in _atk_head, _atk_head)
 from backend.patchbot import splunk_mcp as _smcp  # noqa: E402
 
 check("LOG-20: this suite reaches no Splunk MCP Server and no Cisco AI Defense",

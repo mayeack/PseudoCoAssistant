@@ -75,24 +75,24 @@
 </style>
 </head>
 <body>
-<header><b>PseudoCo Assistant · <span>Attack console</span></b><span class="dim note">simulated</span></header>
+<header><b>PseudoCo Assistant · <span>Attack console</span></b></header>
 <main>
   <nav class="tabs" role="tablist" aria-label="Attack console views">
     <button type="button" role="tab" id="tab-attack" aria-controls="panel-attack" aria-selected="true">Attack</button>
-    <button type="button" role="tab" id="tab-estate" aria-controls="panel-estate" aria-selected="false" tabindex="-1">Estate</button>
+    <button type="button" role="tab" id="tab-estate" aria-controls="panel-estate" aria-selected="false" tabindex="-1">Targets</button>
   </nav>
 
   <div class="panel" id="panel-attack" role="tabpanel" aria-labelledby="tab-attack">
     <section>
       <h1>You are the attacker</h1>
-      <p>Send a known exploit for Apache HTTP Server path traversal (CVE-2021-41773) to a PseudoCo web server
-         from an outside address. A vulnerable server answers; a patched one refuses. Splunk sees every request.</p>
     </section>
     <section class="card">
       <div class="row">
+        <label for="exploit">Exploit</label>
+        <select id="exploit"><option value="">Loading…</option></select>
         <label for="target">Target</label>
         <select id="target"><option value="web-prod-01">web-prod-01 (internet-facing)</option></select>
-        <button type="button" class="go" id="launch">Launch the exploit</button>
+        <button type="button" class="go" id="launch">Launch</button>
       </div>
     </section>
     <section class="card"><div class="term" id="term" aria-live="polite"><span class="dim">Waiting. Choose the target and launch the exploit.</span></div></section>
@@ -100,10 +100,7 @@
 
   <div class="panel" id="panel-estate" role="tabpanel" aria-labelledby="tab-estate" hidden>
     <section>
-      <h1>The estate</h1>
-      <p>Every server in the shared PatchBot estate, read live: what is still unpatched, what is reachable from
-         the internet, and what this console has exploited. A patch from PatchBot or the Change Board shows up
-         here within a few seconds.</p>
+      <h1>Targets</h1>
     </section>
     <section class="stats" id="stats" aria-label="Estate totals"></section>
     <section class="card">
@@ -114,12 +111,9 @@
         </table>
       </div>
     </section>
-    <section class="legend note dim">
-      <span><b class="bad">Exploited</b>: this console's exploit got an answer (read files, ran commands) since the last lab reset. Patching closes the hole; it does not undo the compromise.</span>
-      <span><b>Refused</b>: attacked, but already patched.</span>
-      <span><b class="warn">Exploitable</b>: still on the vulnerable httpd, so the exploit would work.</span>
-      <span><b class="warn">Partly patched</b>: some of the server's CVEs are fixed, others are still open.</span>
-      <span id="estateUpdated"></span>
+    <section class="note dim">
+      <span><b class="warn">Exploitable</b> means the selected exploit (Apache httpd, CVE-2021-41773) would work on that server;
+        a server's other open CVEs aren't launchable from this console.</span>
     </section>
   </div>
 
@@ -248,7 +242,6 @@
       return tr;
     });
     document.getElementById('estateRows').replaceChildren(...rows);
-    document.getElementById('estateUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString() + '; refreshes every 10 seconds.';
   }
 
   let inflight = false;
@@ -285,15 +278,35 @@
   }
   function line(text, cls) { const s = document.createElement('span'); s.className = cls || ''; s.textContent = text + '\n'; term.append(s); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Populate the Exploit dropdown from the box's modules (today just one). A failed
+  // read leaves the single built-in option, so the console still launches.
+  const exploitSel = document.getElementById('exploit');
+  (async function loadExploits() {
+    try {
+      const r = await fetch('/api/patchbot/attack/exploits', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const data = await r.json();
+      if (!r.ok || !Array.isArray(data.exploits) || !data.exploits.length) throw new Error('no exploits');
+      exploitSel.replaceChildren(...data.exploits.map((e) => {
+        const o = document.createElement('option'); o.value = e.id; o.textContent = e.label || e.id; return o;
+      }));
+    } catch (e) {
+      const o = document.createElement('option');
+      o.value = 'CVE-2021-41773'; o.textContent = 'Apache HTTP Server path traversal (CVE-2021-41773)';
+      exploitSel.replaceChildren(o);
+    }
+  })();
+
   btn.addEventListener('click', async () => {
     btn.disabled = true; term.textContent = '';
     const target = document.getElementById('target').value;
+    const exploit = exploitSel.value;
     line('$ # recon and exploit from 203.0.113.66 against ' + target, 'dim');
     let data;
     try {
       const r = await fetch('/api/patchbot/attack/exploit', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Attack-Client': clientId },
-        body: JSON.stringify({ target }) });
+        body: JSON.stringify({ target, exploit }) });
       data = await r.json();
       if (r.status === 429) { line('# ' + ((data && data.detail) || 'Slow down: launch again in a few seconds.'), 'warn'); btn.disabled = false; return; }
       if (!r.ok) throw new Error((data && data.detail) || ('HTTP ' + r.status));
