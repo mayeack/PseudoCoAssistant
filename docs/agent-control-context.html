@@ -147,6 +147,51 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <li><code>guardrail_ids</code> still names <code>galileo_agent_control</code> on a Control block.</li>
 </ul>
 <p>The names and values are a frozen contract with the TA-client-value Splunk app (its <code>docs/data-contract.md</code>). Never rename one or add a value here first.</p>
+<h2>The Client Value Controls</h2>
+<p>Since 4.35.0, <code>scripts/clientvalue/push_controls.py</code> pushes five Controls that read these facts on the Client Value stream:</p>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>Stage</th>
+<th>Fires when</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PseudoCoAssistant-block-off-topic</code></td>
+<td>pre</td>
+<td><code>context.work_relevance</code> is <code>off_topic</code></td>
+<td>deny</td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-block-unassigned-client</code></td>
+<td>pre</td>
+<td><code>context.client_access</code> is <code>not_assigned</code></td>
+<td>deny</td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-block-other-client-answer</code></td>
+<td>post</td>
+<td><code>context.unassigned_clients</code> holds a client and the answer names it</td>
+<td>deny</td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-steer-financial-figures</code></td>
+<td>post</td>
+<td>the answer states a financial figure</td>
+<td>steer</td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-block-restricted-financial</code></td>
+<td>post</td>
+<td>a figure, and <code>context.file_sensitivity_max</code> is <code>Restricted - Financial</code></td>
+<td>deny</td>
+</tr>
+</tbody>
+</table>
+<p>Retrieval scoping is the unconditional enforcement; these Controls are the visible refusal. A missing fact fails open, so every fact is sent as a non-empty string. Output leaves sit inside an and/or tree. Regex is RE2 only. When deny and steer both match, deny wins. The script probes each Control on a separate stream before it enables the binding. See <a href="client-value-operations.md">client-value-operations.md</a>.</p>
 <h2>What is not covered</h2>
 <ul>
 <li>The legacy engine (<code>LEGACY_FALLBACK_ENABLED=true</code>) writes no flat field on an allowed turn. Its Control blocks carry them, with <code>control_decision_pre=not_run</code>.</li>
