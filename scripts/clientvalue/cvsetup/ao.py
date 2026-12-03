@@ -117,9 +117,12 @@ class AO:
 
     # ------------------------------------------------------------------ views
     def views(self, pid: str, stream_id: str) -> List[Dict[str, Any]]:
+        """The project views of one stream. run_id is a filter the server is
+        asked for; the answer is filtered again here, so a view of another
+        stream is never taken for this one's."""
         body = self.api("GET", f"/projects/{pid}/views",
                         params={"component": "logstream_table", "run_id": stream_id, "visibility": "project"})
-        return [v for v in (body or []) if isinstance(v, dict)]
+        return [v for v in (body or []) if isinstance(v, dict) and str(v.get("run_id")) == str(stream_id)]
 
     def create_view(self, pid: str, body: Dict[str, Any]) -> Dict[str, Any]:
         return self.api("POST", f"/projects/{pid}/views", json=body) or {}

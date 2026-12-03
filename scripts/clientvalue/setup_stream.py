@@ -15,7 +15,9 @@ Definitions: scripts/clientvalue/definitions/stream.json. --apply, in order:
      them);
   3. copies the project view "AI Trust Lab" of the MedAdvice stream (its
      Tracing table layout) to the Client Value stream and makes it the
-     stream's default, unless a view of that name is already there;
+     stream's default, unless a view of that name is already there. Only a
+     view whose run_id is the Client Value stream's id counts as its view,
+     and set-default is only ever called on one;
   4. prints the Signals configuration to paste: the three groups to look for
      and what to ignore. The probe of 2026-12-03 did not show how to write
      it through the API, so this script does not try. It never starts a
@@ -107,7 +109,9 @@ def setup(ao, run: Run, defs: Dict[str, Any]) -> int:
             body.update({k: source.get(k) for k in VIEW_COPY_KEYS if source.get(k) is not None})
             created = ao.create_view(pid, body)
             run.line(f"copied     view {v['name']!r} from {v['source_stream']!r}")
-            if v.get("set_default") and created.get("id"):
+            if created.get("run_id") not in (None, sid):
+                run.fail(f"the copied view {v['name']!r} came back on another stream; not made a default")
+            elif v.get("set_default") and created.get("id"):
                 ao.set_default_view(pid, created["id"])
                 run.line(f"set        view {v['name']!r} as the stream's default")
         else:

@@ -72,6 +72,7 @@ class FakeAO:
         self.sabotage: set = set()
         self.error_echo: Optional[str] = None   # a path prefix answered 400 with the token echoed
         self.refuse_data: set = set()            # Control names whose PUT .../data is answered 422
+        self.views_unfiltered = False            # GET /views answers every view, whatever run_id asks
         med = self.add_stream("MedAdvice")
         # MedAdvice runs the first three presets; the rest only exist as scorers.
         self.metric[med]["scorers"] = [
@@ -154,7 +155,8 @@ class FakeAO:
                 self.metric[rest[1]] = copy.deepcopy(body)
                 return Resp(200, body)
             if rest == ["views"] and method == "GET":
-                return Resp(200, [dict(v) for v in self.views if v["run_id"] == params.get("run_id")])
+                return Resp(200, [dict(v) for v in self.views
+                                  if self.views_unfiltered or v["run_id"] == params.get("run_id")])
             if rest == ["views"] and method == "POST":
                 v = dict(body, id=f"view-{next(self._ids)}", is_default=False)
                 self.views.append(v)

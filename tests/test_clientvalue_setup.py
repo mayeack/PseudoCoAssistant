@@ -274,6 +274,43 @@ check("setup_stream: an existing entry is written back with every key it had",
       any(m == "PATCH" for m, _ in rich_fake.writes()) and rich_fake.metric[rich_cv]["scorers"] == [RICH],
       str(rich_fake.metric[rich_cv]["scorers"]))
 
+# the view list ignores run_id: only views of the Client Value stream count, and
+# set-default is never called on another stream's view
+for med_default in (True, False):
+    vf = FakeAO(PRESETS, with_stream=True)
+    vf.views_unfiltered = True
+    vf.views[0]["is_default"] = med_default
+    vf_cv = vf.sid("Client Value")
+    d, out = deps(vf)
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): exit 0",
+          setup_stream.main(["--apply"], d) == 0, out.getvalue()[-300:])
+    mine_ = [v for v in vf.views if v["run_id"] == vf_cv]
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): the view is copied to "
+          "Client Value and made its default", len(mine_) == 1 and mine_[0]["is_default"], str(vf.views))
+    defaults = [p_ for m, p_, _ in vf.requests if p_.endswith("/set-default")]
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): set-default only on "
+          "the Client Value view", defaults == [f"/ao/api/projects/proj-1/views/{mine_[0]['id']}/set-default"]
+          if mine_ else False, str(defaults))
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): MedAdvice's view unchanged",
+          vf.views[0]["is_default"] == med_default and vf.views[0]["run_id"] == vf.sid("MedAdvice"))
+
+
+class WrongRunViews(FakeAO):
+    """Answers a view create with the view placed on another stream."""
+
+    def _api(self, method, path, params, body):
+        if method == "POST" and path.endswith("/views"):
+            body = dict(body, run_id=self.sid("MedAdvice"))
+        return super()._api(method, path, params, body)
+
+
+wf = WrongRunViews(PRESETS, with_stream=True)
+wf.views[0]["is_default"] = False
+d, out = deps(wf)
+check("setup_stream: a copied view that comes back on another stream is a FAIL and never made a default",
+      setup_stream.main(["--apply"], d) == 1 and not [p_ for m, p_, _ in wf.requests if p_.endswith("/set-default")],
+      out.getvalue()[-300:])
+
 # --- push_controls
 before = fake.snapshot()
 mark = len(fake.requests)
