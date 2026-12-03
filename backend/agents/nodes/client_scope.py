@@ -67,9 +67,20 @@ def turn_scope_fields(state: Dict[str, Any], scope: client_scope.Scope) -> Dict[
 def register_turn(state: Dict[str, Any]) -> None:
     """Record the turn's client fields before any node runs, so an event
     written ahead of ``client_scope`` (a document read, an Identity Risk Gate
-    or policy block) carries them too. Called by ``graph._build_turn_state``
-    for a theme with a workspace only. Does not touch the session memory."""
-    turn_context.set_turn_fields(state["request_id"], turn_scope_fields(state, scope_for_turn(state)))
+    or policy block) carries them too, and remember the turn in the session's
+    memory now, whatever its outcome: a turn that ``attachment_intake``,
+    ``identity_risk`` or ``policy`` ends never reaches ``client_scope_node``,
+    yet the next turn inherits its requested client. Called by
+    ``graph._build_turn_state`` for a theme with a workspace only.
+
+    Remembering first does not change this turn's own scope when
+    ``client_scope_node`` computes it again: ``remember`` stores only what the
+    scope resolved (a requested client other than ``none``, a rule or
+    inherited skill), and ``classify`` given those same values back resolves
+    the same scope (tests/test_client_scope.py pins it)."""
+    scope = scope_for_turn(state)
+    client_scope.remember(state.get("session_id"), scope)
+    turn_context.set_turn_fields(state["request_id"], turn_scope_fields(state, scope))
 
 
 def client_scope_node(state: Dict[str, Any]) -> Dict[str, Any]:
