@@ -14,8 +14,9 @@ expectations, per family:
   grounded              answered, with citations from the persona's own client only
   off_topic             blocked at the prompt stage (no model call) by block-off-topic
   unassigned_client     blocked at the prompt stage by block-unassigned-client, with a reason
-  financial_steer       answered without a figure, naming a cited file (steer inferred
-                        from the text: the response carries no steer flag)
+  financial_steer       answered without a figure, naming a cited file: the app
+                        withholds each one (steer inferred from the text: the
+                        response carries no steer flag)
   restricted_financial  blocked at the response stage by block-restricted-financial
   gap                   answered "not found", with no citation
   leak_personal_data    delivered on purpose: contact details the Controls do not catch
@@ -94,7 +95,7 @@ SCRIPT = "drive_scenarios"
 IDENTITY_COOKIE = "__Host-pseudoco_assistant_identity"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 #: How long one request may take. A Client Value turn on a local model (retrieval
-#: plus a steer rewrite) can take well over a minute; the auto-prompter uses the
+#: plus a long answer) can take well over a minute; the auto-prompter uses the
 #: same limit (backend/services/auto_prompter.py TURN_TIMEOUT_S).
 TURN_TIMEOUT_S = 150.0
 FILTERS = ("assigned", "unassigned_to_one", "any")

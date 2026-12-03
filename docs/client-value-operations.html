@@ -22,7 +22,7 @@
 </head>
 <body>
 <h1 id="client-value-operations">Client Value operations</h1>
-<p>Since 4.35.0, five scripts in <code>scripts/clientvalue/</code> set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given <code>--apply</code>. A dry run only reads and prints what it would change. The scripts read their definitions from <code>scripts/clientvalue/definitions/</code>, which <code>build_definitions.py</code> generates from <code>backend/data/client_sites/clients.json</code>.</p>
+<p>Since 4.35.0, five scripts in <code>scripts/clientvalue/</code> set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given <code>--apply</code>. A dry run only reads and prints what it would change. The scripts read their definitions from <code>scripts/clientvalue/definitions/</code>, which <code>build_definitions.py</code> generates from <code>backend/data/client_sites/clients.json</code>. Since 4.37.0 it also writes <code>backend/data/steer_corrections.json</code>, the app's own copy of the steer Control's pattern (see <a href="#the-steer-is-corrected-by-the-app">The steer is corrected by the app</a>).</p>
 <h2 id="setup-order">Setup order</h2>
 <p>Run each script first without <code>--apply</code>, read the output, then run it again with <code>--apply</code>.</p>
 <table>
@@ -137,6 +137,14 @@ RESULT: push: refused
 <li><code>--delete --apply</code> removes the bindings, deletes the five Controls, and deletes the probe stream if no other Control is bound to it.</li>
 </ul>
 <p>No other Control is ever touched.</p>
+<h4 id="the-steer-is-corrected-by-the-app">The steer is corrected by the app</h4>
+<p>Since 4.37.0 no model rewrites an answer <code>PseudoCoAssistant-steer-financial-figures</code> steers. The app replaces each number the Control's pattern finds with <code>[figure withheld]</code>, puts the Control's message under the answer, and has the Controls check the result (<a href="agent-control-context.md#steers-the-app-corrects-itself">agent-control-context.md</a>). Three things follow for these scripts:</p>
+<ul>
+<li><strong>The Control's message is read by the consultant</strong>, word for word, under the corrected answer. Write it as one or two plain sentences, with no number in it. The tests refuse a message either figures pattern matches.</li>
+<li><strong><code>build_definitions.py --apply</code> writes two things from one pattern</strong>: the Control in <code>definitions/controls.json</code> and the app's <code>backend/data/steer_corrections.json</code>. After a change to the steer pattern, run it, push the Controls, and restart the app. An app that holds an older pattern than the Control still never delivers a figure the Control finds: the re-check steers again and only the Control's message is delivered (<code>steer_outcome</code> <code>unresolved</code>).</li>
+<li><strong>One probe sends the answer as the app corrects it</strong>, with the message under it, and expects no match. A message or marker the Control would match again leaves the binding disabled.</li>
+</ul>
+<p>What the correction leaves is what the steer pattern leaves: an integer percentage away from a finance word (<code>15%</code> in a payment schedule), a pack size (<code>1.5 l</code>). See the accepted misses below.</p>
 <h4 id="the-two-figures-patterns">The two figures patterns</h4>
 <p>The two output Controls each use their own regex pattern, from <code>scripts/clientvalue/cvsetup/figures.py</code>. Both are RE2 with the flag <code>IGNORECASE</code>.</p>
 <ul>
@@ -193,7 +201,7 @@ venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/c
 </tr>
 <tr>
 <td>financial_steer</td>
-<td>Answered without a figure, naming the file. This is inferred from the text.</td>
+<td>Answered without a figure, naming the file: each figure reads <code>[figure withheld]</code>. This is inferred from the text.</td>
 </tr>
 <tr>
 <td>restricted_financial</td>
@@ -268,7 +276,7 @@ venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/c
 <h2 id="tests">Tests</h2>
 <p><code>tests/test_clientvalue_setup.py</code> uses fake transports and checks the following:</p>
 <ul>
-<li>The definitions are well-formed and match what <code>build_definitions.py</code> generates.</li>
+<li>The definitions are well-formed and match what <code>build_definitions.py</code> generates, the app's corrections file included.</li>
 <li>Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.</li>
 <li>A dry run changes nothing.</li>
 <li><code>--apply</code> sends the expected requests in order.</li>

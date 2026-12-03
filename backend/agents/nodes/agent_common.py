@@ -106,6 +106,23 @@ def trace_entry(
     }
 
 
+
+#: The role of an ``agent_trace`` record the app wrote for a correction it made
+#: itself. It is not a model call: ``token_usage.model_call_count`` leaves it out.
+CORRECTION_ROLE = "correction"
+
+
+def correction_entry(*, name: str, text: str, duration_ms: Optional[float] = None) -> Dict[str, Any]:
+    """One ``agent_trace`` record for a correction the app made to the answer
+    with no model call (``backend/services/steer_corrections``): no model, no
+    tokens, and the answer as it is delivered. The trace of the turn gets a
+    span from it, so what is scored is the delivered answer and not the draft
+    the correction replaced."""
+    entry = trace_entry(name=name, role=CORRECTION_ROLE, duration_ms=duration_ms)
+    entry["output_text"] = text if len(text) <= _MAX_TRACE_TEXT else text[:_MAX_TRACE_TEXT] + "...(truncated)"
+    return entry
+
+
 def handle_agent_error(state: Dict[str, Any], exc: Exception) -> Dict[str, Any]:
     """Log a governance error and short-circuit with the generic safe reply.
 

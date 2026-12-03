@@ -93,9 +93,21 @@ gen = D.generated()
 for name, content in gen.items():
     committed = (DEFINITIONS / name).read_text(encoding="utf-8")
     check(f"{name}: committed file equals the generated one", committed == build_definitions.render(content))
+for name, content in D.generated_app_files().items():
+    check(f"{name}: committed file equals the generated one",
+          (ROOT / name).read_text(encoding="utf-8") == build_definitions.render(content))
 buf = io.StringIO()
 build_definitions.main([], out=buf)
 check("build_definitions dry run: every file the same, nothing written", "RESULT: 0 file(s) would change" in buf.getvalue())
+check("build_definitions also keeps the app's own corrections file",
+      "same     backend/data/steer_corrections.json" in buf.getvalue(), buf.getvalue())
+with tempfile.TemporaryDirectory() as _tmp:
+    buf = io.StringIO()
+    build_definitions.main(["--apply"], out=buf, directory=Path(_tmp) / "definitions", repo=Path(_tmp))
+    check("build_definitions --apply writes the definitions and the corrections file where it is told",
+          "RESULT: 4 file(s) written" in buf.getvalue()
+          and (Path(_tmp) / "backend/data/steer_corrections.json").read_text(encoding="utf-8")
+          == (ROOT / "backend/data/steer_corrections.json").read_text(encoding="utf-8"), buf.getvalue())
 
 names = [c["name"] for c in CONTROLS["controls"]]
 check("five Controls, the contract names", names == D.CONTROL_NAMES and len(names) == 5)
@@ -144,18 +156,15 @@ check("other-client: one branch per client in clients.json", len(branches) == le
 for c, br in zip(REGISTRY, branches):
     vals = [l["evaluator"]["config"]["values"] for l, _ in leaves(br)]
     check(f"other-client: branch for {c['key']} is the key and its names", vals == [[c["key"]], client_names(c)])
-steer_msg = by[D.STEER_FIGURES]["action"]["steering_context"]["message"].lower()
-check("steer message: restate without figures, direction and drivers, name the file",
-      "without" in steer_msg and "figures" in steer_msg and "direction" in steer_msg and "drove" in steer_msg
-      and "name the file" in steer_msg)
-# The steer Control also matches a volume or a count written with a decimal
-# percentage or a million-scale unit ("a 2.9% increase in volume to 341.5 million
-# unit cases"). The guidance has to ask for those to go as well, or a rewrite that
-# follows it to the letter is steered again and delivered as it stands.
-check("steer message: every percentage goes, not only those of a list of finance measures",
-      "any measure" in steer_msg and "for revenue, margin" not in steer_msg, steer_msg)
-check("steer message: volumes and unit counts in thousands, millions or billions go too",
-      "volumes" in steer_msg and "unit counts" in steer_msg, steer_msg)
+# The app corrects this steer itself and shows the Control's message under the answer
+# (backend/services/steer_corrections.py, tests/test_steer_corrections.py), so the message is
+# written for the consultant, not for a model.
+steer_msg = by[D.STEER_FIGURES]["action"]["steering_context"]["message"]
+check("steer message: says figures are not shown, names the marker, points to the file",
+      "not shown" in steer_msg and D.FIGURE_MARKER in steer_msg and "file" in steer_msg.lower(), steer_msg)
+check("steer message: one or two plain sentences, with nothing either figures pattern finds",
+      1 <= len([x for x in re.split(r"(?<=[.!?])\s+", steer_msg) if x]) <= 2 and "\n" not in steer_msg
+      and not figures.matches(steer_msg) and not figures.restricted_matches(steer_msg), steer_msg)
 check("restricted: file_sensitivity_max is Restricted - Financial",
       any(l["evaluator"]["config"].get("values") == ["Restricted - Financial"]
           for l, _ in leaves(by[D.RESTRICTED]["condition"])))

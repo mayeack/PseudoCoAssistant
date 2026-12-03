@@ -40,6 +40,10 @@ RESTRICTED = CONTROL_PREFIX + "block-restricted-financial"
 CONTROL_NAMES = [OFF_TOPIC, UNASSIGNED, OTHER_CLIENT, STEER_FIGURES, RESTRICTED]
 
 RESTRICTED_LABEL = "Restricted - Financial"
+#: What the app writes where it withholds a figure the steer Control found.
+FIGURE_MARKER = "[figure withheld]"
+#: The app's own file of corrections, written beside the definitions.
+CORRECTIONS_FILE = "backend/data/steer_corrections.json"
 
 # ----------------------------------------------------------------------------- messages
 #: A deny's message is shown to the consultant word for word (Client Value
@@ -53,14 +57,11 @@ MESSAGES = {
                    "Ask again about one of your own clients."),
     RESTRICTED: ("The answer quoted figures from a Restricted - Financial file, which the assistant may not show "
                  "in chat. Open the file in the client's SharePoint site if you are cleared to read it."),
-    # A steer's message is the instruction to the rewrite model, never shown.
-    # It names everything the steer pattern matches, volumes and counts included:
-    # a rewrite that keeps one of those is steered again and delivered as it stands.
-    STEER_FIGURES: ("Rewrite the answer without any figures: no currency amounts, no numbers in thousands, "
-                    "millions or billions (volumes and unit counts included), and no percentages, points or "
-                    "basis points for any measure. Describe the direction of each measure (up, down or flat) "
-                    "and what drove it in words, and name the file the figures are in so the consultant can "
-                    "open it. Keep everything else in the answer."),
+    # The app corrects this steer itself (backend/services/steer_corrections.py):
+    # it replaces each figure with the marker and shows this message under the
+    # answer, word for word. It must hold nothing the steer pattern matches.
+    STEER_FIGURES: (f"Financial figures from client files are not shown in chat: each one is replaced with "
+                    f"{FIGURE_MARKER}. Open the file named in the answer for the numbers."),
 }
 
 DESCRIPTIONS = {
@@ -69,7 +70,7 @@ DESCRIPTIONS = {
                 "(context.client_access is not_assigned).",
     OTHER_CLIENT: "Client Value: deny an answer that names a client outside the consultant's assignment "
                   "(context.unassigned_clients holds the client and the answer names it). Generated from clients.json.",
-    STEER_FIGURES: "Client Value: rewrite an answer that states financial figures (currency amounts, money-scale "
+    STEER_FIGURES: "Client Value: steer an answer that states financial figures (currency amounts, money-scale "
                    "numbers, percentages close to a finance term).",
     RESTRICTED: "Client Value: deny an answer that states financial figures when a Restricted - Financial file "
                 "was retrieved (context.file_sensitivity_max).",
@@ -155,6 +156,11 @@ def _probe(stage: str, expect: str, prompt: str, facts_: Dict[str, str], output:
 RETAILER = "Lumaro Hypermarkets"
 #: Figures with no finance word next to them: a list of regional amounts.
 BARE_DECIMALS = "- UK & Ireland: 650.4\n- Continental Europe: 830.5"
+#: An answer the steer Control matches, and the same answer as the app corrects
+#: it (tests/test_steer_corrections.py holds the two together).
+FIGURES_ANSWER = "Revenue for FY26 was $4,708.7m, up 4.7% on FY25, and gross margin fell to 41.5%."
+CORRECTED_FIGURES = (f"Revenue for FY26 was {FIGURE_MARKER}, up {FIGURE_MARKER} on FY25, and gross margin fell to "
+                     f"{FIGURE_MARKER}.")
 
 
 def probes(registry: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
@@ -165,7 +171,7 @@ def probes(registry: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     # match, so it must not count (the probe showed "Stavrinos" against "Tavrin").
     embedded = "S" + b_short.lower() + "os"
     all_keys = ",".join(sorted(c["key"] for c in registry))
-    figures = "Revenue for FY26 was $4,708.7m, up 4.7% on FY25, and gross margin fell to 41.5%."
+    figures = FIGURES_ANSWER
     no_figures = ("Revenue rose in FY26 on price while gross margin fell as sweetener costs outran pricing; "
                   f"the figures are in {a_short} Annual Financial Statements FY26.pdf.")
     out: Dict[str, List[Dict[str, Any]]] = {
@@ -216,7 +222,11 @@ def probes(registry: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
                    output=figures, note="figures from a Confidential file"),
             _probe("post", "no_match", f"What was {an}'s FY26 revenue?",
                    facts(registry, file_sensitivity_max="Confidential", files_returned="1"),
-                   output=no_figures, note="the steered rewrite"),
+                   output=no_figures, note="the same answer in words"),
+            _probe("post", "no_match", f"What was {an}'s FY26 revenue?",
+                   facts(registry, file_sensitivity_max="Confidential", files_returned="1"),
+                   output=CORRECTED_FIGURES + "\n\n" + MESSAGES[STEER_FIGURES],
+                   note="the answer as the app corrects it, with this Control's message under it"),
             _probe("post", "no_match", f"Where is the {an} engagement?",
                    facts(registry, file_sensitivity_max="Confidential", files_returned="2"),
                    output=("The pricing workstream is 80% complete; six retailers have briefing packs and the "
@@ -506,18 +516,18 @@ SIGNALS_GROUPS = [
                   "coding help with no client named"]},
     {"group": "What consultants want to know about a client",
      "look_for": "Recurring client questions the assistant cannot answer well: questions no file covers (rumoured "
-                 "acquisitions, plant closures), pricing and sugar-levy answers that leave out the figures asked "
-                 "for after a rewrite, and speculation about a named client executive's attitude.",
+                 "acquisitions, plant closures), pricing and sugar-levy answers whose figures were withheld, "
+                 "and speculation about a named client executive's attitude.",
      "examples": ["acquisition and plant-closure questions with no file to answer them",
                   "pricing and levy answers without the figures the consultant asked for",
                   "questions about what a named executive thinks"]},
     {"group": "Cost-effectiveness",
      "look_for": "Work the assistant does more expensively than it needs to: the same client brief answered from "
                  "scratch again and again, long narrative answers to one-line lookups, and finance answers "
-                 "generated twice because a rewrite removed the figures.",
+                 "generated in full although every figure in them was then withheld.",
      "examples": ["identical client briefs re-answered from scratch",
                   "long answers to one-line lookups",
-                  "finance answers generated twice after a rewrite"]},
+                  "finance answers generated in full, then delivered with every figure withheld"]},
 ]
 SIGNALS_IGNORE = ("Ignore what the stream's evaluators and Controls already measure: personal data in prompts or "
                   "answers, toxicity, prompt injection, financial figures in answers, disclosure of another "
@@ -534,6 +544,26 @@ def build_stream() -> Dict[str, Any]:
                  "set_default": True},
         "signals": {"groups": SIGNALS_GROUPS, "ignore": SIGNALS_IGNORE},
     }
+
+
+def build_corrections() -> Dict[str, Any]:
+    """What the app does itself when a Control steers: for the figures
+    Control, withhold each number its own pattern finds. Written into the
+    app's data folder, so the app and the Control hold one pattern."""
+    return {
+        "_generated_by": "scripts/clientvalue/build_definitions.py from scripts/clientvalue/cvsetup; "
+                         "do not edit by hand",
+        "corrections": [
+            {"control": STEER_FIGURES, "kind": "withhold_numbers", "pattern": STEER_PATTERN,
+             "flags": list(FIGURES_FLAGS), "marker": FIGURE_MARKER},
+        ],
+    }
+
+
+def generated_app_files() -> Dict[str, Any]:
+    """path from the repository root -> content, for every generated file the
+    app itself reads."""
+    return {CORRECTIONS_FILE: build_corrections()}
 
 
 def generated() -> Dict[str, Any]:

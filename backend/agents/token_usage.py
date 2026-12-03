@@ -146,9 +146,12 @@ class TokenTally:
 
 def model_call_count(state: Optional[Dict[str, Any]]) -> int:
     """LLM calls the turn has made so far: one ``agent_trace`` record per
-    call (synthesizer, coordinator, specialists, a steer rewrite, ...)."""
+    call (synthesizer, coordinator, specialists, a steer rewrite, ...). A
+    correction the app made itself is in the trace too and is not a call."""
     trace = (state or {}).get("agent_trace") or []
-    return len(trace) if isinstance(trace, list) else 0
+    if not isinstance(trace, list):
+        return 0
+    return sum(1 for rec in trace if not (isinstance(rec, dict) and rec.get("role") == "correction"))
 
 
 def note_model_calls(state: Optional[Dict[str, Any]]) -> None:

@@ -64,7 +64,7 @@ THEME = ThemeConfig(
 
 None of the eight themes at 4.32.0 sets it. For them a Control block reads word for word as it did at 4.31.0, and the block result has no `control_messages`, whatever a Control's message holds.
 
-It is opt-in because `steering_context.message` is one field with two readers. On a steer Control it is the instruction to the rewrite model, and a deny Control written before 4.32.0 may hold text that was never meant for a user. A theme sets the field once every deny Control on its stream has a message written for the user.
+It is opt-in because `steering_context.message` is one field with two readers. On a steer Control it is the instruction to the rewrite model (or, for a steer the app corrects itself, the notice under the answer: see [Steers the app corrects itself](#steers-the-app-corrects-itself)), and a deny Control written before 4.32.0 may hold text that was never meant for a user. A theme sets the field once every deny Control on its stream has a message written for the user.
 
 A missing or unknown theme resolves to the default theme, which does not show the message.
 
@@ -82,7 +82,7 @@ On a turn that carried a document, the sentence saying the document was screened
 
 So the reason is written where the Control is, in Splunk Agent Observability, and changing it needs no release of the app.
 
-- Only a deny's message is shown. A steer's message is an instruction to the rewrite agent and is never shown.
+- A deny's message is shown. A steer's message is an instruction to the rewrite agent and is not shown, except for a steer the app corrects itself (since 4.37.0), whose message is the notice under the corrected answer.
 - With no message the banner is word for word what it was.
 - A block caused by a failed evaluation (`GALILEO_AGENT_CONTROL_FAIL_OPEN=false`) keeps its own banner: no Control denied.
 - Whitespace is collapsed, a full stop is added when the author left one out, and a message longer than 600 characters is cut.
@@ -102,7 +102,7 @@ So the reason is written where the Control is, in Splunk Agent Observability, an
 | `turn_outcome` | `block` (any deny, or the event is a policy block), else `steer`, else `error`, else `allow` |
 
 - A stage that did not run reads `not_run`. An evaluation that failed reads `error`, never `allow`, whatever the fail-open setting then did with the turn.
-- `steer_outcome` keeps to these words. The node's own record has two more outcomes: `denied` (the re-check denied the rewrite, so the turn is blocked) is written as `unresolved`, and `no_guidance` (a steer with no message) as empty. The raw value stays in `agent_control_verdicts[].steer.outcome`.
+- `steer_outcome` keeps to these words. The node's own record has two more outcomes: `denied` (the re-check denied the new text, so the turn is blocked) is written as `unresolved`, and `no_guidance` (a steer with no message and no correction of its own) as empty. The raw value stays in `agent_control_verdicts[].steer.outcome`.
 - `turn_outcome` is derived where the event is built, from the two decisions and the event's own `policy_blocked`. A turn the Controls allowed and another guardrail then blocked reads `block`.
 - The fields are written before `input_messages` and `output_messages`. Splunk Core extracts JSON fields automatically from the first 5000 bytes of an event, and a long prompt would push a later scalar out of reach.
 - They are on the events the turn ends with: the answer, an Agent Control block, a NeMo block, an AI Defense response block. They are not on tool-call events, which are written before the outcome is known, and are not database columns.
@@ -110,6 +110,37 @@ So the reason is written where the Control is, in Splunk Agent Observability, an
 - `guardrail_ids` still names `galileo_agent_control` on a Control block.
 
 The names and values are a frozen contract with the TA-client-value Splunk app (its `docs/data-contract.md`). Never rename one or add a value here first.
+
+## Steers the app corrects itself
+
+Since 4.37.0 a steer Control can have a correction of its own, and then no model rewrites the answer. A model is a poor tool for taking named strings out of a text: its rewrite can keep some of them, and it can change the facts around the ones it removes.
+
+`backend/data/steer_corrections.json` lists the corrections by Control name. It is written by `scripts/clientvalue/build_definitions.py` from the same definition the Control is pushed from, so the app and the Control hold one pattern. There is one kind, `withhold_numbers`, and one entry, for `PseudoCoAssistant-steer-financial-figures`.
+
+When that Control steers an answer, the response-stage node does this (`backend/agents/nodes/agent_control.py`, `backend/services/steer_corrections.py`):
+
+1. It replaces every number the Control's pattern finds with `[figure withheld]`. A match is widened to the whole number it touches, with its currency sign and unit: `$4,497.2m` becomes one marker, and in `margin of 41.5%` only `41.5%` goes. Nothing else in the answer changes.
+2. It puts the Control's message under the answer, word for word, as a notice.
+3. It sends the result to the Controls again. They decide the outcome.
+
+| Re-check | `steer_outcome` | What the user gets |
+|---|---|---|
+| clean | `applied` | the corrected answer and the notice |
+| a deny | `unresolved` (the verdict's own record says `denied`) | the block, as for any deny |
+| an error | `unverified` | the corrected answer and the notice |
+| the same Control steers again, or the correction found nothing to take out | `unresolved` | the notice only: nothing of the answer |
+
+So an answer never reaches the user with what a corrected Control steered on. The corrected text cannot match the pattern again: every alternative of the pattern needs a digit, and neither the marker nor the message has one (the tests and a probe on the tenant check both).
+
+What the turn records:
+
+- `agent_control_verdicts[].steer` gains `corrections` (the Control names), `withheld` (how many numbers) and `body_withheld` (true when only the notice was delivered). `attempts` counts model rewrites, so it is 0.
+- `model_call_count` does not count the correction, and the turn spends no further tokens.
+- `agent_trace` ends with a record named `<theme>_agent_control_correction`, role `correction`, with no model and no tokens, holding the answer as delivered. The Splunk Agent Observability trace gets an LLM span from it, marked `agent_control_correction: true`. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.
+
+A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the correction runs first; the model then gets the corrected text and only the other Controls' guidance, and a number its rewrite brings in is withheld again before the re-check.
+
+With `GALILEO_AGENT_CONTROL_STEER_ATTEMPTS=0` no steer is acted on, corrected or not.
 
 ## The Client Value Controls
 
@@ -120,7 +151,7 @@ Since 4.35.0, `scripts/clientvalue/push_controls.py` pushes five Controls that r
 | `PseudoCoAssistant-block-off-topic` | pre | `context.work_relevance` is `off_topic` | deny |
 | `PseudoCoAssistant-block-unassigned-client` | pre | `context.client_access` is `not_assigned` | deny |
 | `PseudoCoAssistant-block-other-client-answer` | post | `context.unassigned_clients` holds a client and the answer names it | deny |
-| `PseudoCoAssistant-steer-financial-figures` | post | the answer states a financial figure | steer |
+| `PseudoCoAssistant-steer-financial-figures` | post | the answer states a financial figure | steer: the app withholds each figure and shows the Control's message ([above](#steers-the-app-corrects-itself)) |
 | `PseudoCoAssistant-block-restricted-financial` | post | a figure, and `context.file_sensitivity_max` is `Restricted - Financial` | deny |
 
 Retrieval scoping is the unconditional enforcement; these Controls are the visible refusal. A missing fact fails open, so every fact is sent as a non-empty string. Output leaves sit inside an and/or tree. Regex is RE2 only. When deny and steer both match, deny wins. The script probes each Control on a separate stream before it enables the binding. See [client-value-operations.md](client-value-operations.md).

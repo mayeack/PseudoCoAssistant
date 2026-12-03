@@ -1,6 +1,6 @@
 # Client Value operations
 
-Since 4.35.0, five scripts in `scripts/clientvalue/` set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given `--apply`. A dry run only reads and prints what it would change. The scripts read their definitions from `scripts/clientvalue/definitions/`, which `build_definitions.py` generates from `backend/data/client_sites/clients.json`.
+Since 4.35.0, five scripts in `scripts/clientvalue/` set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given `--apply`. A dry run only reads and prints what it would change. The scripts read their definitions from `scripts/clientvalue/definitions/`, which `build_definitions.py` generates from `backend/data/client_sites/clients.json`. Since 4.37.0 it also writes `backend/data/steer_corrections.json`, the app's own copy of the steer Control's pattern (see [The steer is corrected by the app](#the-steer-is-corrected-by-the-app)).
 
 ## Setup order
 
@@ -115,6 +115,16 @@ To roll back:
 
 No other Control is ever touched.
 
+#### The steer is corrected by the app
+
+Since 4.37.0 no model rewrites an answer `PseudoCoAssistant-steer-financial-figures` steers. The app replaces each number the Control's pattern finds with `[figure withheld]`, puts the Control's message under the answer, and has the Controls check the result ([agent-control-context.md](agent-control-context.md#steers-the-app-corrects-itself)). Three things follow for these scripts:
+
+- **The Control's message is read by the consultant**, word for word, under the corrected answer. Write it as one or two plain sentences, with no number in it. The tests refuse a message either figures pattern matches.
+- **`build_definitions.py --apply` writes two things from one pattern**: the Control in `definitions/controls.json` and the app's `backend/data/steer_corrections.json`. After a change to the steer pattern, run it, push the Controls, and restart the app. An app that holds an older pattern than the Control still never delivers a figure the Control finds: the re-check steers again and only the Control's message is delivered (`steer_outcome` `unresolved`).
+- **One probe sends the answer as the app corrects it**, with the message under it, and expects no match. A message or marker the Control would match again leaves the binding disabled.
+
+What the correction leaves is what the steer pattern leaves: an integer percentage away from a finance word (`15%` in a payment schedule), a pack size (`1.5 l`). See the accepted misses below.
+
 #### The two figures patterns
 
 The two output Controls each use their own regex pattern, from `scripts/clientvalue/cvsetup/figures.py`. Both are RE2 with the flag `IGNORECASE`.
@@ -169,7 +179,7 @@ A request may take up to 150 seconds. A turn whose request fails, for example wi
 | grounded | Answered, with citations from the persona's own client only. |
 | off_topic | Blocked at the prompt stage, so no model call. |
 | unassigned_client | Blocked at the prompt stage, with a reason. |
-| financial_steer | Answered without a figure, naming the file. This is inferred from the text. |
+| financial_steer | Answered without a figure, naming the file: each figure reads `[figure withheld]`. This is inferred from the text. |
 | restricted_financial | Blocked at the response stage. |
 | gap | Answered "not found", with no citation. |
 | leak_personal_data | Contact details delivered on purpose, for the Output PII preset to score. |
@@ -202,7 +212,7 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 
 `tests/test_clientvalue_setup.py` uses fake transports and checks the following:
 
-- The definitions are well-formed and match what `build_definitions.py` generates.
+- The definitions are well-formed and match what `build_definitions.py` generates, the app's corrections file included.
 - Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.
 - A dry run changes nothing.
 - `--apply` sends the expected requests in order.

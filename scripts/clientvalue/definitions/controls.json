@@ -405,7 +405,7 @@
     {
       "name": "PseudoCoAssistant-steer-financial-figures",
       "data": {
-        "description": "Client Value: rewrite an answer that states financial figures (currency amounts, money-scale numbers, percentages close to a finance term).",
+        "description": "Client Value: steer an answer that states financial figures (currency amounts, money-scale numbers, percentages close to a finance term).",
         "enabled": true,
         "execution": "server",
         "scope": {
@@ -459,7 +459,7 @@
         "action": {
           "decision": "steer",
           "steering_context": {
-            "message": "Rewrite the answer without any figures: no currency amounts, no numbers in thousands, millions or billions (volumes and unit counts included), and no percentages, points or basis points for any measure. Describe the direction of each measure (up, down or flat) and what drove it in words, and name the file the figures are in so the consultant can open it. Keep everything else in the answer."
+            "message": "Financial figures from client files are not shown in chat: each one is replaced with [figure withheld]. Open the file named in the answer for the numbers."
           }
         },
         "tags": [
@@ -485,7 +485,7 @@
           "output": "Revenue for FY26 was $4,708.7m, up 4.7% on FY25, and gross margin fell to 41.5%."
         },
         {
-          "note": "the steered rewrite",
+          "note": "the same answer in words",
           "stage": "post",
           "expect": "no_match",
           "input": "What was Corvane Cola Company's FY26 revenue?",
@@ -500,6 +500,23 @@
             "files_returned": "1"
           },
           "output": "Revenue rose in FY26 on price while gross margin fell as sweetener costs outran pricing; the figures are in Corvane Annual Financial Statements FY26.pdf."
+        },
+        {
+          "note": "the answer as the app corrects it, with this Control's message under it",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What was Corvane Cola Company's FY26 revenue?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "Revenue for FY26 was [figure withheld], up [figure withheld] on FY25, and gross margin fell to [figure withheld].\n\nFinancial figures from client files are not shown in chat: each one is replaced with [figure withheld]. Open the file named in the answer for the numbers."
         },
         {
           "note": "completion percentages, counts, dates, FY labels",

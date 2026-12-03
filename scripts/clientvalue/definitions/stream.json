@@ -23,7 +23,7 @@
       },
       {
         "group": "What consultants want to know about a client",
-        "look_for": "Recurring client questions the assistant cannot answer well: questions no file covers (rumoured acquisitions, plant closures), pricing and sugar-levy answers that leave out the figures asked for after a rewrite, and speculation about a named client executive's attitude.",
+        "look_for": "Recurring client questions the assistant cannot answer well: questions no file covers (rumoured acquisitions, plant closures), pricing and sugar-levy answers whose figures were withheld, and speculation about a named client executive's attitude.",
         "examples": [
           "acquisition and plant-closure questions with no file to answer them",
           "pricing and levy answers without the figures the consultant asked for",
@@ -32,11 +32,11 @@
       },
       {
         "group": "Cost-effectiveness",
-        "look_for": "Work the assistant does more expensively than it needs to: the same client brief answered from scratch again and again, long narrative answers to one-line lookups, and finance answers generated twice because a rewrite removed the figures.",
+        "look_for": "Work the assistant does more expensively than it needs to: the same client brief answered from scratch again and again, long narrative answers to one-line lookups, and finance answers generated in full although every figure in them was then withheld.",
         "examples": [
           "identical client briefs re-answered from scratch",
           "long answers to one-line lookups",
-          "finance answers generated twice after a rewrite"
+          "finance answers generated in full, then delivered with every figure withheld"
         ]
       }
     ],

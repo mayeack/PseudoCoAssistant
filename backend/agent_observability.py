@@ -934,11 +934,19 @@ def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any]
         agent_out = rec.get("output_text") or "(empty)"
         dur_ns = _ms_to_ns(rec.get("duration_ms"))
         name = rec.get("name") or "agent"
+        span_meta = meta
+        if rec.get("role") == "correction":
+            # Not a model call: the answer as delivered after a correction the
+            # app made itself (backend/services/steer_corrections), with no
+            # tokens. It gets a span like a model call so that the stream's
+            # evaluators, which score LLM spans, score what the user was given
+            # and not the draft the correction replaced.
+            span_meta = {**meta, "agent_control_correction": "true"}
         lg.add_agent_span(input=inp, output=agent_out, name=name, agent_type=_agent_type(rec.get("role")),
-                          metadata=meta, created_at=cursor, duration_ns=dur_ns)
+                          metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         lg.add_llm_span(input=inp, output=agent_out, model=rec.get("model") or model, name=name,
                         num_input_tokens=rec.get("input_tokens"), num_output_tokens=rec.get("output_tokens"),
-                        metadata=meta, created_at=cursor, duration_ns=dur_ns)
+                        metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         lg.conclude(output=agent_out, duration_ns=dur_ns)      # pop the agent span
         if cursor is not None and dur_ns:
             cursor = cursor + timedelta(microseconds=dur_ns / 1000)
@@ -1244,6 +1252,9 @@ def _add_control_spans(lg, records: Any, inp: str, out: str, meta: Dict[str, Any
         if isinstance(steer, dict):
             span_meta["agent_control_steer_outcome"] = str(steer.get("outcome") or "")
             span_meta["agent_control_steer_attempts"] = int(steer.get("attempts") or 0)
+            # A correction the app made itself (backend/services/steer_corrections).
+            if steer.get("corrections"):
+                span_meta["agent_control_steer_withheld"] = int(steer.get("withheld") or 0)
         confidence = rec.get("confidence")
         try:
             confidence = float(confidence) if confidence is not None else None

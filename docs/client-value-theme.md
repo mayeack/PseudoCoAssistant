@@ -87,7 +87,7 @@ Every governance event of a Client Value turn carries these fields, ahead of `in
 |---|---|
 | `requested_client`, `assigned_clients`, `client_access`, `work_relevance`, `skill`, `skill_source`, `prompt_hash` | From `client_scope`. |
 | `answer_chars` | The length of the answer the consultant read; 0 on a block and on any event other than the chat event. |
-| `model_call_count` | Model calls in the turn: 0 when the turn was blocked before the model, 2 when a Control steered the answer. |
+| `model_call_count` | Model calls in the turn: 0 when the turn was blocked before the model. A steered answer adds none (since 4.37.0): the app withholds the figures itself (`docs/agent-control-context.md`). |
 | `user_type` | `consultant`. |
 | `control_decision_pre`, `control_decision_post` | The Agent Control decision of each stage, or `not_run` when that stage did not run. |
 | `controls_matched`, `steer_outcome`, `turn_outcome` | As for every theme with Agent Control; written on every event of this theme, even when the Controls are off. |
