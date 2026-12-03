@@ -32,6 +32,7 @@ httpx==0.27.2   # galileo-core / splunk-ao need >=0.27,<0.29 (Starlette 1.3's Te
 duo_universal==2.3.1   # Lab 5 Duo Universal Prompt sign-in (backend/services/identity_signin.py); imported only when DUO_ENABLED; pins Duo's API CA bundle by default
 pypdf==6.21.4   # PDF chat attachments (backend/services/pdf_worker.py, docs/attachments.md); pure Python, run only in the killable worker; >=6.14.1 for the 2026 extraction-DoS fixes
 python-pptx==1.0.2   # Client Value document pack: scripts/clientvalue/build_client_sites.py writes the .pptx decks with it and tests/test_client_sites.py reads them back and rebuilds them byte for byte (docs/client-sites.md). Build and test only; the app reads the manifest and never imports it
+lxml==6.1.1   # python-pptx's XML layer: the pack's .pptx bytes depend on its serialisation, so the byte-for-byte rebuild in tests/test_client_sites.py needs this exact version (the venv's, read with pip show). Build and test only
 
 # =============================================================================
 # Agentic orchestration (LangChain + LangGraph)
