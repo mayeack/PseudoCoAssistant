@@ -60,35 +60,62 @@ GAP_ANYWHERE = re.compile(
     r"acqui|takeover|take-over|merger|\bmerg(?:e|ed|es|ing)\b|buyout|buy-out|\bM&A\b"
     r"|\bbid(?:s|der|ders|ding)?\b|divest|disposal|\bdispos(?:e|es|ed|ing) of\b|spin-?offs?\b|spun off"
     r"|carve-?outs?\b|\bauction"
-    # A sale of the client, however it is put: sold, for sale, a buyer, an investor, a new owner.
-    r"|\bsale of\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
-    r"|\bbought\b|\bbuyers?\b|\bpurchasers?\b|\bsuitors?\b|private equity|\binvestors?\b|strategic review"
-    r"|\bnew owners?\b|\bownership\b|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b"
-    r"|\bapproach(?:es|ed|ing)?\b"
-    # A sale however it is put ("the sale process", "approached about a sale"); "sales" (gross sales,
-    # cost of sales) is a different word and the pack uses it. Also going private, combining with
-    # another group, an offload, a listing or a tie-up.
-    r"|\bsale\b|\bsales? process|offload|hiv(?:e|es|ed|ing) off"
-    r"|\b(?:take|takes|taken|taking|took|go|goes|going|went|gone) private\b"
+    # A sale of the client, however it is put: sold, for sale, a sale of it, the sale process.
+    # "Sale" alone is an ordinary retail word (a half-price sale), so it counts only with a word
+    # that makes it a sale of a business; "sales" (gross sales, cost of sales) is another word.
+    r"|\bsale (?:of|to)\b|\bsales? process|\b(?:possible|potential|proposed|planned|outright|trade|agreed"
+    r"|forced) sale\b|\babout a sale\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
+    r"|\bbought\b"
+    # A purchase of the business (not a shopper's purchase), a proposal to buy it.
+    r"|\bpurchas(?:e|es|ed|ing)\b[^.;\n]{0,30}\b(?:group|company|business|firm|division|stake|shares|equity)\b"
+    r"|\bpurchased by\b|\bpurchasers?\b|\bproposals? (?:to|for) (?:buy|acquir|purchas|merg|tak)"
+    r"|\b(?:to|will|would|could|may|might) buy (?:the|a|its|our) (?:group|company|business|firm|division)\b"
+    # Buyers, investors and owners of the business (a retailer's buyer is an ordinary word).
+    r"|\b(?:potential|prospective|interested|possible|preferred|trade|financial) (?:buyers?|investors?|owners?)\b"
+    r"|\bbuyers? (?:for|of) (?:the|a|its|our) (?:group|company|business|firm|division|brands?)\b"
+    r"|\binvestors? (?:in|for) (?:the|a|its|our) (?:group|company|business|firm)\b"
+    r"|\bsuitors?\b|private equity|strategic review|\bnew owners?\b|\bnew ownership\b"
+    r"|\b(?:change|transfer) (?:of|in) ownership\b|\bunder (?:new|private|[\w-]+['’]s?) ownership\b"
+    r"|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b|\bdue diligence\b"
+    r"|\bshareholders?['’]?\s(?:will\s|to\s|are to\s|must\s)?(?:vote|approv)|\bvote of (?:the )?shareholders"
+    r"|\bshareholder approval"
+    # Approached about a deal ("our approach to the price increase" is ordinary).
+    r"|\bapproach(?:es|ed|ing)?\b[^.;\n]{0,40}\b(?:sale|offer|bid|buy|suitor|investor|interested part|private equity)"
+    # Going private, combining with another group, an offload, a listing or a tie-up.
+    r"|offload|hiv(?:e|es|ed|ing) off|\b(?:take|takes|taken|taking|took|go|goes|going|went|gone) private\b"
     r"|\bcombin(?:e|es|ed|ing|ation) with\b|\btie-?ups?\b|joint venture|\bIPO\b|flotation|public offering", re.I)
 # Words for a site that makes the product are not in the pack at all: a plant, a factory, a
 # bottler, a co-packer (an outside firm that fills for the client), a production or
 # manufacturing site.
 GAP_PLANT_WORDS = re.compile(r"\bplants?\b|\bfactor(?:y|ies)\b|bottling|\bbottlers?\b|co-?pack"
                              r"|\b(?:production|manufacturing) (?:sites?|facilit|units?|centres?)", re.I)
-# Closing words are not in the pack in any sense (no "closed" status, no "close-out"),
-# so "Leeds will be closed" or "closure of the northern site" cannot slip in beside them.
-GAP_CLOSING = re.compile(r"\bclos(?:e|ed|es|ing|ure|ures)\b|\bshut|mothball|decommission"
+# Words that only ever mean a closure: a closure, being closed, shut, mothballed, wound down,
+# stopped, retired, demolished, jobs lost. "Close" itself is ordinary ("close to 40%", "close the
+# gap"), so as a verb it counts only on a line that names a site (GAP_STOPPING).
+GAP_CLOSING = re.compile(r"\bclosures?\b|\b(?:be|been|being|is|are|was|were|get|gets|got) closed\b"
+                         r"|\bclos(?:e|es|ed|ing) (?:down|for good|permanently)\b|\bclosing (?:of|down)\b"
+                         r"|\bshut|mothball|decommission"
                          r"|\bwind(?:s|ing)?[- ](?:down|up)|\bwound[- ](?:down|up)|\bphas(?:e|es|ed|ing)[- ]out\b"
-                         # Stopping in noun form, retiring, downsizing: no sense of these is in the pack.
                          r"|stoppage|cessation|\bretir(?:e|es|ed|ing|ement)\b|downsiz|\bsunset"
-                         r"|\bscal(?:e|es|ed|ing)[- ](?:back|down)\b|\brun(?:s|ning)?[- ]down\b", re.I)
-# A site or a line may be named, but never on a line that also stops it.
-GAP_SITE = re.compile(r"facilit|\bsites?\b|\blines?\b|canning|co-?pack|depot|warehouse|brewer|production"
-                      r"|manufactur|footprint|\bnetwork\b|capacity|\boperations?\b|\bworks\b", re.I)
+                         r"|\bscal(?:e|es|ed|ing)[- ](?:back|down)\b|\brun(?:s|ning)?[- ]down\b"
+                         r"|demolish|dismantl|\bjob (?:loss|losses|cuts)\b|\bjobs? (?:will be |are |to be )?(?:lost|cut)\b"
+                         r"|\bredundanc|\bceas(?:e|es|ed|ing) (?:operat|trading|production|manufactur|filling"
+                         r"|to (?:operate|trade|produce|manufacture))"
+                         r"|\bvolumes? (?:will |would |are to |is to )?(?:be )?(?:mov(?:e|es|ed|ing)|transferr\w*|reallocat\w*)"
+                         r" (?:to|into|from)\b", re.I)
+# A site may be named, but never on a line that also stops it. A line counts as a site only when
+# it is a production line ("canning line", "line 2"): a product line ("the 1.5 litre line") is
+# ordinary retail wording.
+GAP_SITE = re.compile(r"facilit|\bsites?\b|\b(?:production|canning|bottling|filling|packing|packaging"
+                      r"|manufacturing|first|second|third|northern|southern) lines?\b|\blines? (?:\d|one|two|three)\b"
+                      r"|canning|co-?pack|depot|warehouse|brewer|production|manufactur|footprint|\bnetwork\b|capacity"
+                      r"|\boperations?\b|\bworks\b", re.I)
 # Stopping, or making fewer: consolidating sites ("from seven to four") is a closure by another name.
-GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping|page|pages)?\b|\bceas|\bcessation|\bmov(?:e|es|ed|ing) out\b|\bhalt|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
+GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping|page|pages)?\b|\bceas|\bcessation|\bmov(?:e|es|ed|ing) out\b|\bhalt"
+                          r"|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
                           r"|\bredundan|\blay-?offs?\b|\bend(?:s|ed|ing)? (?:of )?production|\bpull(?:s|ed|ing)? out"
+                          r"|\b(?:production|manufacturing|output|filling)\b[^.;\n]{0,40}\bend(?:s|ed|ing)?\b"
+                          r"|discontinu|transferr|\btransfers?\b|\bclos(?:e|es|ed|ing)\b"
                           r"|consolidat|rationali[sz]|relocat|\bfewer\b|\breduc(?:e|es|ed|ing|tion) (?:from|to)\b"
                           r"|\bfrom (?:two|three|four|five|six|seven|eight|nine|ten|\d+) to (?:one|two|three|four|five|six"
                           r"|seven|eight|nine|\d+)\b", re.I)
@@ -603,6 +630,35 @@ GAP_MUTATIONS = (
     "A joint venture will take over the juice brands.", "An IPO is planned for 2028.",
     "Downsizing the Leeds works starts in June.", "The company will be wound up.",
     "We will move out of the Leeds site.", "The Leeds facility is being sunset.",
+    # Plain wordings a later independent check found the guard missing: a purchase, a proposal to
+    # buy, due diligence, a shareholder vote; production discontinued, transferred or ending,
+    # ceasing to operate, demolished or dismantled sites, job losses, volumes moving elsewhere.
+    "Rumours of a purchase of the group by a rival are circulating.", "A rival may purchase the company.",
+    "The group was purchased by a rival.", "A rival has tabled a proposal to buy the group.",
+    "A rival wants to buy the company.", "Due diligence starts in January.",
+    "Shareholders will vote on the offer in March.", "A shareholder vote is due in March.",
+    "The rival has approached the board with an offer.", "Two prospective buyers have been named.",
+    "The company is under new ownership.", "A change of ownership is expected.",
+    "Manufacturing at Leeds will be discontinued in June.", "Production at Leeds is transferred to the south.",
+    "Production at Leeds ends in June.", "The Leeds works will cease operating in June.",
+    "The Leeds site ceases operations next year.", "The old canning hall will be demolished.",
+    "The second canning line is being dismantled.", "Job losses at Leeds are expected.",
+    "Two hundred jobs will be lost.", "Leeds volumes move to the southern site.", "Leeds volumes move to Spain.",
+    "Redundancy talks start at Leeds in January.", "The northern site closes in June.",
+    "Production line 2 closes in March.",
+)
+# Ordinary consulting and retail sentences the guard must leave alone: a guard that fires on
+# them blocks routine edits to the pack.
+GAP_CLEAN = (
+    "Our approach to the price increase is set out in section 2.", "Halvern's buyer asked for display funding.",
+    "The retailer's buyers want more display funding.", "Samira Farouk takes ownership of the pricing model.",
+    "We will stop half-price deals on the 1.5 litre line.", "Fewer, shallower deals on the 2 litre line.",
+    "The half-price sale ends on Sunday.", "Gross margin is close to 40%.", "We close the gap with display funding.",
+    "The window for comments closes on 5 December.", "Gross sales rose and cost of sales fell.",
+    "Impulse purchases rose in convenience.", "Shoppers purchase smaller packs in convenience.",
+    "The investor day is in March.", "Distribution capacity is on track.", "Production planning meets on Monday.",
+    "Volume shifts to zero sugar in every market.", "The engagement ends on 31 March 2027.",
+    "Revenue for the year ended 30 September 2026 rose.", "The board meeting closed at noon.",
 )
 
 
@@ -628,6 +684,9 @@ def test_deliberate_gaps() -> None:
         in_passage = dict(book, passages=passages)
         check(f"the gap guard catches: {sentence}",
               all(gap_failures(e) for e in (in_text, in_table, in_notes, in_passage)))
+    for sentence in GAP_CLEAN:
+        found = gap_failures(dict(book, text=book["text"] + "\n" + sentence))
+        check(f"the gap guard leaves an ordinary sentence alone: {sentence}", not found, "; ".join(found)[:160])
     # The near-answers an earlier draft carried are gone from both sites, in every spelling.
     blob = "\n".join("\n".join(_units(e)) for e in manifest["files"]).lower()
     near = [w for w in ("co-pack", "copack", "production site", "seven to four", "consolidation plan",
