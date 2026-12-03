@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,10 +171,47 @@ def _own_terms(key: str, registry: dict) -> set:
     return own
 
 
+class Term(str):
+    """A foreign term. ``proper`` marks a part of a longer name (a first name or
+    surname alone, a word of a retailer's or brand's name, part of a region): it
+    counts only with its capital ("Grace", "GRACE", "Orchard's"), so the ordinary
+    word ("a grace period", "an apple orchard") is not taken for it."""
+    proper = False
+
+
+def _proper(word: str) -> Term:
+    term = Term(word)
+    term.proper = True
+    return term
+
+
+def initials(name: str) -> set:
+    """Short forms of a retailer's or brand's name: "P&V", "P & V", "P and V" for a
+    name with an ampersand, and the run of initials ("QWC") for one of three words
+    or more. Two initials without an ampersand ("HM") say nothing about whose it is."""
+    words = name.split()
+    letters = [w[0].upper() for w in words if w not in ("&", "and")]
+    forms = set()
+    if "&" in words or "and" in words:
+        cut = words.index("&" if "&" in words else "and")
+        left = "".join(w[0].upper() for w in words[:cut])
+        right = "".join(w[0].upper() for w in words[cut + 1:])
+        forms |= {f"{left}&{right}", f"{left} & {right}", f"{left} and {right}"}
+    if len(letters) >= 3:
+        forms.add("".join(letters))
+    return forms
+
+
+def fold(text: str) -> str:
+    """Accents removed ("Sinéad" as "Sinead", "Kovač" as "Kovac")."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+
+
 def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
     """Everything that belongs to the other client alone: its registry aliases,
-    its brands, its humans (and their surnames alone), its retailers (and the
-    short form of each name), its regions, its engagement, every part of its
+    its brands, its humans (and their first names and surnames alone), its
+    retailers (the distinctive words and the initials of each name), its regions
+    (and each part of one: "Middle East"), its engagement, every part of its
     engagement code and its email domain. A term that is a word of one of this
     client's own (the region "Europe" inside "Continental Europe", the shared
     engagement partner's surname) is left out."""
@@ -185,29 +223,32 @@ def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
     pricing = next(e for e in per_client[other] if e["file_id"].endswith("pricing-model"))
     retailers |= {row[0] for row in _tables(pricing)["RetailerPriceRisePosition"]["rows"]}
     brands = {b for b, _ in theirs.BASE["brands"]}
-    terms = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
-    terms |= retailers | brands
-    terms |= {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
-    # Surnames and first names alone, and the distinctive words of retailer and brand names
-    # ("Halvern", "Orchard").
-    terms |= {name.split()[-1] for name in theirs.PEOPLE.values()}
-    terms |= {name.split()[0] for name in theirs.PEOPLE.values()}
-    terms |= {w for name in retailers | brands for w in name.split() if w.lower() not in GENERIC_NAME_WORDS}
+    whole = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
+    whole |= retailers | brands
+    terms = set(whole) | {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
+    terms |= {i for name in retailers | brands for i in initials(name)}
+    # Parts of a name, matched only with their capital: first names and surnames alone, the
+    # distinctive words of retailer and brand names ("Halvern", "Orchard"), and the parts of a
+    # region joined by an ampersand ("Middle East").
+    parts = {w for name in theirs.PEOPLE.values() for w in (name.split()[0], name.split()[-1])}
+    parts |= {w for name in retailers | brands for w in name.split() if w.lower() not in GENERIC_NAME_WORDS}
+    parts |= {piece.strip() for region in theirs.BASE["regions"] if "&" in region for piece in region.split("&")}
+    terms |= {w if w in whole else _proper(w) for w in parts}
     # Every run of parts of the engagement code, joined by a hyphen, a space or nothing
-    # ("CV-RGM", "RGM-2026", "RGM 2026", "CVRGM2026", "RGM2026", "RGM", "CV"). A letter code of
-    # three or more letters is also matched in lower case ("the rgm folder"); a two-letter one
-    # only in capitals, so an ordinary "tv advert" is not taken for it.
-    parts = theirs.ENGAGEMENT["code"].split("-")
-    for i in range(len(parts)):
-        for j in range(i + 1, len(parts) + 1):
-            run = parts[i:j]
-            if all(p.isdigit() for p in run):
+    # ("CV-RGM", "RGM-2026", "RGM 2026", "CVRGM2026", "RGM2026", "RGM"), and a letter code of
+    # three or more letters also in lower and title case ("the rgm folder", "Rgm"). A two-letter
+    # part alone is not a term: "CV" is a consultant's CV and "TV" a television.
+    code_parts = theirs.ENGAGEMENT["code"].split("-")
+    for i in range(len(code_parts)):
+        for j in range(i + 1, len(code_parts) + 1):
+            run = code_parts[i:j]
+            if all(p.isdigit() for p in run) or (len(run) == 1 and len(run[0]) <= 2):
                 continue
             for joint in ("-", " ", ""):
                 code = joint.join(run)
                 terms.add(code)
                 if len(code) >= 3 and code.isalpha():
-                    terms.add(code.lower())
+                    terms |= {code.lower(), code.capitalize()}
     # A term is left out only when it is a whole word, or a run of whole words, of one of this
     # client's own names: "TV" is not left out because "tv" is inside "Brattvold".
     return sorted(t for t in terms if t.lower() not in own_words
@@ -217,17 +258,32 @@ def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
 def _term_pattern(term: str, case: bool = True) -> "re.Pattern[str]":
     """A term as a whole word, also plural or possessive ("Sennets", "Halvern's"):
     case-insensitive, except a short code or surname (three letters or fewer),
-    which must keep its capitals ("Lee", "RGM") so ordinary words do not match.
+    which must keep its capitals ("Lee", "RGM"), and a part of a longer name
+    (Term.proper), which must keep its capital ("Grace", not "grace").
     ``case=False`` ignores case for every term (to compare names with names)."""
     if not case:
         return re.compile(rf"(?<![\w]){re.escape(term)}(?![\w])", re.I)
     if len(term) <= 3:
         return re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])")
+    if getattr(term, "proper", False):
+        return re.compile(rf"(?<!\w)(?:{re.escape(term)}|{re.escape(term.upper())})(?:s|S|'s|\u2019s|'S)?(?!\w)")
     return re.compile(rf"(?<!\w){re.escape(term)}(?:s|'s|\u2019s)?(?!\w)", re.I)
 
 
+def accented(name: str) -> str:
+    """A name with an acute accent on its first vowel ("Sinéad"-style spelling)."""
+    i = next(i for i, ch in enumerate(name) if ch.lower() in "aeiou")
+    return unicodedata.normalize("NFC", name[:i + 1] + "\u0301" + name[i + 1:])
+
+
+def proper_parts(foreign: list) -> list:
+    return [t for t in foreign if getattr(t, "proper", False)]
+
+
 def foreign_terms_in(text: str, foreign: list) -> list:
-    return [term for term in foreign if _term_pattern(term).search(text)]
+    """The foreign terms ``text`` names, read with accents removed."""
+    plain = fold(text)
+    return [term for term in foreign if _term_pattern(term).search(plain)]
 
 
 # What a consultant must be able to find for either client.
@@ -488,6 +544,8 @@ def test_content_rules() -> None:
         code = theirs.ENGAGEMENT["code"].split("-")
         brand_words = [w for b, _ in theirs.BASE["brands"] for w in b.split() if w.lower() not in GENERIC_NAME_WORDS
                        and w != theirs.KEY.capitalize()]
+        proper_brand_words = [w for b, _ in theirs.BASE["brands"] if len(b.split()) > 1 for w in b.split()
+                              if w.lower() not in GENERIC_NAME_WORDS and w != theirs.KEY.capitalize()] or brand_words
         probes = [
             f"Copied to {theirs.PEOPLE['cfo']} on 1 December.",                        # a full name
             f"Copied to {theirs.PEOPLE['cfo'].split()[-1]} on 1 December.",            # a surname alone
@@ -504,15 +562,36 @@ def test_content_rules() -> None:
             f"Filed under {''.join(code)}.",                                           # the code, run together
             f"Filed under {''.join(code[1:])}.",                                       # part of it, run together
             f"Filed under {code[1].lower()} folder.",                                  # a part, lower case
-            f"Filed under {code[0]} programme.",                                       # the two-letter part
             f"Filed under {code[0]} {code[1]} {code[2]}.",                             # spaced out
             f"Ask {theirs.PEOPLE['cfo'].split()[0]} for the file.",                    # a first name alone
             f"Ask {theirs.PEOPLE['ceo'].split()[0]} for the file.",                    # another
+            f"See the {code[1].capitalize()} folder.",                                 # a code part, title case
+            f"Ask {accented(theirs.PEOPLE['cfo'].split()[0])} for the file.",          # an accented first name
+            f"Copied to {accented(theirs.PEOPLE['cfo'])} on 1 December.",              # an accented full name
+            f"Two {proper_brand_words[0]}s were delisted.",                            # a brand word, capitalised
         ]
+        # A surname with a caron on a c, s or z, as a Central European spelling would write it ("Kovač").
+        caron = next((n.split()[-1] for n in sorted(theirs.PEOPLE.values())
+                      if any(ch in "csz" for ch in n.split()[-1][1:])), None)
+        if caron:
+            i = next(i for i, ch in enumerate(caron) if i and ch in "csz")
+            probes.append(f"Ask Mr {unicodedata.normalize('NFC', caron[:i + 1] + chr(0x30C) + caron[i + 1:])}.")
+        # A short retailer name written as its initials ("P&V", "QWC").
+        probes += [f"{form} wants a meeting on 8 December." for name in [r[0] for r in theirs.PRICING["retailers"]]
+                   for form in sorted(initials(name))][:4]
+        # A part of a region joined by an ampersand ("Middle East").
+        probes += [f"Sales in the {piece.strip()} rose." for region in theirs.BASE["regions"] if "&" in region
+                   for piece in region.split("&") if piece.strip().lower() not in
+                   {w.lower() for r in CONTENT[key].BASE["regions"] for w in r.split()}]
         for probe in probes:
             found = foreign_terms_in(probe, foreign)
             check(f"{key}: the isolation guard catches the other client's name in: {probe}", bool(found), probe)
-        clean = "The steering committee met on 12 November. Gatekeeper. Leeward. A tv advert. Curriculum vitae."
+        # Ordinary words that happen to be part of the other client's names: lower case, a
+        # two-letter code part alone, a first name used as a word.
+        clean = ("The steering committee met on 12 November. Gatekeeper. Leeward. A tv advert. Curriculum vitae. "
+                 "Invoices carry a 30-day grace period. The consultant's CV is attached. An apple orchard. "
+                 "A draper's shop. The east wing. The middle of the year. Halve the deals. Cash and carry.")
+        clean += " " + " ".join(f"The {w.lower()} of it." for w in proper_parts(foreign))
         check(f"{key}: the isolation guard does not fire on ordinary words", foreign_terms_in(clean, foreign) == [],
               str(foreign_terms_in(clean, foreign)))
         check(f"{key}: no name or brand retired by an earlier review is back", retired_names_in(blob) == 0,
