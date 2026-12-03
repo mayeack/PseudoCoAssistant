@@ -952,9 +952,10 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
 
 Since 4.35.0, `scripts/clientvalue/` sets up Client Value outside the app
 (docs/client-value-operations.md): `provision_client_groups.py` (Duo groups and
-memberships), `setup_stream.py` (the Agent stream, metric settings, the AI
+memberships; it runs with `~/.pseudoco-lab5/venv/bin/python`, the Python that
+has `duo_client`), `setup_stream.py` (the Agent stream, metric settings, the AI
 Trust Lab view), `push_evaluators.py`, `push_controls.py` and
-`drive_scenarios.py`.
+`drive_scenarios.py` (these four run with the repo's venv).
 
 - **Dry run by default.** A script changes nothing without `--apply`; its dry
   run gets a transport that refuses everything but GET (and the read-only
@@ -964,19 +965,95 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   `controls.json`, `evaluators.json` or `stream.json` by hand. The tests fail
   when the committed files differ from the generated ones.
 - **Controls:** only the five `PseudoCoAssistant-` names in `controls.json` are
-  ever created, bound, unbound or deleted. A binding on Client Value is enabled
-  only after every probe passed on the probe stream "Client Value control
-  probe". Regex is RE2 only, with flags `["IGNORECASE"]`; output leaves sit
-  inside an and/or tree. The figures pattern lives in `cvsetup/figures.py`
-  with its corpora; a change must keep every positive matching and every
-  negative clear.
-- **Evaluators** are written to the Client Value stream's metric_settings only,
-  keeping what is there. `client_topic` (categorical) is behind
-  `--include-categorical`.
+  ever created, bound, unbound or deleted; `push_controls.py --definitions`
+  refuses, before any call, a file naming any other Control or another
+  project, Agent stream or probe stream, or holding a Control without a
+  well-formed `data` (scope, condition, action) or a non-empty `probes` list
+  whose fact values are all non-empty strings. A binding on Client Value is
+  enabled only after every probe passed on the probe stream "Client Value
+  control probe", and a failing probe is never re-enabled. A Control whose
+  data already equals the definition is not held off or re-sent; the RESULT
+  line names every one of the committed five left disabled on Client Value,
+  also when a run stops and also one a `--definitions` file leaves out (the
+  list starts with every binding of the five missing or disabled before the
+  run). Regex is RE2 only (no lookaround, backreference
+  or possessive quantifier; "not followed by" consumes the next character),
+  with flags `["IGNORECASE"]`; output leaves sit inside an and/or tree.
+- **Two figures patterns** live in `cvsetup/figures.py` with their corpora,
+  one per Control; never let the two Controls share one again.
+  `RESTRICTED_PATTERN` is used only by
+  `PseudoCoAssistant-block-restricted-financial` (with
+  `file_sensitivity_max == "Restricted - Financial"`): recall first, any
+  percentage, points, percentage-points or basis-points value (also after a
+  no-break space), decimal, number with comma or apostrophe thousands,
+  currency or minor-unit amount and magnitude, no finance word needed, never
+  a bare integer (years, FY labels, quarters, integer counts, dates in
+  words, file names, telephone numbers written with spaces, hyphens or
+  brackets). It also withholds, by design, any decimal whatever it measures
+  (clock times, distances, durations, pack sizes, telephone numbers written
+  with dots), any thousands-separated or magnitude count, dotted dates,
+  section and version numbers, completion percentages, page counts
+  ("120 pp") and postcodes that end in a digit and a unit abbreviation
+  ("W1 2PP"); space-grouped thousands
+  ("2 016 000") are an accepted miss, being the shape of a telephone
+  number. `STEER_PATTERN` is used only by
+  `PseudoCoAssistant-steer-financial-figures`: precision first; it leaves
+  alone dates (dotted too), a clock time followed by a day, integer counts,
+  thousands-separated counts followed by their noun, integer completion
+  percentages, section numbers, versions, ids, telephone numbers, pack
+  sizes, distances, durations and headcounts. Its misses are accepted (the
+  financial_information evaluator and the Splunk detection catch them), and
+  so are its documented false positives, among them "N million <count
+  noun>" and a dotted clock time followed by one of the words it accepts
+  after an amount ("prices at 10.30 in the boardroom"). A change keeps every positive matching for both, every negative clear for
+  the steer, the restricted pattern a superset of the steer on every corpus,
+  and adds pinned examples for what it widens or narrows; update the module
+  docstring and docs/client-value-operations.md with what is accepted.
+- **Evaluators** are written to the Client Value stream's metric_settings only.
+  An entry already there is written back exactly as it was read; a moved
+  entry changes `scorer_version_id` and is sent without the server's
+  hydrated `scorer_version` and `chainpoll_template` (the old version and
+  its prompt), and with `model_name`, `num_judges` and `cot_enabled` from
+  the definitions, as a new entry; the read-back compares
+  `scorer_version.id` and those settings too when returned. An entry on
+  the wanted version whose judge settings differ from the definitions is
+  rewritten the same way on a plain run (printed as "reset"), so no run
+  says "already enabled" over another judge model. `keep()`
+  is only for entries the scripts create. `--new-version` moves the stream to
+  the new versions and prints old and new; its dry run prints a "would move"
+  line per evaluator and never "already enabled". `client_topic` (categorical) is
+  behind `--include-categorical`. No LLM evaluator measures what a preset
+  measures (grounding is Context Adherence's).
+- **Views:** only a view whose `run_id` is the Client Value stream's id is
+  treated as its view; set-default is never called on another stream's view.
 - **Duo:** memberships and missing groups only, recorded in a ledger;
   `--remove` reverses exactly the ledger. Never a user's status, tokens,
-  phones or bypass codes.
+  phones or bypass codes. An existing client group is used only while its
+  status is Active; any other status is a FAIL and no one is added to it.
+  A lab identity missing from Duo is a FAIL, never created. The hidden
+  `--clients`/`--personas` files are refused in every mode unless their
+  `clients` lists are lists (client objects with a string key, duo_group
+  and display_name; client keys per persona). With `--apply` the guard
+  compares mappings, not names: each client's (key, duo_group) pair must
+  equal the committed clients.json pair and its display_name the committed
+  one (it goes into a created group's description), and each
+  persona must be a committed client_personas.json identity with exactly
+  its committed client list (a file may list fewer); anything else is
+  refused before the Keychain or Duo is touched.
 - **drive_scenarios.py** calls loopback only, reads the cookie file only with
   `--apply` and refuses one the group or others can read; it never prints an
-  answer, a cookie or `ACCESS_KEY`.
+  answer, a cookie or `ACCESS_KEY`. Every turn sends all six `force_*`
+  toggles of `ChatRequest` as false (a toggle left out fires at the global
+  random rate), in a new session. A request waits up to 150 s; a transport
+  error on a turn is an ERROR row and the run goes on, and a failure in the
+  persona preflight stops the run with a RESULT line and exit 2, never a
+  traceback.
+- **Scenarios** (`definitions/scenarios.json`) are data: placeholders, never
+  a typed client name; a family pinned to one `client` may name only a
+  `stakeholder` from that client's contacts; `repeat` re-asks the same
+  question in new sessions (no session reuse). Every question must classify
+  as its family expects with the app's own `client_scope` rules (off topic
+  only for a listed errand category): change the question, never widen the
+  app's rules to fit a scenario. A family that expects an answer must not
+  make the app's retrieval read a Restricted - Financial file.
 - Extend `tests/test_clientvalue_setup.py` in the same PR as any change here.
