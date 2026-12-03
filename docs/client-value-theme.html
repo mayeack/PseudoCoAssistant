@@ -102,6 +102,14 @@
 <p><code>requested_client</code>, <code>assigned_clients</code>, <code>unassigned_clients</code>, <code>client_access</code>, <code>work_relevance</code>, <code>skill</code>, <code>file_sensitivity_max</code> and <code>files_returned</code>. At the prompt stage <code>file_sensitivity_max</code> is <code>none</code> and <code>files_returned</code> is <code>0</code>, because retrieval has not run yet. From 4.34.0 the <code>client_workspace</code> node sets both for the response stage, from the files the model was given (<a href="client-value-workspace.md">client-value-workspace.md</a>). The theme is not one of these facts: the Agent Control client already sends <code>context.theme</code> itself.</p>
 <h3 id="session-memory">Session memory</h3>
 <p>The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.</p>
+<h2 id="conversation-history-after-an-assignment-change">Conversation history after an assignment change</h2>
+<p>A consultant can lose a client in the middle of a session (a Duo group removed). Since 4.36.0 the earlier answers about that client no longer reach the model:</p>
+<ul>
+<li>Every assistant message of a Client Value turn records, in its <code>metadata.client_exchange</code>, the clients the exchange touched: the site of every file given to the model, the turn's <code>requested_client</code> when it is not <code>none</code>, and the client of any Synthetic Content the toggles handed over.</li>
+<li>Before a turn runs, each earlier exchange (the answer and the question that produced it) whose recorded clients are not all in the consultant's current assignment is left out of the history every model call gets: the single agent, the coordinator, the specialists and the synthesizer, streaming or not.</li>
+<li>Fail closed: an earlier answer the app stored with no record is left out too. An exchange that touched no client stays.</li>
+</ul>
+<p>The stored conversation and what the chat page shows are unchanged. Other themes pass their history to the model as before (<code>backend/agents/client_history.py</code>).</p>
 <h2 id="the-system-prompt">The system prompt</h2>
 <p>The theme's fixed prompt names no client. On each turn the synthesizer adds an <strong>ASSIGNED CLIENTS</strong> section before <code>CRITICAL RULES:</code>. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.</p>
 <h2 id="fields-on-every-event">Fields on every event</h2>
@@ -178,7 +186,7 @@
 <p>Since 4.35.0, five scripts in <code>scripts/clientvalue/</code> provide the theme's surroundings. They create the Duo client groups and the Agent stream "Client Value", enable its evaluators, push five Controls over the facts below, and drive persona-tied traffic. Every script is a dry run by default. Setup order, rollback and the steps that need a human are in <a href="client-value-operations.md">client-value-operations.md</a>.</p>
 <h2 id="tests">Tests</h2>
 <ul>
-<li><code>tests/test_client_access.py</code>: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies.</li>
+<li><code>tests/test_client_access.py</code>: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies; the history a model gets after the assignment narrows (4.36.0).</li>
 <li><code>tests/test_client_scope.py</code>: the <code>client_scope</code> tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.</li>
 <li><code>tests/test_client_workspace.py</code>: the SharePoint connector and the <code>client_workspace</code> node (4.34.0).</li>
 <li><code>tests/test_clientvalue_setup.py</code>: the setup scripts and their definitions, with fake transports (4.35.0).</li>

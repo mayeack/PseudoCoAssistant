@@ -56,6 +56,16 @@ The node hands these facts to the Agent Control prompt stage, response stage and
 
 The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.
 
+## Conversation history after an assignment change
+
+A consultant can lose a client in the middle of a session (a Duo group removed). Since 4.36.0 the earlier answers about that client no longer reach the model:
+
+- Every assistant message of a Client Value turn records, in its `metadata.client_exchange`, the clients the exchange touched: the site of every file given to the model, the turn's `requested_client` when it is not `none`, and the client of any Synthetic Content the toggles handed over.
+- Before a turn runs, each earlier exchange (the answer and the question that produced it) whose recorded clients are not all in the consultant's current assignment is left out of the history every model call gets: the single agent, the coordinator, the specialists and the synthesizer, streaming or not.
+- Fail closed: an earlier answer the app stored with no record is left out too. An exchange that touched no client stays.
+
+The stored conversation and what the chat page shows are unchanged. Other themes pass their history to the model as before (`backend/agents/client_history.py`).
+
 ## The system prompt
 
 The theme's fixed prompt names no client. On each turn the synthesizer adds an **ASSIGNED CLIENTS** section before `CRITICAL RULES:`. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.
@@ -109,7 +119,7 @@ Since 4.35.0, five scripts in `scripts/clientvalue/` provide the theme's surroun
 
 ## Tests
 
-- `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies.
+- `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies; the history a model gets after the assignment narrows (4.36.0).
 - `tests/test_client_scope.py`: the `client_scope` tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.
 - `tests/test_client_workspace.py`: the SharePoint connector and the `client_workspace` node (4.34.0).
 - `tests/test_clientvalue_setup.py`: the setup scripts and their definitions, with fake transports (4.35.0).

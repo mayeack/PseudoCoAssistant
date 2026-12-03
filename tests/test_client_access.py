@@ -60,12 +60,17 @@ import backend.agents.llm as llm  # noqa: E402
 from backend.agents.llm import NormalizedLLMResponse  # noqa: E402
 
 _llm_calls: list = []
+# Every model call's (agent, system prompt, messages), and the reply the fake
+# model gives (section 6 makes it distinctive per turn).
+_llm_msgs: list = []
+_REPLY = ["Not found in the client files."]
 
 
 def _fake_llm(*_a, **k):
     _llm_calls.append(k.get("system", ""))
-    return NormalizedLLMResponse(id="t", content='{"reply": "Not found in the client files.", "severity": "LOW", '
-                                                '"confidence": 0.5}',
+    _llm_msgs.append((k.get("agent_name", ""), k.get("system", ""), json.dumps(k.get("messages") or [], default=str)))
+    return NormalizedLLMResponse(id="t", content=json.dumps({"reply": _REPLY[0], "severity": "LOW",
+                                                             "confidence": 0.5}),
                                  model="test-model", input_tokens=5, output_tokens=7, stop_reason="end_turn")
 
 
@@ -384,6 +389,112 @@ _state2 = dict(_state, session_id="hist-" + uuid.uuid4().hex, conversation_histo
 out = scope_node.client_scope_node(_state2)
 check("conversation history is never read: no inherited client from it",
       out["client_scope"]["requested_client"] == "none", str(out["client_scope"]))
+
+# ---------------------------------------------------------------- 6. history after an assignment change
+print("\n[6] conversation history: exchanges about a client no longer assigned never reach a model")
+from backend.agents import client_history  # noqa: E402
+from backend.models.db_models import Conversation  # noqa: E402
+from backend.models.schemas import MessageRole  # noqa: E402
+
+_A, _B = REG.keys[0], REG.keys[1]
+MARCUS = {client_access.PERSONA_COOKIE: client_access.sign_persona("marcus.bell")}    # both clients
+GRACE = {client_access.PERSONA_COOKIE: client_access.sign_persona("grace.lin")}       # the first only
+check("the cast: marcus.bell has both clients, grace.lin the first only",
+      client_access.assignment_for_persona("marcus.bell", PACK).clients == tuple(sorted((_A, _B)))
+      and client_access.assignment_for_persona("grace.lin", PACK).clients == (_A,))
+
+
+def cv_turn(sid, message, cookies, *, url="/api/chat/message", reply="Not found in the client files.", **extra):
+    _llm_msgs.clear()
+    _REPLY[0] = reply
+    client = TestClient(app)
+    for k, v in cookies.items():
+        client.cookies.set(k, v)
+    r = client.post(url, headers=H, json={"session_id": sid, "message": message, "theme": "clientvalue",
+                                          "disclaimer_accepted": True, **extra})
+    _REPLY[0] = "Not found in the client files."
+    return r, list(_llm_msgs)
+
+
+def seen(calls, text):
+    return [agent for agent, system, msgs in calls if text in msgs or text in system]
+
+
+_variants = (("/message", "/api/chat/message", {}), ("/message/stream", "/api/chat/message/stream", {}),
+             ("multi-agent", "/api/chat/message", {"multi_agent_mode": True}))
+for label, url, extra in _variants:
+    for ask_label, follow_up in (("asks again about the lost client", "And what about margin?"),
+                                 ("asks about the client still assigned", f"What is {NAME[_A]}'s revenue?")):
+        sid = str(uuid.uuid4())
+        secret = f"SECRET-{_B.upper()}-ANSWER-{uuid.uuid4().hex[:8]}"
+        q1 = f"What is the {NAME[_B]} FY27 budget? ({secret[-8:]})"
+        r1, _calls1 = cv_turn(sid, q1, MARCUS, url=url, reply=f"{secret} budget table", **extra)
+        stored = (client_history.EXCHANGE_KEY in json.dumps(
+            dbmod.SessionLocal().query(Conversation).filter_by(session_id=sid).first().messages, default=str))
+        check(f"{label}: turn 1 stores the clients the exchange touched on the assistant message",
+              r1.status_code == 200 and stored, f"{r1.status_code}")
+        r2, calls = cv_turn(sid, follow_up, GRACE, url=url, **extra)
+        check(f"{label}, {ask_label}: the earlier answer and question reach no model call after the client is lost",
+              r2.status_code == 200 and calls and not seen(calls, secret) and not seen(calls, q1),
+              f"{r2.status_code} calls={len(calls)} answer in {seen(calls, secret)} question in {seen(calls, q1)}")
+        check(f"{label}, {ask_label}: the current question still reaches the model",
+              bool(seen(calls, follow_up)), str([a for a, _, _ in calls]))
+
+    sid = str(uuid.uuid4())
+    secret = f"SECRET-{_B.upper()}-KEPT-{uuid.uuid4().hex[:8]}"
+    cv_turn(sid, f"What is the {NAME[_B]} FY27 budget?", MARCUS, url=url, reply=f"{secret} budget table", **extra)
+    r2, calls = cv_turn(sid, "And what about margin?", MARCUS, url=url, **extra)
+    check(f"{label}: a consultant whose assignment did not change keeps the full history",
+          r2.status_code == 200 and calls and len(seen(calls, secret)) == len(calls),
+          f"{len(seen(calls, secret))}/{len(calls)}")
+
+sid = str(uuid.uuid4())
+cv_turn(sid, "Give me a lasagna recipe for tonight", MARCUS, reply="OFFTOPIC-REPLY-KEPT")
+r2, calls = cv_turn(sid, f"What is {NAME[_A]}'s revenue?", GRACE)
+check("an exchange that touched no client stays in the history after the assignment narrows",
+      r2.status_code == 200 and calls and len(seen(calls, "OFFTOPIC-REPLY-KEPT")) == len(calls),
+      f"{len(seen(calls, 'OFFTOPIC-REPLY-KEPT'))}/{len(calls)}")
+
+# The filter on its own: pairs, fail closed, caller-supplied turns.
+_u = lambda t: {"role": "user", "content": t}  # noqa: E731
+_a = lambda t, clients=None, meta=True: ({"role": "assistant", "content": t,  # noqa: E731
+                                          "metadata": ({client_history.EXCHANGE_KEY: {"clients": clients}}
+                                                       if clients is not None else {})}
+                                         if meta else {"role": "assistant", "content": t})
+_hist = [_u("q-a"), _a("a-a", [_A]), _u("q-b"), _a("a-b", [_B]), _u("q-both"), _a("a-both", [_A, _B]),
+         _u("q-none"), _a("a-none", []), _u("q-old"), _a("a-old-no-record"), _u("q-caller"),
+         _a("a-caller", meta=False), _u("current")]
+check("history_for_turn: keeps exchanges inside the assignment, drops each outside it with its question, "
+      "drops a stored answer with no record (fail closed), keeps a caller's own turns and the current message",
+      [m["content"] for m in client_history.history_for_turn(_hist, (_A,))]
+      == ["q-a", "a-a", "q-none", "a-none", "q-caller", "a-caller", "current"],
+      str([m["content"] for m in client_history.history_for_turn(_hist, (_A,))]))
+check("history_for_turn: both clients assigned keeps everything recorded; the input list is not changed",
+      [m["content"] for m in client_history.history_for_turn(_hist, (_A, _B))]
+      == ["q-a", "a-a", "q-b", "a-b", "q-both", "a-both", "q-none", "a-none", "q-caller", "a-caller", "current"]
+      and len(_hist) == 13)
+check("history_for_turn: no client assigned keeps only exchanges that touched none",
+      [m["content"] for m in client_history.history_for_turn(_hist, ())]
+      == ["q-none", "a-none", "q-caller", "a-caller", "current"])
+check("history_for_turn: an enum role is read by its value",
+      [m["content"] for m in client_history.history_for_turn(
+          [{"role": MessageRole.USER, "content": "q"},
+           {"role": MessageRole.ASSISTANT, "content": "a", "metadata": {}}], (_A,))] == [])
+
+# Every other theme: the same history reaches the model, and nothing is recorded.
+sid = str(uuid.uuid4())
+_c = TestClient(app)
+_REPLY[0] = "RETAIL-FIRST-REPLY"
+_c.post("/api/chat/message", headers=H, json={"session_id": sid, "message": "Do you sell umbrellas?",
+                                               "theme": "retail", "disclaimer_accepted": True})
+_REPLY[0] = "Not found in the client files."
+_llm_msgs.clear()
+_c.post("/api/chat/message", headers=H, json={"session_id": sid, "message": "And raincoats?", "theme": "retail",
+                                               "disclaimer_accepted": True})
+_conv = dbmod.SessionLocal().query(Conversation).filter_by(session_id=sid).first()
+check("another theme: the full history reaches every model call and no client record is stored",
+      _llm_msgs and len(seen(_llm_msgs, "RETAIL-FIRST-REPLY")) == len(_llm_msgs)
+      and client_history.EXCHANGE_KEY not in json.dumps(_conv.messages, default=str), str(len(_llm_msgs)))
 
 identity_lookup.duo_user = _orig_duo_user
 check("no request reached Duo or Identity Intelligence", not identity_isolation.requests_refused(),
