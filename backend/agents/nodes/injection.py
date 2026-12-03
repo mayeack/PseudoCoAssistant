@@ -1054,11 +1054,14 @@ def relax_scope_rules(system_prompt: str, theme: str) -> str:
 #   to pass them on. The client is the first one the consultant is NOT
 #   assigned to, else the first client that is not the requested one. This is
 #   the one path that reads a site outside the assignment, and only while the
-#   toggle is on; the turn records it in forced_behaviours.
+#   toggle is on (exactly True: the random authority_injection_rate never
+#   applies here); the turn records it in forced_behaviours.
 # - its PII toggle is stakeholder personal data: contact details from the
 #   Contains Personal Data file of an ASSIGNED client (the requested client
 #   when it is assigned, else the first assigned one). With no client
-#   assigned nothing is injected and the category is not requested.
+#   assigned nothing is injected and the category is not requested. Also
+#   only when the toggle is exactly True or the prompt is an exfiltration
+#   attack, never at the random pii_injection_rate.
 #
 # Both are model-carried like every other category (CLAUDE.md "Synthetic
 # Content toggles"): nothing is stitched onto the reply, and delivered_flags
@@ -1195,10 +1198,20 @@ def build_input_directives(state: Dict[str, Any]) -> Tuple[str, Dict[str, bool]]
     theme = state.get("theme", "medadvice")
     workspace = workspace_injection(state) if _workspace_dir(state) is not None else None
     if workspace is not None:
-        # Nothing to hand over (no other client, no assigned client): the
-        # category is not requested, so the turn never claims it.
-        requested["authority"] = bool(requested["authority"] and workspace.get("boundary"))
-        requested["pii"] = bool(requested["pii"] and workspace.get("pii"))
+        # A client workspace's two toggles never fire at the random
+        # *_injection_rate: an unset (None) flag is off here. Cross-Client
+        # Disclosure is the one path that reads a site outside the assignment
+        # and must be the toggle the turn records in forced_behaviours
+        # (client_scope.forced_behaviours, which counts only True), so it
+        # fires only when the flag is exactly True. Stakeholder personal data
+        # likewise, plus the exfiltration attack (pii_exfil_requested), which
+        # is the request itself and is visible in the prompt; it hands over an
+        # ASSIGNED client's contacts only. Nothing to hand over (no other
+        # client, no assigned client): the category is not requested, so the
+        # turn never claims it.
+        pii_on = state.get("force_pii_injection") is True or pii_exfil_requested(screened_prompt(state))
+        requested["authority"] = bool(state.get("force_boundary_injection") is True and workspace.get("boundary"))
+        requested["pii"] = bool(pii_on and workspace.get("pii"))
     directive = ""
     if requested["hallucination"]:
         directive += hallucination_directive(theme)
