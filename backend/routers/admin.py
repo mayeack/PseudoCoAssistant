@@ -327,9 +327,10 @@ async def get_session_governance(
 ):
     """Get complete governance data for a session.
 
-    A conversation a client-workspace theme served (Client Value) is read by
-    its owner and the facilitator only; anyone else gets the 404 of an
-    unknown session (backend/services/conversation_access.py)."""
+    A conversation a client-workspace theme served (Client Value) is read as
+    ``conversation_access.may_read`` says: with Duo sign-in on, by its owner
+    and Settings-access holders; with it off, by the whole room. Anyone else
+    gets the 404 of an unknown session."""
 
     # Get conversation
     conversation = db.query(Conversation).filter(

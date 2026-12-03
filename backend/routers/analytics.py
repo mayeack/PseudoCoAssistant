@@ -102,8 +102,9 @@ def _llm_json(system: str, transcript: str, max_tokens: int = 400) -> Dict[str, 
 
 def _conversation(db: Session, session_id: str, request: Request) -> Conversation:
     """The session's conversation, or the 404 of an unknown session. A
-    conversation a client-workspace theme served (Client Value) is found for
-    its owner and the facilitator only (backend/services/conversation_access.py)."""
+    conversation a client-workspace theme served (Client Value) is found as
+    ``conversation_access.may_read`` says: with Duo sign-in on, for its owner
+    and Settings-access holders; with it off, for the whole room."""
     conv = db.query(Conversation).filter(Conversation.session_id == session_id).first()
     if conv is None or not may_read(request, conv):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -127,8 +128,9 @@ async def analytics_health():
 @router.get("/sessions")
 async def list_sessions(request: Request, hours: int = 24, db: Session = Depends(get_db)):
     """Sessions active in the last ``hours`` (the blueprint's GET /sessions).
-    A client-workspace conversation is listed for its owner and the
-    facilitator only."""
+    A client-workspace conversation is listed as
+    ``conversation_access.may_read`` says (Duo sign-in on: its owner and
+    Settings-access holders; off: the whole room)."""
     hours = max(1, min(int(hours), 24 * 90))
     cutoff = datetime.utcnow() - timedelta(hours=hours)
     rows = (db.query(Conversation)
