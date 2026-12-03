@@ -74,8 +74,9 @@ step context, where a Control selects ``context.<name>`` (verified live on
 sent never matches, so a Control that depends on one fails open. With no
 ``context`` the request is unchanged. A deny's own message
 (``steering_context.message``) is kept on the verdict
-(``ControlVerdict.denial_messages``) and shown to the refused user by the block
-handlers. docs/agent-control-context.md is the design.
+(``ControlVerdict.denial_messages``); the block handlers show it to the refused
+user only on a theme that sets ``ThemeConfig.control_refusal_message``.
+docs/agent-control-context.md is the design.
 
 Fully defensive: a no-op when the backend's credential is unset or the master
 switch is off, and errors are normalized into a verdict that honors
@@ -431,6 +432,11 @@ class ControlVerdict:
         not pair up, so the caller keeps the banner it had. Whitespace is
         collapsed and a message longer than ``_MAX_CONTROL_MESSAGE_CHARS`` is
         cut.
+
+        Whether a user reads it is the theme's choice
+        (``ThemeConfig.control_refusal_message``): show it only through
+        ``recommendation_engine.control_refusal_messages`` /
+        ``control_denial_note``, never straight from here.
         """
         if self.errored or len(self.matched_controls) != len(self.decisions):
             return []

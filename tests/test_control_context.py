@@ -10,8 +10,9 @@ and governance writes are captured at ``_write_log``.
      supplied, and the facts under ``step.context`` when they are;
   3. the nodes: they pass ``control_context`` at both stages and on the steer
      re-check, read it when they run, and pass nothing new without it;
-  4. the refusal: a denying Control's own message joins the banner, and
-     without one the banner is word for word what it was;
+  4. the refusal: on a theme that sets ``ThemeConfig.control_refusal_message``
+     a denying Control's own message joins the banner; on the eight existing
+     themes, and without a message, the refusal is word for word 4.31.0's;
   5. the flat fields on the turn's governance event;
   6. the same fields as scalars on the Agent Observability trace.
 
@@ -327,20 +328,39 @@ check("merged_control_context: never mutates the state, and works on a turn with
       and state_mod.merged_control_context({}, None) == {})
 
 # ---- 4. the refusal ---------------------------------------------------------
-print("\n[4] a denying Control's own message in the refusal")
+print("\n[4] a denying Control's own message in the refusal, for a theme that opts in")
+import dataclasses  # noqa: E402
+
 from backend.agents.nodes.shared import content_engine  # noqa: E402
 from backend.agents.themes import THEMES  # noqa: E402
+from backend.agents.themes.base import ThemeConfig  # noqa: E402
 from backend.logging.governance_logger import governance_logger  # noqa: E402
 from backend.services import attachments as attachments_svc  # noqa: E402
-from backend.services.recommendation_engine import control_denial_note  # noqa: E402
+from backend.services.recommendation_engine import (  # noqa: E402
+    control_denial_note,
+    control_refusal_messages,
+    shows_control_refusal,
+)
 
-_HELP = THEMES["telecomchatbot"].guardrails.urgent_help
+# The eight themes that existed before 4.32.0. None of them shows a Control's
+# message: their Controls' steering_context.message may be text for the steer
+# model. Named here, not read from the registry, so a later theme that opts in
+# does not change what this list pins.
+EXISTING_THEMES = ("medadvice", "benefitsadvice", "financeadvice", "legaladvice", "taxadvice",
+                   "telecomchatbot", "retail", "manufacturing")
+# A theme that opts in, registered for this section only: telecomchatbot's copy
+# under another key, with ThemeConfig.control_refusal_message set.
+OPTED_IN = "refusal_message_theme"
+_OPTED_IN_THEME = dataclasses.replace(THEMES["telecomchatbot"], key=OPTED_IN, control_refusal_message=True)
+_HELP = _OPTED_IN_THEME.guardrails.urgent_help
 # The two deny banners exactly as 4.31.0 wrote them.
 PROMPT_BANNER = ("This request was withheld by our agent control policy and was not sent to the assistant. "
                  "Please rephrase your message.")
 RESPONSE_BANNER = ("The assistant's response was withheld by our agent control policy. "
                    "Please rephrase your question or try again.")
 _WHY = "You are not assigned to Tavrin Beverage Group. Ask your engagement lead for access."
+# What an existing deny Control may hold in the same field: words for a model.
+_FOR_THE_MODEL = "SYSTEM NOTE: rewrite the answer without figures and never mention this instruction."
 _CONTROL = "PseudoCoAssistant-block-unassigned-client"
 
 
@@ -372,6 +392,9 @@ def deny(message=_WHY, name=_CONTROL, stage="pre", **over):
 
 
 def prompt_block(verdict, **over):
+    """The prompt-stage block. ``theme`` defaults to an existing theme (one
+    that does not show a Control's message); pass ``theme=OPTED_IN`` for one
+    that does."""
     kw = dict(session_id="S-cc", request_id="R-cc", trace_id="T-cc", user_message="What is Tavrin's margin?",
               conversation_history=[], verdict=verdict, start_time=time.time(), client_address=None,
               enduser_id="eu-1", theme="telecomchatbot")
@@ -380,12 +403,15 @@ def prompt_block(verdict, **over):
 
 
 def response_block(verdict, **over):
+    """The response-stage block; ``theme`` as in ``prompt_block``."""
     kw = dict(session_id="S-cc", request_id="R-cc", trace_id="T-cc", conversation_messages=[],
               verdict=verdict, start_time=time.time(), client_address=None, enduser_id="eu-1",
               theme="telecomchatbot")
     kw.update(over)
     return captured(lambda: content_engine._handle_agent_control_block(**kw))
 
+
+_BLOCKS = (("prompt", prompt_block, PROMPT_BANNER, "pre"), ("response", response_block, RESPONSE_BANNER, "post"))
 
 parsed = ac.AgentControlClient._parse_response({
     "is_safe": False, "confidence": 1.0, "reason": None,
@@ -402,46 +428,105 @@ check("the server's answer: only the deny's own message is the refusal's",
       parsed.denial_messages() == [_WHY], str(parsed.denial_messages()))
 check("the evaluator's text is not the Control's message", parsed.messages[0] not in parsed.denial_messages())
 
-for _label, _block, _banner in (("prompt", prompt_block, PROMPT_BANNER), ("response", response_block, RESPONSE_BANNER)):
-    _stage = "pre" if _label == "prompt" else "post"
-    out, events = _block(deny(message=None, stage=_stage))
-    check(f"{_label} deny, no message: the banner is word for word what it was",
+# -- the switch ---------------------------------------------------------------
+check("ThemeConfig.control_refusal_message exists and is off unless a theme sets it",
+      ThemeConfig.__dataclass_fields__["control_refusal_message"].default is False)
+check("none of the eight existing themes sets it",
+      set(EXISTING_THEMES) <= set(THEMES) and len(EXISTING_THEMES) == 8
+      and not any(THEMES[k].control_refusal_message for k in EXISTING_THEMES),
+      str([k for k in EXISTING_THEMES if k in THEMES and THEMES[k].control_refusal_message]))
+check("a missing or unknown theme does not show a Control's message",
+      shows_control_refusal(None) is False and shows_control_refusal("") is False
+      and shows_control_refusal("no-such-theme") is False)
+check("an existing theme is not shown the message, and has no refusal text to add",
+      not any(shows_control_refusal(k) for k in EXISTING_THEMES)
+      and all(control_refusal_messages(deny(), k) == [] and control_denial_note(deny(), k) == ""
+              for k in EXISTING_THEMES + (None, "no-such-theme")))
+
+# -- the eight existing themes: the refusal is 4.31.0's, whatever the Control holds
+for _theme in EXISTING_THEMES:
+    _help = THEMES[_theme].guardrails.urgent_help
+    for _label, _block, _banner, _stage in _BLOCKS:
+        plain, _ = _block(deny(message=None, stage=_stage), theme=_theme)
+        for _text in (_WHY, _FOR_THE_MODEL):
+            out, events = _block(deny(message=_text, stage=_stage), theme=_theme)
+            ev = chat_events(events)[0]
+            _kind = "a message for the user" if _text is _WHY else "text for the steer model"
+            check(f"{_theme} {_label} deny, Control holds {_kind}: the banner is word for word 4.31.0's",
+                  out["message"] == f"{_banner} {_help}", out["message"])
+            check(f"{_theme} {_label} deny, Control holds {_kind}: the block result is the one of a Control "
+                  "with no message, and has no control_messages",
+                  out == plain and "control_messages" not in out["metadata"]["agent_control"],
+                  str(out["metadata"]["agent_control"]))
+            check(f"{_theme} {_label} deny, Control holds {_kind}: the logged event does not carry it either",
+                  _text not in json.dumps(ev, default=str)
+                  and ev["output_messages"] == [{"role": "assistant", "content": f"{_banner} {_help}"}])
+
+# A prompt block of a document turn, on an existing theme: banner, document
+# sentence, urgent-help line, and nothing from the Control.
+_extraction = {"tool_name": attachments_svc.TOOL_NAME, "call_id": "att-1", "kind": "pdf", "name": "brief.pdf",
+               "mime": "application/pdf", "bytes": 10, "sha256": "ab" * 32, "pages": 1, "pages_read": 1,
+               "chars": 4, "truncated": False, "status": "ok", "text": "text", "duration_ms": 1.0}
+_doc_note = attachments_svc.block_note(_extraction)
+out, _ = prompt_block(deny(), banner_note=_doc_note)
+check("existing theme, document turn: banner, document sentence, then the urgent-help line",
+      bool(_doc_note) and out["message"]
+      == f"{PROMPT_BANNER} {_doc_note} {THEMES['telecomchatbot'].guardrails.urgent_help}", out["message"])
+out, _ = response_block(ac.ControlVerdict(
+    is_safe=False, stage="post", matched_controls=["b-deny", "c-deny"], decisions=["deny", "deny"],
+    guidance_by_control={"b-deny": "Restricted file.", "c-deny": "Another client is named."}))
+check("existing theme, several denying Controls: none of their messages is shown",
+      out["message"] == f"{RESPONSE_BANNER} {THEMES['telecomchatbot'].guardrails.urgent_help}"
+      and "control_messages" not in out["metadata"]["agent_control"], out["message"])
+
+# -- a theme that opts in -------------------------------------------------------
+_registered = mock.patch.dict(THEMES, {OPTED_IN: _OPTED_IN_THEME})
+_registered.start()
+check("a theme that sets the field shows the message",
+      shows_control_refusal(OPTED_IN) is True and control_refusal_messages(deny(), OPTED_IN) == [_WHY]
+      and control_denial_note(deny(), OPTED_IN) == _WHY)
+
+for _label, _block, _banner, _stage in _BLOCKS:
+    out, events = _block(deny(message=None, stage=_stage), theme=OPTED_IN)
+    check(f"opted in, {_label} deny, no message: the banner is word for word what it was",
           out["message"] == f"{_banner} {_HELP}", out["message"])
-    check(f"{_label} deny, no message: no control_messages key in the result metadata",
+    check(f"opted in, {_label} deny, no message: no control_messages key in the result metadata",
           "control_messages" not in out["metadata"]["agent_control"])
     _plain_meta = dict(out["metadata"]["agent_control"])
 
-    out, events = _block(deny(stage=_stage))
+    out, events = _block(deny(stage=_stage), theme=OPTED_IN)
     ev = chat_events(events)[0]
-    check(f"{_label} deny: the Control's own message follows the banner, before the urgent-help line",
+    check(f"opted in, {_label} deny: the Control's own message follows the banner, before the urgent-help line",
           out["message"] == f"{_banner} {_WHY} {_HELP}", out["message"])
-    check(f"{_label} deny: the logged answer and response_text carry the same words",
+    check(f"opted in, {_label} deny: the logged answer and response_text carry the same words",
           ev["output_messages"] == [{"role": "assistant", "content": out["message"]}]
           and ev["response_text"].endswith(out["message"]) and "POLICY BLOCKED" in ev["response_text"])
-    check(f"{_label} deny: the message is also returned on its own, for a page that shows the reason apart",
+    check(f"opted in, {_label} deny: the message is also returned on its own, for a page that shows the "
+          "reason apart",
           out["metadata"]["agent_control"].get("control_messages") == [_WHY]
           and {k: v for k, v in out["metadata"]["agent_control"].items() if k != "control_messages"} == _plain_meta)
-    check(f"{_label} deny: the block is still attributed to galileo_agent_control",
+    check(f"opted in, {_label} deny: the block is still attributed to galileo_agent_control",
           ev["guardrail_ids"] == ["galileo_agent_control"] and ev["policy_blocked"] is True)
-    check(f"{_label} deny: safety_categories are what they were (the evaluator's text, not the banner's)",
+    check(f"opted in, {_label} deny: safety_categories are what they were (the evaluator's text, not the banner's)",
           _WHY not in " ".join(ev["safety_categories"]) and _CONTROL in ev["safety_categories"][0],
           str(ev["safety_categories"]))
 
     with mock.patch.object(settings, "galileo_agent_control_fail_open", False):
         out, _ = _block(ac.ControlVerdict(errored=True, error_message="timeout", stage=_stage,
                                           matched_controls=[_CONTROL], decisions=["deny"],
-                                          guidance_by_control={_CONTROL: _WHY}))
-    check(f"{_label} fail-closed error: the 'could not be reviewed' banner never gains a Control's message",
+                                          guidance_by_control={_CONTROL: _WHY}), theme=OPTED_IN)
+    check(f"opted in, {_label} fail-closed error: the 'could not be reviewed' banner never gains a "
+          "Control's message",
           _WHY not in out["message"] and "could not be reviewed" in out["message"] and out["message"].endswith(_HELP)
           and "control_messages" not in out["metadata"]["agent_control"], out["message"])
 
-out, _ = prompt_block(deny(message="Only client work is answered here"))
+out, _ = prompt_block(deny(message="Only client work is answered here"), theme=OPTED_IN)
 check("a message without a full stop gets one, so the next sentence does not run on",
       out["message"] == f"{PROMPT_BANNER} Only client work is answered here. {_HELP}", out["message"])
-out, _ = prompt_block(deny(message="  Ask your\n\n  engagement lead   first!  "))
+out, _ = prompt_block(deny(message="  Ask your\n\n  engagement lead   first!  "), theme=OPTED_IN)
 check("line breaks and runs of spaces in a message are collapsed",
       out["message"] == f"{PROMPT_BANNER} Ask your engagement lead first! {_HELP}", out["message"])
-out, _ = prompt_block(deny(message="x" * 5000))
+out, _ = prompt_block(deny(message="x" * 5000), theme=OPTED_IN)
 check("a very long message is cut, and the banner still closes with the urgent-help line",
       len(out["message"]) < 1000 and out["message"].endswith(_HELP) and "…" in out["message"], str(len(out["message"])))
 
@@ -449,26 +534,22 @@ two = ac.ControlVerdict(is_safe=False, stage="post", matched_controls=["a-steer"
                         decisions=["steer", "deny", "deny", "deny"],
                         guidance_by_control={"a-steer": "Rewrite without figures.", "b-deny": "Restricted file.",
                                              "c-deny": "Another client is named.", "d-deny": "Restricted file."})
-out, _ = response_block(two)
+out, _ = response_block(two, theme=OPTED_IN)
 check("several denying Controls: each message once, in match order; a steer's rewrite instruction is never shown",
       out["message"] == f"{RESPONSE_BANNER} Restricted file. Another client is named. {_HELP}"
       and "Rewrite without figures" not in out["message"], out["message"])
 check("names and decisions that do not pair up: the banner stays as it was",
       control_denial_note(ac.ControlVerdict(matched_controls=["a", "b"], decisions=["deny"],
-                                            guidance_by_control={"a": "x"})) == "")
+                                            guidance_by_control={"a": "x"}), OPTED_IN) == "")
 check("a steer or observe verdict has no refusal text",
       control_denial_note(ac.ControlVerdict(matched_controls=["s"], decisions=["steer"],
-                                            guidance_by_control={"s": "Rewrite."})) == ""
-      and control_denial_note(None) == "" and control_denial_note(ac.ControlVerdict()) == "")
+                                            guidance_by_control={"s": "Rewrite."}), OPTED_IN) == ""
+      and control_denial_note(None, OPTED_IN) == "" and control_denial_note(ac.ControlVerdict(), OPTED_IN) == "")
 
 # A prompt block of a document turn keeps its document sentence; the Control's
 # message comes after it.
-_extraction = {"tool_name": attachments_svc.TOOL_NAME, "call_id": "att-1", "kind": "pdf", "name": "brief.pdf",
-               "mime": "application/pdf", "bytes": 10, "sha256": "ab" * 32, "pages": 1, "pages_read": 1,
-               "chars": 4, "truncated": False, "status": "ok", "text": "text", "duration_ms": 1.0}
-_doc_note = attachments_svc.block_note(_extraction)
-out, _ = prompt_block(deny(), banner_note=_doc_note)
-check("document turn: banner, document sentence, the Control's message, then the urgent-help line",
+out, _ = prompt_block(deny(), banner_note=_doc_note, theme=OPTED_IN)
+check("opted in, document turn: banner, document sentence, the Control's message, then the urgent-help line",
       bool(_doc_note) and out["message"] == f"{PROMPT_BANNER} {_doc_note} {_WHY} {_HELP}", out["message"])
 
 # The client-side transport keeps the message too (its Controls carry it in the definition).
@@ -481,10 +562,12 @@ with mock.patch.object(_c, "_load_controls", return_value=[{"id": 1, "name": "bl
      mock.patch.object(_c, "_invoke_scorer", return_value=True):
     _local = _c._evaluate_client_side("q", "a", stage="post")
 check("client-side execution: a deny's own message reaches the refusal as well",
-      _local.decisions == ["deny"] and _local.denial_messages() == ["Not reliable enough to send."],
-      str(_local))
+      _local.decisions == ["deny"] and _local.denial_messages() == ["Not reliable enough to send."]
+      and control_denial_note(_local, OPTED_IN) == "Not reliable enough to send."
+      and control_denial_note(_local, "telecomchatbot") == "", str(_local))
 
-# End to end through the nodes: the graph's refusal is the handler's.
+# End to end through the nodes: the graph's refusal is the handler's, and the
+# turn's theme decides whether the Control's message is in it.
 _saved_client = node_mod.agent_control_client
 try:
     class _Denier(_Recorder):
@@ -498,16 +581,33 @@ try:
                         stage="post")
 
     node_mod.agent_control_client = _Denier()
-    out, events = captured(lambda: node_mod.agent_control_prompt_node(base_state(control_context=dict(FACTS))))
-    check("prompt node: the refused user reads the Control's message",
-          out["terminal"] is True and out["result"]["message"] == f"{PROMPT_BANNER} {_WHY} {_HELP}",
+    out, events = captured(lambda: node_mod.agent_control_prompt_node(
+        base_state(theme=OPTED_IN, control_context=dict(FACTS))))
+    check("prompt node, theme opted in: the refused user reads the Control's message",
+          out["terminal"] is True and out["result"]["message"] == f"{PROMPT_BANNER} {_WHY} {_HELP}"
+          and out["result"]["metadata"]["agent_control"]["control_messages"] == [_WHY],
           out["result"]["message"])
-    out, events = captured(lambda: node_mod.agent_control_node(base_state()))
-    check("response node: the refused user reads the Control's message",
+    out, events = captured(lambda: node_mod.agent_control_node(base_state(theme=OPTED_IN)))
+    check("response node, theme opted in: the refused user reads the Control's message",
           out["terminal"] is True and out["result"]["message"]
           == f"{RESPONSE_BANNER} Figures from a restricted file are not shared. {_HELP}", out["result"]["message"])
+    for _theme in EXISTING_THEMES:
+        _help = THEMES[_theme].guardrails.urgent_help
+        out, events = captured(lambda: node_mod.agent_control_prompt_node(
+            base_state(theme=_theme, control_context=dict(FACTS))))
+        _prompt_ok = (out["terminal"] is True and out["result"]["message"] == f"{PROMPT_BANNER} {_help}"
+                      and "control_messages" not in out["result"]["metadata"]["agent_control"])
+        _prompt_message = out["result"]["message"]
+        out, events = captured(lambda: node_mod.agent_control_node(base_state(theme=_theme)))
+        check(f"{_theme}: both nodes refuse with the 4.31.0 banner, without the Control's message",
+              _prompt_ok and out["terminal"] is True and out["result"]["message"] == f"{RESPONSE_BANNER} {_help}"
+              and "control_messages" not in out["result"]["metadata"]["agent_control"],
+              f"{_prompt_message} | {out['result']['message']}")
 finally:
     node_mod.agent_control_client = _saved_client
+_registered.stop()
+check("the opted-in theme was registered for this section only",
+      OPTED_IN not in THEMES and shows_control_refusal(OPTED_IN) is False)
 
 # ---- 5. the flat fields on the turn's governance event ------------------------
 print("\n[5] flat Control outcome fields")
@@ -668,8 +768,18 @@ try:
           flat(_ev) == {"control_decision_pre": "allow", "control_decision_post": "deny",
                         "controls_matched": "block-restricted", "steer_outcome": "unresolved", "turn_outcome": "block"}
           and _ev["agent_control_verdicts"][-1]["steer"]["outcome"] == "denied", str(flat(_ev)))
-    check("that block shows the denying Control's message",
-          "Restricted figures are not shared." in _out["result"]["message"])
+    check("that block, on an existing theme, is the 4.31.0 banner without the Control's message",
+          _out["result"]["message"]
+          == f"{RESPONSE_BANNER} {THEMES['telecomchatbot'].guardrails.urgent_help}", _out["result"]["message"])
+    node_mod.agent_control_client = _Recorder(post_verdicts=[_steer, _recheck_deny])
+    with mock.patch.dict(THEMES, {OPTED_IN: _OPTED_IN_THEME}), \
+         mock.patch.object(node_mod, "invoke_agent", return_value=rewrite), \
+         mock.patch.object(settings, "galileo_agent_control_steer_attempts", 1):
+        _out, _events = captured(lambda: node_mod.agent_control_node(
+            base_state(theme=OPTED_IN, agent_trace=[], agent_control_prompt=V(stage="pre"))))
+    check("that block, on a theme that opts in, shows the denying Control's message",
+          _out["result"]["message"] == f"{RESPONSE_BANNER} Restricted figures are not shared. {_HELP}",
+          _out["result"]["message"])
     node_mod.agent_control_client = _Denier()
     _out, _events = captured(lambda: node_mod.agent_control_prompt_node(base_state()))
     check("prompt node block: the event carries deny / not_run / block",

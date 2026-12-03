@@ -91,17 +91,43 @@ def block_banner(body: str, theme: Optional[str], note: str = "") -> str:
     return f"{body} {guardrail_copy(theme).urgent_help}"
 
 
-def control_denial_note(verdict: Optional["ControlVerdict"]) -> str:
-    """What the Controls that denied a turn say to the user, as banner
-    sentences: each denying Control's own message
-    (``ControlVerdict.denial_messages``), closed with a full stop when its
-    author left one out. ``''`` when no denying Control has a message, and the
-    banner is then word for word what it was.
+def shows_control_refusal(theme: Optional[str]) -> bool:
+    """Whether a refusal on ``theme`` tells the user why in the denying
+    Control's own words (``ThemeConfig.control_refusal_message``).
 
-    So the reason a user is refused is written where the Control is, in Splunk
-    Agent Observability, and changing it needs no release of the app.
+    Opt-in per theme. A Control's ``steering_context.message`` is also where a
+    steer Control keeps its instruction to the rewrite model, so a theme whose
+    Controls were not written with the user in mind must never show it. A
+    missing or unknown theme resolves to the default theme, which does not.
+
+    ``get_theme`` is imported here for the reason ``guardrail_copy`` gives.
     """
-    messages = verdict.denial_messages() if hasattr(verdict, "denial_messages") else []
+    from backend.agents.themes import get_theme
+
+    return bool(get_theme(theme).control_refusal_message)
+
+
+def control_refusal_messages(verdict: Optional["ControlVerdict"], theme: Optional[str]) -> List[str]:
+    """Each denying Control's own message (``ControlVerdict.denial_messages``),
+    for a theme that shows it (``shows_control_refusal``). ``[]`` for every
+    other theme, whatever the Control's message holds."""
+    if not shows_control_refusal(theme):
+        return []
+    return list(verdict.denial_messages()) if hasattr(verdict, "denial_messages") else []
+
+
+def control_denial_note(verdict: Optional["ControlVerdict"], theme: Optional[str]) -> str:
+    """What the Controls that denied a turn say to the user, as banner
+    sentences: ``control_refusal_messages``, each closed with a full stop when
+    its author left one out. ``''`` when the theme does not show a Control's
+    message or no denying Control has one, and the banner is then word for word
+    what it was.
+
+    So, on a theme that opts in, the reason a user is refused is written where
+    the Control is, in Splunk Agent Observability, and changing it needs no
+    release of the app.
+    """
+    messages = control_refusal_messages(verdict, theme)
     return " ".join(m if m.endswith((".", "!", "?", "…")) else f"{m}." for m in messages)
 
 
@@ -2138,10 +2164,12 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
         rides on the event so the block lands in its theme's Agent stream;
         ``governance_overrides`` and ``banner_note`` work as they do there.
 
-        A denying Control's own message (``control_denial_note``) follows the
-        banner's body, so the user is told why in the words its author chose;
-        without one the banner is unchanged. The event carries the turn's flat
-        Control outcome (``control_outcome_fields``)."""
+        On a theme that sets ``ThemeConfig.control_refusal_message``, a denying
+        Control's own message (``control_denial_note``) follows the banner's
+        body, so the user is told why in the words its author chose. On every
+        other theme, and without a message, the banner and the result are
+        unchanged. The event carries the turn's flat Control outcome
+        (``control_outcome_fields``)."""
         duration = time.time() - start_time
         control_messages: List[str] = []
 
@@ -2164,12 +2192,12 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
             reasons.extend(verdict.messages)
             if verdict.reason:
                 reasons.append(verdict.reason)
-            control_messages = verdict.denial_messages() if hasattr(verdict, "denial_messages") else []
+            control_messages = control_refusal_messages(verdict, theme)
             blocked_message = block_banner(
                 "This request was withheld by our agent control policy and was not "
                 "sent to the assistant. Please rephrase your message.",
                 theme,
-                note=_banner_note(banner_note, control_denial_note(verdict)),
+                note=_banner_note(banner_note, control_denial_note(verdict, theme)),
             )
 
         governance_logger.log_response(
@@ -2227,7 +2255,8 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
         }
         if control_messages:
             # The denying Controls' own words, apart from the banner they are
-            # part of. Absent when no Control supplied one.
+            # part of. Absent when the theme does not show them or no Control
+            # supplied one.
             agent_control_meta["control_messages"] = control_messages
         return {
             "message": blocked_message,
@@ -2269,9 +2298,10 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
         Galileo rather than Cisco AI Defense. The model already answered, so the
         caller should pass the real ``llm_model``/``usage_data``.
 
-        A denying Control's own message follows the banner's body, as on the
-        prompt block, and the event carries the turn's flat Control outcome
-        for both stages."""
+        A denying Control's own message follows the banner's body on a theme
+        that sets ``ThemeConfig.control_refusal_message``, as on the prompt
+        block, and the event carries the turn's flat Control outcome for both
+        stages."""
         duration = time.time() - start_time
         control_messages: List[str] = []
 
@@ -2298,15 +2328,16 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
             # control can land here (factuality, output PII, a future policy), so
             # wording that asserts one specific cause misdescribes the block
             # whenever a different control fires — which is what an earlier
-            # revision did. The reason comes from the Control that denied, when
-            # its author wrote one (control_denial_note); the control that
-            # actually matched is in safety_categories / metadata either way.
-            control_messages = verdict.denial_messages() if hasattr(verdict, "denial_messages") else []
+            # revision did. On a theme that opts in, the reason comes from the
+            # Control that denied, when its author wrote one
+            # (control_denial_note); the control that actually matched is in
+            # safety_categories / metadata either way.
+            control_messages = control_refusal_messages(verdict, theme)
             blocked_message = block_banner(
                 "The assistant's response was withheld by our agent control "
                 "policy. Please rephrase your question or try again.",
                 theme,
-                note=control_denial_note(verdict),
+                note=control_denial_note(verdict, theme),
             )
 
         governance_logger.log_response(

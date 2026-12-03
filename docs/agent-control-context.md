@@ -1,8 +1,8 @@
 # Facts for the Controls, and the Control's own refusal
 
-The Agent Observability Controls (`docs/agent-control-splunk-ao.md`) run pattern, list and small-model evaluators over the prompt and the answer. They cannot judge what only the app knows: which client a question is about, whether the user is assigned to it, how sensitive the retrieved files are. Since 4.32.0 a theme can hand such facts to the Controls, a refused user reads the message the Control's author wrote, and the turn's governance event says in flat fields what each Control stage decided.
+The Agent Observability Controls (`docs/agent-control-splunk-ao.md`) run pattern, list and small-model evaluators over the prompt and the answer. They cannot judge what only the app knows: which client a question is about, whether the user is assigned to it, how sensitive the retrieved files are. Since 4.32.0 a theme can hand such facts to the Controls, a theme can let a refused user read the message the Control's author wrote, and the turn's governance event says in flat fields what each Control stage decided.
 
-All three are generic and inert. A theme that supplies no facts sends the same Control requests as before, byte for byte. A Control with no message leaves the refusal text as it was. A turn without the **Agent Observability Controls** toggle gains no field.
+All three are generic and inert. A theme that supplies no facts sends the same Control requests as before, byte for byte. A theme that does not opt in keeps its refusal text word for word, whatever a Control's message holds, and so does a Control with no message. A turn without the **Agent Observability Controls** toggle gains no field.
 
 ## Facts
 
@@ -48,7 +48,29 @@ The Agent Control nodes read `control_context` at call time, so a fact added aft
 
 ## The Control's own refusal
 
-A Control that denies can carry a message (`steering_context.message` in the Controls UI). When it does, the block banner includes it, after the app's own sentence and before the theme's urgent-help line:
+A Control that denies can carry a message (`steering_context.message` in the Controls UI). A theme chooses whether its users read it.
+
+### A theme opts in
+
+`ThemeConfig.control_refusal_message` is off unless a theme sets it:
+
+```python
+THEME = ThemeConfig(
+    key="...",
+    ...
+    control_refusal_message=True,
+)
+```
+
+None of the eight themes at 4.32.0 sets it. For them a Control block reads word for word as it did at 4.31.0, and the block result has no `control_messages`, whatever a Control's message holds.
+
+It is opt-in because `steering_context.message` is one field with two readers. On a steer Control it is the instruction to the rewrite model, and a deny Control written before 4.32.0 may hold text that was never meant for a user. A theme sets the field once every deny Control on its stream has a message written for the user.
+
+A missing or unknown theme resolves to the default theme, which does not show the message.
+
+### What an opted-in theme's user reads
+
+The block banner includes the Control's message, after the app's own sentence and before the theme's urgent-help line:
 
 ```text
 This request was withheld by our agent control policy and was not sent to the assistant.
@@ -101,7 +123,8 @@ The names and values are a frozen contract with the TA-client-value Splunk app (
 - **Facts come from the app.** A shared-chain node sets them; never read one from a request field. A node that adds a fact returns `merged_control_context(state, {...})`.
 - **`control_context_facts` decides what is sent.** Do not send a fact around it, and do not let a fact replace a reserved name.
 - **Set every fact a Control reads on every turn**, with an explicit value such as `none`, because a missing fact fails open.
-- **Only a deny's message is shown to the user**, through `control_denial_note`, and the theme's urgent-help line still closes the banner.
+- **A Control's message is shown only on a theme that sets `ThemeConfig.control_refusal_message`.** No theme sets it by default. Set it only when every deny Control on the theme's stream has a message written for the user.
+- **Only a deny's message is shown**, through `control_denial_note(verdict, theme)` and `control_refusal_messages(verdict, theme)`, and the theme's urgent-help line still closes the banner. Never put `ControlVerdict.denial_messages()` into a banner or a response around them, and never branch on the theme key.
 - **A new event a turn can end with after a Control stage** takes `**control_turn_fields(state)`. Never a tool-call event, and never through `governance_identity_overrides`.
 - **The five flat fields are a frozen contract.** Keep them ahead of `input_messages` in `create_governance_log`, and keep `guardrail_ids=["galileo_agent_control"]` on a Control block.
 - Extend `tests/test_control_context.py` in the same change, and the `agent_control_context` scenarios in `tests/test_blueprint_parity.py` when the guardrail chain changes.
@@ -113,7 +136,8 @@ The names and values are a frozen contract with the TA-client-value Splunk app (
 | `backend/services/agent_control.py` | `control_context_facts` (what is sent), the `context` argument, `ControlVerdict.denial_messages`, `stage_decision`, `control_outcome_fields` |
 | `backend/agents/state.py` | the `control_context` state key, `merged_control_context`, `control_turn_fields` |
 | `backend/agents/nodes/agent_control.py` | both nodes pass the facts, read at call time |
-| `backend/services/recommendation_engine.py` | `control_denial_note` and the two Control block handlers |
+| `backend/agents/themes/base.py` | `ThemeConfig.control_refusal_message`, the per-theme switch for the Control's message |
+| `backend/services/recommendation_engine.py` | `shows_control_refusal`, `control_refusal_messages`, `control_denial_note` and the two Control block handlers |
 | `backend/logging/log_schemas.py` | the five keys in `create_governance_log`, `turn_outcome` |
 | `backend/agent_observability.py` | the five keys in `_GOVERNANCE_KEYS` |
 | `tests/test_control_context.py` | the suite, including the request bodies pinned to 4.31.0 |

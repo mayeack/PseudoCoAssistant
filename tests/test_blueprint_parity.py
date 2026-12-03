@@ -384,9 +384,11 @@ def _scenario(kind: str):
             # shared-chain node sets ``control_context``; none does yet, so the
             # scenario puts the facts on the turn's state the way such a node
             # would (never through a request field). The stub records what each
-            # stage was sent; the deny variant refuses the prompt with the
-            # Control's own message. Every blueprint must send the same facts
-            # at the same stages and report the same flat outcome.
+            # stage was sent; the deny variant refuses the prompt, and its
+            # Control carries a message of its own, which these themes do not
+            # show (ThemeConfig.control_refusal_message is opt-in). Every
+            # blueprint must send the same facts at the same stages and report
+            # the same flat outcome.
             from backend.agents import graph as graph_mod
             saved["acc"] = ac_mod.agent_control_client
             saved["bts"] = graph_mod._build_turn_state
@@ -603,6 +605,9 @@ _GOV_KEYS = ("guardrail_ids", "policy_blocked", "safety_violated", "pii_detected
 # turn_outcome is derived where the event is built, from these and policy_blocked.
 _CONTROL_FACTS = {"work_relevance": "in_scope", "client_access": "not_assigned", "requested_client": "tavrin"}
 _CONTROL_WHY = "You are not assigned to this client. Ask your engagement lead for access."
+# The prompt-stage deny banner as 4.31.0 wrote it, before the theme's urgent-help line.
+_CONTROL_PROMPT_BANNER = ("This request was withheld by our agent control policy and was not sent to the "
+                          "assistant. Please rephrase your message.")
 _CONTROL_KEYS = ("control_decision_pre", "control_decision_post", "controls_matched", "steer_outcome")
 
 # Lab 5 identity: the verified session the router would pass, and the evidence
@@ -1048,9 +1053,11 @@ def test_dynamic_parity() -> None:
             check(f"{theme}: a prompt deny on a fact stops before the model and never reaches the response stage",
                   refused["control_context"] == [("pre", _CONTROL_FACTS)] * 2 and refused["agents"] == []
                   and refused["result"]["policy_blocked"] is True, str(refused["control_context"]))
-            check(f"{theme}: the refused user reads the Control's own message, before the theme's urgent-help line",
-                  _CONTROL_WHY in refused["message"]
-                  and refused["message"].endswith(THEMES[theme].guardrails.urgent_help), refused["message"])
+            check(f"{theme}: the refusal is the 4.31.0 banner; a theme that has not opted in never shows the "
+                  "Control's own message",
+                  refused["message"] == f"{_CONTROL_PROMPT_BANNER} {THEMES[theme].guardrails.urgent_help}"
+                  and _CONTROL_WHY not in refused["message"]
+                  and THEMES[theme].control_refusal_message is False, refused["message"])
             check(f"{theme}: the refusal's event reports deny / not_run and names the Control",
                   refused["control"] == {"control_decision_pre": "deny", "control_decision_post": "not_run",
                                          "controls_matched": "block-unassigned-client", "steer_outcome": ""},

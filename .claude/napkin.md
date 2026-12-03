@@ -437,6 +437,11 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
 - **[2026-12-03] The flat `steer_outcome` keeps to the TA contract's words**: the node's
   `denied` is written `unresolved`, `no_guidance` is written empty. The raw value stays in
   `agent_control_verdicts[].steer.outcome`, whose dict shape `test_agent_control.py` pins.
+- **[2026-12-03] A Control's `steering_context.message` is one field with two readers**: the
+  steer model's instruction and a deny's words for the user. So showing a deny's message is
+  opt-in per theme (`ThemeConfig.control_refusal_message`, off for the eight existing themes).
+  Read it only through `control_refusal_messages(verdict, theme)` / `control_denial_note(verdict,
+  theme)`; never put `denial_messages()` straight into a banner, never branch on the theme key.
 - **[2026-12-03] The venv has no `markdown` module; the system `python3` does (markdown 3.9).** Render a
   doc's `.html` twin with it and the `<style>` block of an existing twin. No pip install.
 

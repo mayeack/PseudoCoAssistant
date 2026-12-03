@@ -347,7 +347,8 @@ carries the outcome as flat scalars next to the detailed
 `control_decision_post`, `controls_matched`, `steer_outcome` and
 `turn_outcome`. A theme can also hand facts the app computed to the Controls
 (the `control_context` state key, sent as the evaluated step's `context.*`),
-and a Control's own message is shown to the user it refuses. A theme that
+and a theme can opt in to showing a denying Control's own message to the user
+it refuses (`ThemeConfig.control_refusal_message`, off by default). A theme that
 supplies no facts sends the same Control requests as before. See
 `docs/agent-control-context.md`.
 
