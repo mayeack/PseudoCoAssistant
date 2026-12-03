@@ -138,6 +138,41 @@ def _turn_error_message(theme: Optional[str]) -> str:
         return TURN_ERROR_BODY
 
 
+def _failed_turn_request_id(turn: Dict[str, Any]) -> str:
+    """A request id for the error event of a turn no engine could serve.
+
+    For a theme with a client workspace (Client Value, since 4.33.0) the turn
+    is registered under that id first, as ``graph._build_turn_state`` would
+    have done (``turn_context.begin_turn`` and ``client_scope.register_turn``),
+    so its error event carries the client fields like every other event of
+    such a turn, and the session remembers the requested client whatever the
+    outcome. Every other theme gets a fresh id and nothing else, as before.
+    Never raises: a registration that fails leaves the bare id."""
+    request_id = str(uuid.uuid4())
+    try:
+        from backend.agents.themes import get_theme
+
+        cfg = get_theme(served_theme_key(turn.get("theme")))
+        if not cfg.workspace:
+            return request_id
+        from backend.agents.nodes.client_scope import FORCED_BEHAVIOUR_FLAGS, register_turn
+        from backend.logging import turn_context
+
+        turn_context.begin_turn(request_id, cfg.key)
+        register_turn({
+            "request_id": request_id,
+            "theme": cfg.key,
+            "session_id": turn.get("session_id"),
+            "user_message": turn.get("user_message") or "",
+            "client_assignment": turn.get("client_assignment") or {
+                "clients": [], "source": "none", "username": None, "detail": "no_assignment"},
+            **{flag: turn.get(flag) for flag in FORCED_BEHAVIOUR_FLAGS},
+        })
+    except Exception:  # noqa: BLE001 - the error event is still written
+        logger.exception("Could not record the client fields of a failed client-workspace turn")
+    return request_id
+
+
 def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[str, Any]:
     """The turn's result when the agentic engine is on, could not serve it and
     the legacy fallback is off: the theme's error message in the normal result
@@ -164,7 +199,7 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
         verified = verified_identity(turn.get("identity_session"))
         governance_logger.log_error(
             session_id=turn.get("session_id"),
-            request_id=str(uuid.uuid4()),
+            request_id=_failed_turn_request_id(turn),
             error_type=type(exc).__name__,
             error_message=str(exc),
             stack_trace=None,

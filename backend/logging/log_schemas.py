@@ -96,15 +96,35 @@ def fill_workspace_fields(entry: Dict[str, Any], record: Dict[str, Any]) -> None
 
 
 def workspace_event_fields(request_id: Any) -> Dict[str, Any]:
-    """The scope fields of a client-workspace turn for an escalation or an
-    audit event (``{}`` on any other turn). Those events carry no Control
-    outcome or answer, so they get the fields the scope decided only."""
+    """Every contract field of a client-workspace turn for an escalation or an
+    audit event (``{}`` on any other turn): the scope fields, ``answer_chars``
+    (0: such an event carries no answer), ``model_call_count``, and the five
+    Control fields. The Control fields are the ones the turn's chat event
+    recorded (``record_turn_outcome``), else ``not_run`` / empty, and
+    ``turn_outcome`` is then derived from them as for any event that is not
+    a block."""
     record = turn_context.turn_fields(request_id)
     if record is None:
         return {}
-    keys = ("requested_client", "assigned_clients", "client_access", "work_relevance", "skill",
-            "skill_source", "prompt_hash", "forced_behaviours")
-    return {k: record[k] for k in keys if record.get(k) is not None}
+    entry: Dict[str, Any] = {"operation_name": None}
+    for key in CONTROL_OUTCOME_KEYS:
+        entry[key] = record.get(key)
+    fill_workspace_fields(entry, record)
+    if entry.get("turn_outcome") is None:
+        entry["turn_outcome"] = turn_outcome(entry["control_decision_pre"], entry["control_decision_post"], False)
+    entry.pop("operation_name")
+    return {k: v for k, v in entry.items() if v is not None}
+
+
+def record_turn_outcome(entry: Dict[str, Any]) -> None:
+    """Keep a client-workspace turn's Control outcome from its chat event on
+    the turn's record, for the escalation and audit events written after it
+    (``workspace_event_fields``). Only the five Control fields; a later chat
+    event of the turn (a steer, a block after a block) wins."""
+    if entry.get("operation_name") != "chat":
+        return
+    turn_context.set_turn_fields(entry.get("request_id"),
+                                 {k: entry.get(k) for k in CONTROL_OUTCOME_KEYS if entry.get(k) is not None})
 
 
 #: Text fields that can run long. They are scalars, but they are written with
@@ -367,6 +387,8 @@ def create_governance_log(
         log_entry["turn_outcome"] = turn_outcome(
             log_entry["control_decision_pre"], log_entry["control_decision_post"], log_entry["policy_blocked"]
         )
+    if workspace is not None:
+        record_turn_outcome(log_entry)
 
     # Executive overlay: derive the board-level normalized fields (risk_score,
     # policy_action, business_outcome, estimated_cost, contains_phi,
