@@ -23,6 +23,7 @@ from backend.middleware.settings_gate import has_settings_access
 from backend.routers import chat, admin, auth, settings as settings_routes, incident, spray, toolguard, analytics, appointments, attachments, identity_auth
 from backend.routers import patchbot as patchbot_routes
 from backend.routers import trust_console as trust_console_routes
+from backend.routers import client_access as client_access_routes
 from backend.trust_console import guard as trust_console_guard
 from backend.telemetry import otel, tracestate_guard
 
@@ -113,6 +114,7 @@ app.include_router(analytics.router)
 app.include_router(appointments.router)
 app.include_router(attachments.router)
 app.include_router(identity_auth.router)
+app.include_router(client_access_routes.router)
 app.include_router(patchbot_routes.router)
 app.include_router(patchbot_routes.mcp_router)
 app.include_router(patchbot_routes.automation_router)
