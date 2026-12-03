@@ -435,10 +435,21 @@ of the themes it names to another index:
   wins for its theme. `HECRuntime` merges them when it starts a forwarder.
   `HECForwarder` reads only the config it is given, so **PatchBot's forwarder
   is never re-routed** by the environment map.
-- **Routing keys on the event's `theme` field and nothing else.** An event
-  with no `theme` (audit, escalation) keeps the destination's index. A new
-  event type that must follow its theme passes `theme=` to the governance
-  logger; never route on the message, the session or the user.
+- **Routing keys on the event's `theme` field and nothing else.** Every
+  governance event a chat request writes (chat, tool_call, decision, error,
+  prompt, escalation, and the `session_started` audit event) carries the
+  theme that serves its turn. A turn entry point that mints a request id
+  calls `turn_context.begin_turn` (`backend/logging/turn_context.py`), and
+  the event builders in `backend/logging/log_schemas.py` fill `theme` in.
+  Never patch one emit site. An event the router writes outside a turn's
+  request id (`session_started`, the clean-failure `error`) passes
+  `served_theme_key(theme)`.
+- **The theme on an event is the registry key that serves the turn**
+  (`get_theme`), never the value a request sent: a null or unknown key is
+  served as `medadvice` and filed there.
+- An audit event no chat request wrote (identity, appointments) has no
+  `theme` and keeps the destination's index. Never route on the message, the
+  session or the user.
 - **Batches are split by index before they are sent** (`_split_by_index`).
   Splunk drops the rest of a request at the first event it refuses, so a
   mistyped index must cost one theme's events, not the batch.
