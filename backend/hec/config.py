@@ -157,8 +157,9 @@ def effective_theme_index_map(destination_map: Any = None) -> Dict[str, str]:
 def index_for(default_index: str, mapping: Mapping[str, str], log_data: Any) -> str:
     """The index one event is sent to: the index ``mapping`` (normalized
     ``{theme: index}``) gives the event's ``theme``, else the destination's
-    own. An event with no ``theme`` (an audit or an escalation event) and a
-    theme the map does not name are sent exactly as before."""
+    own. An event with no ``theme`` (one no chat request wrote: an identity
+    or appointment audit event, the OpenClaw tool guard) and a theme the map
+    does not name are sent exactly as before."""
     default = default_index or DEFAULT_INDEX
     if not mapping or not isinstance(log_data, Mapping):
         return default

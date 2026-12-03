@@ -398,13 +398,19 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   not take now fails every turn, so check `agentic_engine` on `GET /health` after a deploy.
 - **[2026-12-02] `HEC_THEME_INDEX_MAP` is folded in by `HECRuntime.start()` only.** Do not
   read it in `HECForwarder` or `index_for`: PatchBot builds its own `HECForwarder` and would
-  be re-routed out of its index. Routing keys on the event's top-level `theme`; audit and
-  escalation events have none (also from a chat turn), so they stay in the destination's index.
+  be re-routed out of its index. Routing keys on the event's top-level `theme`; an audit event
+  no chat request wrote (identity, appointments) has none and stays in the destination's index.
 - **[2026-12-03] Every event of a chat turn gets its `theme` from the turn, not the emit site.**
   tool_call / decision / error events passed none, so a mapped theme's stayed in the shared
   index. `turn_context.begin_turn(request_id, theme)` runs where a turn mints its request id
   (`graph._build_turn_state`, legacy `process_message`); `create_governance_log` fills the
   theme in. Do instead: a new turn entry point calls `begin_turn`; never patch one emit site.
+- **[2026-12-03] Escalation events and `session_started` follow the theme too.** They are not
+  built by `create_governance_log`, so they had no `theme` and a mapped theme's conversation
+  history stayed in the shared index. `create_escalation_log` / `create_audit_log` now fill it
+  the same way; `session_started` (written before the turn has a request id) passes it. The
+  theme is the registry key that SERVES the turn (`served_theme_key` / `get_theme`), never the
+  value a request sent: `"Retail"` or null is served as medadvice and filed there.
 - **[2026-12-03] A made-up engine failure is tested in `test_legacy_fallback.py` only** (temp
   DB, `_write_log` captured). `test_chat_completions.py` and `test_api.py` use the app's own
   database, logger and HEC destinations, so a fake `error` event there can reach Splunk.

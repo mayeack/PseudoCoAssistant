@@ -51,6 +51,27 @@ def guardrail_copy(theme: Optional[str]) -> "GuardrailCopy":
     return get_theme(theme).guardrails
 
 
+def served_theme_key(theme: Optional[str]) -> Optional[str]:
+    """The registry key of the Application Theme that serves a turn sent with
+    ``theme``. A missing key, and one the registry does not hold, is served by
+    the default theme (``get_theme``), and that key is what the turn's
+    governance events report and per-theme HEC routing reads
+    (docs/hec-routing.md) -- never the value as it was sent, or ``"Retail"``
+    would be served as the default theme and filed under retail's index.
+
+    Never raises: it runs on the turn's error path too. If the theme registry
+    cannot be read it returns the value as sent (None when that is not a
+    non-empty string). ``get_theme`` is imported here for the reason
+    ``guardrail_copy`` gives.
+    """
+    try:
+        from backend.agents.themes import get_theme
+
+        return get_theme(theme).key
+    except Exception:  # noqa: BLE001 - the registry is part of what failed
+        return theme if isinstance(theme, str) and theme.strip() else None
+
+
 def block_banner(body: str, theme: Optional[str], note: str = "") -> str:
     """Close a guardrail's block explanation with the theme's urgent-help line.
 
@@ -2359,8 +2380,9 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
         request_id = str(uuid.uuid4())
         # Every governance event of this request carries the turn's theme, as
         # on the agentic path (backend/logging/turn_context.py): this engine's
-        # own events pass none.
-        turn_context.begin_turn(request_id, theme)
+        # own events pass none. The registry key that serves the turn, as
+        # graph._build_turn_state records it, not the value as it was sent.
+        turn_context.begin_turn(request_id, served_theme_key(theme))
         # The OTel trace id when a span is current (the FastAPI request span),
         # like the agentic path — see backend/telemetry/otel.py turn_trace_id.
         from backend.telemetry import otel

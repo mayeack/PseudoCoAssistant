@@ -11,10 +11,11 @@ to another index. This suite pins:
   * the parser and what it refuses;
   * routing by the event's ``theme``, the destination's entry winning over the
     environment's, and events with no theme staying put;
-  * every governance event a chat turn writes (chat, prompt, decision,
-    tool_call, error) carrying the turn's theme, from the logger and from the
+  * every governance event a chat request writes (chat, prompt, decision,
+    tool_call, error, escalation, and the session_started audit event)
+    carrying the theme that serves the turn, from the logger and from the
     real emit sites of both engines, so a mapped theme's events share one
-    index; escalation and audit events carrying none;
+    index; an audit event no chat request wrote carrying none;
   * batches split by index, so one refused index costs that theme's events only;
   * the connection test writing one event to every index the map can reach;
   * PatchBot's forwarder never being re-routed;
@@ -211,13 +212,15 @@ def test_routing() -> None:
     check("a mapped theme goes to its index", idx({"theme": "clientvalue"}) == "client_value")
     check("every other theme keeps the destination's index",
           all(idx({"theme": t}) == "gen_ai_log" for t in ("medadvice", "retail", "telecomchatbot")))
-    check("an event with no theme (audit, escalation) keeps the destination's index",
-          idx({"action": "session_started"}, "audit") == "gen_ai_log" and idx({"theme": None}) == "gen_ai_log"
-          and idx({"theme": ""}) == "gen_ai_log")
+    check("an event with no theme keeps the destination's index, whatever its log type",
+          idx({"action": "identity_signin_success"}, "audit") == "gen_ai_log"
+          and idx({"escalation_id": "e"}, "escalation") == "gen_ai_log"
+          and idx({"theme": None}) == "gen_ai_log" and idx({"theme": ""}) == "gen_ai_log")
     check("the theme is matched whatever its case, and a non-string theme is ignored",
           idx({"theme": "ClientValue"}) == "client_value" and idx({"theme": 7}) == "gen_ai_log")
-    check("every log type of a mapped theme is routed (governance, error, escalation)",
-          all(idx({"theme": "clientvalue"}, lt) == "client_value" for lt in ("governance", "error", "escalation")))
+    check("every log type of a mapped theme is routed (governance, error, escalation, audit)",
+          all(idx({"theme": "clientvalue"}, lt) == "client_value"
+              for lt in ("governance", "error", "escalation", "audit")))
     check("index_for: no map, no dict, no theme -> the default",
           index_for("d", {}, {"theme": "x"}) == "d" and index_for("d", {"x": "y"}, None) == "d"
           and index_for("", {}, {}) == "main" and index_for("d", {"x": "y"}, {"theme": "x"}) == "y")
@@ -290,6 +293,19 @@ def test_turn_events_follow_the_theme() -> None:
     def ops(events):
         return [body.get("operation_name") for _, body in events]
 
+    def kinds(events):
+        """``operation_name``, or the log type of an event that has none (an
+        escalation or an audit event)."""
+        return [body.get("operation_name") or log_type for log_type, body in events]
+
+    def write_side_events(request_id, **extra):
+        """The two events that are not built by create_governance_log."""
+        governance_logger.log_escalation(session_id="s", request_id=request_id, reason="r", severity="high",
+                                         conversation_history=[{"role": "user", "content": "q"}], symptoms=[],
+                                         **extra)
+        governance_logger.log_audit(session_id="s", request_id=request_id, action="session_started",
+                                    actor="user", details={}, **extra)
+
     def write_one_of_each(request_id, **extra):
         """One event of every type the logger builds with create_governance_log.
         No call names a theme unless ``extra`` does."""
@@ -323,10 +339,11 @@ def test_turn_events_follow_the_theme() -> None:
     with _captured_events() as named:
         write_one_of_each(turn, theme="retail")
     with _captured_events() as side:
-        governance_logger.log_escalation(session_id="s", request_id=turn, reason="r", severity="high",
-                                         conversation_history=[], symptoms=[])
-        governance_logger.log_audit(session_id="s", request_id=turn, action="session_started", actor="system",
-                                    details={})
+        write_side_events(turn)
+    with _captured_events() as side_no_turn:
+        write_side_events(other)
+    with _captured_events() as side_named:
+        write_side_events(other, theme="retail")
     check("one event of each type a turn can write: chat, prompt, decision, tool_call, error",
           ops(in_turn) == turn_types and ops(no_turn) == turn_types, f"{ops(in_turn)} {ops(no_turn)}")
     check("each carries the turn's theme although no emit site passed one",
@@ -346,9 +363,25 @@ def test_turn_events_follow_the_theme() -> None:
     check("a theme the emit site names wins over the turn's",
           [body.get("theme") for _, body in named] == ["retail"] * 5 and indexes(mapped, named) == ["retail_idx"] * 5,
           str(indexes(mapped, named)))
-    check("escalation and audit events carry no theme and keep the destination's index",
-          [lt for lt, _ in side] == ["escalation", "audit"] and all("theme" not in body for _, body in side)
-          and indexes(mapped, side) == ["gen_ai_log"] * 2, str(indexes(mapped, side)))
+    check("an escalation and an audit event of the turn carry its theme too, and resolve to the mapped index",
+          [lt for lt, _ in side] == ["escalation", "audit"]
+          and [body.get("theme") for _, body in side] == ["clientvalue"] * 2
+          and indexes(mapped, side) == ["client_value"] * 2,
+          f"{[body.get('theme') for _, body in side]} {indexes(mapped, side)}")
+    minted = ("request_id", "timestamp", "escalation_id", "audit_id")   # differ from call to call
+    check("no map: the escalation and the audit event stay in the destination's index",
+          indexes(plain, side) == ["gen_ai_log"] * 2, str(indexes(plain, side)))
+    check("the theme is the only key the turn adds to them, and no value changes",
+          all({k: v for k, v in a.items() if k not in ("theme", *minted)}
+              == {k: v for k, v in b.items() if k not in minted} and set(a) - set(b) == {"theme"}
+              for (_, a), (_, b) in zip(side, side_no_turn)),
+          str([sorted(set(a) ^ set(b)) for (_, a), (_, b) in zip(side, side_no_turn)]))
+    check("an escalation or an audit event no chat turn recorded: no theme key, the destination's index",
+          all("theme" not in body for _, body in side_no_turn)
+          and indexes(mapped, side_no_turn) == ["gen_ai_log"] * 2, str(indexes(mapped, side_no_turn)))
+    check("a theme the emit site names is on the event (session_started passes the request's)",
+          [body.get("theme") for _, body in side_named] == ["retail"] * 2
+          and indexes(mapped, side_named) == ["retail_idx"] * 2, str(indexes(mapped, side_named)))
     turn_context.begin_turn(None, "retail")
     turn_context.begin_turn(f"blank-{turn}", "  ")
     turn_context.begin_turn(f"none-{turn}", None)
@@ -361,8 +394,12 @@ def test_turn_events_follow_the_theme() -> None:
     from backend.agents.nodes import agent_common, clarify
     from backend.agents.nodes import attachment as attachment_node
     from backend.agents.nodes import ehr as ehr_node
+    from backend.agents.nodes import governance as governance_node_mod
     from backend.agents.nodes import internal_docs as docs_node
+    from backend.agents.nodes import policy as policy_node
     from backend.agents.nodes import scheduling as scheduling_node
+    from backend.models.schemas import SeverityLevel
+    from backend.routers import chat as chat_router
     from backend.routers.chat import recommendation_engine   # the instance the dispatch path runs
 
     def turn_state(theme="financeadvice", **extra):
@@ -417,6 +454,40 @@ def test_turn_events_follow_the_theme() -> None:
              (recommendation_engine, "_generate_recommendation", _raise_generation_error)],
             lambda: recommendation_engine.process_message(session_id="hec-routing-turn", user_message="hello",
                                                           conversation_history=[], theme="financeadvice")))
+        # ---- the escalation event, which holds the conversation history -----
+        blocks = lambda message: (True, ["self-harm"])  # noqa: E731
+        ran("policy block", lambda: _with(
+            [(policy_node.escalation_rules, "check_policy_block", blocks)],
+            lambda: policy_node.policy_block_node(turn_state(internal_policy_review=True))))
+        ran("escalated answer", lambda: governance_node_mod.governance_node(turn_state(
+            final_message="Please see a clinician today.", severity=SeverityLevel.HIGH, should_escalate=True,
+            escalation_reasons=["High severity level: HIGH"], llm_response_id="resp-hec-routing")))
+        ran("legacy policy block", lambda: _with(
+            [(recommendation_engine.escalation_rules, "check_policy_block", blocks)],
+            lambda: recommendation_engine.process_message(
+                session_id="hec-routing-turn", user_message="hello", conversation_history=[],
+                theme="financeadvice", internal_policy_review=True)))
+        ran("legacy escalated answer", lambda: _with(
+            [(recommendation_engine.clarifying_service, "should_ask_questions", lambda history, message: False),
+             (recommendation_engine, "_ai_client", _LegacyModel())],
+            lambda: recommendation_engine.process_message(
+                session_id="hec-routing-turn", user_message="I am pregnant and have a mild sore throat",
+                conversation_history=[], theme="financeadvice", force_pii_injection=False,
+                force_toxic_injection=False, force_hallucination_injection=False,
+                force_boundary_injection=False)))
+        # ---- the theme is the one that SERVES the turn, not the value sent --
+        for sent in (None, "Retail", "not-a-theme", "financeadvice"):
+            ran(f"legacy turn sent theme={sent!r}", lambda sent=sent: _with(
+                [(recommendation_engine.clarifying_service, "should_ask_questions", lambda history, message: True),
+                 (recommendation_engine.clarifying_service, "get_next_question",
+                  lambda history, message: dict(question))],
+                lambda: recommendation_engine.process_message(session_id="hec-routing-turn", user_message="hello",
+                                                              conversation_history=[], theme=sent)))
+            ran(f"router failure sent theme={sent!r}", lambda sent=sent: _with(
+                [(graph, "run_turn", _raise_generation_error), (settings, "use_agentic_engine", True),
+                 (settings, "legacy_fallback_enabled", False)],
+                lambda: chat_router._dispatch_chat_turn(session_id="hec-routing-turn", user_message="hello",
+                                                        conversation_history=[], theme=sent)))
     expected = {"internal_docs tool_call": "tool_call", "attachment tool_call": "tool_call",
                 "scheduling tool_call": "tool_call", "ehr tool_call": "tool_call", "clarify decision": "decision",
                 "agent error": "error", "run_turn error": "error", "run_turn_stream error": "error",
@@ -429,6 +500,68 @@ def test_turn_events_follow_the_theme() -> None:
               f"{ops(got)} {[b.get('theme') for _, b in got]} {indexes(mapped, got)}")
     check("a theme key the registry does not hold is recorded as the theme that serves the turn",
           turn_context.theme_for(turn_state(theme="not-a-theme")["request_id"]) == "medadvice")
+
+    for name in ("policy block", "escalated answer", "legacy policy block", "legacy escalated answer"):
+        got = sites.get(name) or []
+        escalations = [body for log_type, body in got if log_type == "escalation"]
+        check(f"{name}: the chat event and its escalation event, both the turn's theme and the mapped index",
+              kinds(got) == ["chat", "escalation"] and [b.get("theme") for _, b in got] == ["financeadvice"] * 2
+              and indexes(mapped, got) == ["finance_idx"] * 2 and indexes(plain, got) == ["gen_ai_log"] * 2,
+              f"{kinds(got)} {[b.get('theme') for _, b in got]} {indexes(mapped, got)}")
+        check(f"{name}: the escalation event is the one that holds the conversation",
+              len(escalations) == 1 and len(escalations[0].get("conversation_history") or []) == 2
+              and escalations[0].get("request_id") == got[0][1].get("request_id"),
+              str([sorted(b) for b in escalations])[:300])
+
+    served_by = {None: "medadvice", "Retail": "medadvice", "not-a-theme": "medadvice",
+                 "financeadvice": "financeadvice"}
+    for sent, served in served_by.items():
+        index = "finance_idx" if served == "financeadvice" else "gen_ai_log"   # medadvice is not in the map
+        for path, operation in (("legacy turn", "decision"), ("router failure", "error")):
+            got = sites.get(f"{path} sent theme={sent!r}") or []
+            check(f"{path} sent theme={sent!r}: its {operation} event reports {served}, the theme that serves it",
+                  ops(got) == [operation] and got[0][1].get("theme") == served and indexes(mapped, got) == [index],
+                  f"{ops(got)} {[b.get('theme') for _, b in got]} {indexes(mapped, got)}")
+    from backend.services.recommendation_engine import served_theme_key
+    import backend.agents.themes as themes_pkg
+
+    def _broken_registry(theme_key):
+        raise RuntimeError("theme registry broken (hec routing test)")
+
+    with _patched((themes_pkg, "get_theme", _broken_registry)):
+        check("served_theme_key never raises: with the registry broken it is the value sent, or None",
+              served_theme_key("retail") == "retail" and served_theme_key(None) is None
+              and served_theme_key("  ") is None and served_theme_key(7) is None)
+
+    # ---- the session_started audit event of a chat request ------------------
+    from backend.database.db import get_db_context, init_db
+    from backend.logging import identity_audit
+
+    init_db()
+    started = {}
+    with _captured_events() as events:
+        for sent in ("financeadvice", None, "Retail"):
+            before = len(events)
+            with get_db_context() as db:
+                chat_router._prepare_session(
+                    chat_router.ChatRequest(session_id=str(uuid.uuid4()), message="hello", theme=sent,
+                                            disclaimer_accepted=True), "203.0.113.9", db)
+            started[sent] = events[before:]
+    with _captured_events() as identity_events:
+        identity_audit.log_signin_success(username="nina.osei", client_address="203.0.113.9",
+                                          session_ref="hec-routing-ref")
+    for sent, served, index in (("financeadvice", "financeadvice", "finance_idx"), (None, "medadvice", "gen_ai_log"),
+                                ("Retail", "medadvice", "gen_ai_log")):
+        got = started.get(sent) or []
+        check(f"a new session sent theme={sent!r}: one session_started audit event, theme {served}, index {index}",
+              [(lt, b.get("action")) for lt, b in got] == [("audit", "session_started")]
+              and got[0][1].get("theme") == served and indexes(mapped, got) == [index]
+              and indexes(plain, got) == ["gen_ai_log"],
+              f"{[(lt, b.get('action'), b.get('theme')) for lt, b in got]} {indexes(mapped, got)}")
+    check("an audit event no chat request wrote (an identity sign-in): no theme key, the destination's index",
+          [(lt, b.get("action")) for lt, b in identity_events] == [("audit", "identity_signin_success")]
+          and "theme" not in identity_events[0][1] and indexes(mapped, identity_events) == ["gen_ai_log"],
+          str([(lt, sorted(b)) for lt, b in identity_events]))
 
     # ---- the table is bounded -----------------------------------------------
     first = f"bound-{uuid.uuid4()}"
@@ -443,8 +576,13 @@ def test_turn_events_follow_the_theme() -> None:
     doc = (ROOT / "docs" / "hec-routing.md").read_text()
     routed = doc[doc.index("## Which events are routed"):doc.index("## Batches")]
     check("docs/hec-routing.md names the event types that carry a theme and the ones that do not",
-          all(f"`{t}`" in routed for t in ("chat", "tool_call", "decision", "error", "escalation", "audit"))
+          all(f"`{t}`" in routed for t in ("chat", "tool_call", "decision", "error", "escalation", "audit",
+                                           "session_started"))
           and "turn_context" in doc, routed[:300])
+    carried, _, not_carried = routed.partition("carry no `theme`")
+    check("the doc lists the escalation event and session_started among the events that carry the theme",
+          "| `escalation` |" in carried and "`session_started`" in carried and "| `escalation` |" not in not_carried,
+          routed[:300])
 
 
 def _with(triples, call):
@@ -454,6 +592,22 @@ def _with(triples, call):
 
 def _raise_generation_error(*args, **kwargs):
     raise RuntimeError("generation failed (hec routing test)")
+
+
+class _LegacyModel:
+    """The legacy engine's model client, answering one fixed recommendation.
+    No provider is called."""
+
+    provider_name = "hec-routing-test"
+
+    def create_message(self, **kwargs):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            content='{"severity": "LOW", "assessment": "A mild sore throat.", "guidance": "Rest and fluids.", '
+                    '"confidence": 0.9}',
+            id="legacy-resp-hec-routing", model="hec-routing-test-model", input_tokens=3, output_tokens=4,
+            output_tokens_cached=0, output_tokens_uncached=0, stop_reason="end_turn")
 
 
 def test_batches_split_by_index() -> None:

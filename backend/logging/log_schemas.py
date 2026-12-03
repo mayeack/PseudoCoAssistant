@@ -240,6 +240,15 @@ def create_governance_log(
     # Remove None values for cleaner logs
     return {k: v for k, v in log_entry.items() if v is not None}
 
+def _turn_theme(request_id: Any, kwargs: Dict[str, Any]) -> Dict[str, str]:
+    """``{"theme": ...}`` for an escalation or an audit event: the emit site's
+    theme, else the theme of the chat turn ``request_id`` names
+    (backend/logging/turn_context.py), in the order ``create_governance_log``
+    resolves it. ``{}`` when neither is set, so the event gains no key."""
+    theme = kwargs.get("theme") or turn_context.theme_for(request_id)
+    return {"theme": theme} if isinstance(theme, str) and theme.strip() else {}
+
+
 #: Lab 5 identity evidence an escalation event keeps (like every other event of
 #: a signed-in turn): absent on an anonymous turn.
 IDENTITY_EVENT_KEYS = (
@@ -281,6 +290,11 @@ def create_escalation_log(
     # set: this entry keeps its None values, so an unconditional key would add
     # two nulls to every anonymous (Labs 0-4) escalation.
     entry.update({k: kwargs[k] for k in IDENTITY_EVENT_KEYS if kwargs.get(k) is not None})
+    # The turn's theme, as on create_governance_log's events: an escalation is
+    # written by a chat turn and holds its conversation history, so per-theme
+    # HEC routing (docs/hec-routing.md) must move it with the turn's chat
+    # event. Added only when set, for the same reason as the identity keys.
+    entry.update(_turn_theme(request_id, kwargs))
     entry.update(cim_identity(user=kwargs.get("enduser_id")))
     return entry
 
@@ -306,5 +320,11 @@ def create_audit_log(
         "ip_address": kwargs.get("ip_address"),
         "enduser_id": kwargs.get("enduser_id")
     }
+    # The theme of the chat request that wrote this event, when it has one
+    # (session_started, backend/routers/chat.py), so per-theme HEC routing
+    # (docs/hec-routing.md) keeps it with that request's turn. Added only when
+    # set: an audit event no chat request wrote (identity sign-in, an
+    # appointment change) has no theme and keeps exactly the keys it had.
+    entry.update(_turn_theme(request_id, kwargs))
     entry.update(cim_identity(user=kwargs.get("enduser_id"), src=kwargs.get("ip_address")))
     return entry

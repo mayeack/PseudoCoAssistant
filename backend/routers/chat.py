@@ -22,7 +22,7 @@ from backend.models.schemas import (
 from backend.models.db_models import Conversation
 from backend.database.db import get_db
 from backend.services import attachments
-from backend.services.recommendation_engine import RecommendationEngine
+from backend.services.recommendation_engine import RecommendationEngine, served_theme_key
 from backend.services.auto_prompter import auto_prompter
 from backend.services.enduser_pool import pick_enduser_id
 from backend.services.identity_store import IdentitySnapshot
@@ -148,7 +148,13 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
     stream that fails instead is replayed by the chat page against
     /api/chat/message, which would run the turn twice. Not escalated and no
     severity: nothing was assessed. ``turn`` is the turn's keyword arguments
-    (``_turn_kwargs``)."""
+    (``_turn_kwargs``).
+
+    The error event carries the registry key of the theme that would have
+    served the turn (``served_theme_key``), as every event of a turn that ran
+    does: a turn sent with no theme, or with one the registry does not hold,
+    is the default theme's, and per-theme HEC routing must file its error
+    there."""
     theme = turn.get("theme")
     try:
         from backend.agents.state import identity_governance_fields, verified_identity
@@ -164,7 +170,7 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
             stack_trace=None,
             trace_id=otel.turn_trace_id(),
             enduser_id=verified["username"] if verified else turn.get("enduser_id"),
-            theme=theme,
+            theme=served_theme_key(theme),
             **identity_governance_fields(verified),
         )
     except Exception:  # noqa: BLE001 - the user still gets the error result
@@ -366,7 +372,10 @@ def _prepare_session(
             db.add(conversation)
             db.commit()
 
-            # Log audit event
+            # Log audit event. It carries the theme of the request that
+            # started the session (the registry key that serves its turn), so
+            # per-theme HEC routing files it with that turn's other events
+            # (docs/hec-routing.md).
             governance_logger.log_audit(
                 session_id=session_id,
                 request_id=str(uuid.uuid4()),
@@ -377,7 +386,8 @@ def _prepare_session(
                     "client_address": client_host
                 },
                 ip_address=client_host,
-                enduser_id=sessions[session_id]["enduser_id"]
+                enduser_id=sessions[session_id]["enduser_id"],
+                theme=served_theme_key(chat_request.theme),
             )
 
     session = sessions[session_id]

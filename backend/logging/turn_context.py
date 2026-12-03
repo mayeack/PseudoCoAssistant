@@ -2,15 +2,20 @@
 docs/hec-routing.md).
 
 Per-theme HEC routing reads an event's top-level ``theme``. A chat turn writes
-more than its chat event: tool_call, decision and error events come from emit
-sites all over the graph and the legacy engine. Leaving ``theme=`` to each
-site left a mapped theme's tool and error events in the shared index.
+more than its chat event: tool_call, decision, error and escalation events
+come from emit sites all over the graph and the legacy engine. Leaving
+``theme=`` to each site left a mapped theme's tool, error and escalation
+events in the shared index.
 
 So the theme is recorded once, when the turn gets its ``request_id``
-(``graph._build_turn_state`` and the legacy ``process_message``), and
-``create_governance_log`` fills it in on every event of that request that was
-not given one. A new emit site cannot forget it: every ``governance_logger``
-call already has to pass ``request_id``.
+(``graph._build_turn_state`` and the legacy ``process_message``), and the
+event builders (``create_governance_log``, ``create_escalation_log`` and
+``create_audit_log``) fill it in on every event of that request that was not
+given one. A new emit site cannot forget it: every ``governance_logger`` call
+already has to pass ``request_id``.
+
+The theme recorded is the registry key that serves the turn (``get_theme``),
+not the value a request sent: a missing or unknown key is the default theme's.
 
 Keyed on the request id, not on a context variable: a streamed turn is a
 generator another thread advances, and the NeMo rails run on a thread of
@@ -19,8 +24,11 @@ every emit site.
 
 Nothing has to close a turn. An entry is two short strings, the table drops
 its oldest entries past ``MAX_TURNS``, and an event written late still finds
-its theme. A request id nothing recorded (the OpenClaw tool guard, an audit
-event, PatchBot) has no theme here, so those events are what they were.
+its theme. A request id nothing recorded (the OpenClaw tool guard, an identity
+or appointment audit event, PatchBot) has no theme here, so those events are
+what they were. The ``session_started`` audit event is written before its
+request's turn has a request id, so its emit site passes the theme itself
+(backend/routers/chat.py).
 """
 from __future__ import annotations
 
