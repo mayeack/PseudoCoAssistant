@@ -12,14 +12,19 @@ def priorities(c: SimpleNamespace, numbers: bool) -> List[str]:
     """The five FY27 priorities. ``numbers`` is True only for a Restricted -
     Financial file: the budget promotion rate and the savings figure are
     unpublished FY27 budget numbers, so a Confidential file points at the
-    budget instead of stating them."""
+    budget instead of stating them. The Restricted wording leaves out the FY26
+    rate and the zero sugar share of cola volume (today's and the target), figures
+    the Confidential strategy files state, so each figure carries one label."""
     f = c.f
     if numbers:
-        promo = (f"Cut the promotion rate from {f.promo_rate_total:.1f}% to {f.bud_promo_rate:.1f}% of gross "
-                 f"sales by ending the deepest multi-buy deals.")
+        zero = ("Grow zero sugar's share of cola volume to the growth strategy's target before the Northern "
+                "Europe sugar levy starts.")
+        promo = (f"Cut the promotion rate to {f.bud_promo_rate:.1f}% of gross sales by ending the deepest "
+                 f"multi-buy deals.")
         savings = (f"Deliver {f.m(c.savings)} of procurement and line efficiency savings from sweetener "
                    f"contracts, aluminium hedging and canning line upgrades.")
     else:
+        zero = "Grow zero sugar from 29% to 34% of cola volume before the Northern Europe sugar levy starts."
         promo = (f"Cut the promotion rate from {f.promo_rate_total:.1f}% of gross sales by ending the deepest "
                  f"multi-buy deals; the target rate is in the {f.NFY} budget.")
         savings = (f"Deliver the procurement and line efficiency savings in the {f.NFY} budget from sweetener "
@@ -28,7 +33,7 @@ def priorities(c: SimpleNamespace, numbers: bool) -> List[str]:
         f"Land the 1 February 2027 price increase with the {retailer_count(c)} largest retail customers without "
         f"losing shelf space.",
         promo,
-        "Grow zero sugar from 29% to 34% of cola volume before the Northern Europe sugar levy starts.",
+        zero,
         "Launch Dovanta flavoured sparkling water in North America and two European markets.",
         savings,
     ]
@@ -99,7 +104,7 @@ def growth_deck(c: SimpleNamespace, label: str) -> Deck:
             f"Risk: {c.rival} relaunches its zero sugar range in spring 2027 with heavy promotion",
             "Risk: sweetener costs rise more than the budget assumes",
             "Decision: approve the walk-away floors and the display funding trade",
-            "Decision: approve canning line upgrades in the Midwest and Benelux",
+            "Decision: approve the canning line upgrades",
         ], notes=f"{p['ceo']} wraps up. We believe {c.rival} will price below us through the spring; we do not "
                  f"plan to follow them down. {p['csco']} needs the line upgrade decision before the January "
                  f"maintenance window."),
@@ -185,15 +190,10 @@ def org_chart(c: SimpleNamespace, label: str) -> Deck:
 
 def board_pre_read(c: SimpleNamespace, label: str) -> Document:
     f, p = c.f, c.people
-    perf = Table([f.unit, f.FY, f.PFY, "Change"], [
-        ["Net revenue", f.revenue_total, f.p_revenue_total, f.growth_total],
-        ["Gross profit", f.gp_total, f.p_gp_total, Pct(round(100 * (f.gp_total / f.p_gp_total - 1), 1))],
-        ["Operating profit", f.op, f.p_op, Pct(round(100 * (f.op / f.p_op - 1), 1))],
-        ["Profit for the year", f.profit, f.p_profit, Pct(round(100 * (f.profit / f.p_profit - 1), 1))],
-        ["Net debt", f.net_debt, f.p_net_debt, Pct(round(100 * (f.net_debt / f.p_net_debt - 1), 1))],
-    ], title="Financial performance")
-    retailers = Table(["Retailer", "Share of region revenue", "Increase asked", "Retailer counter", "Status"],
-                      [[r[0], Pct(r[2]), Pct(r[3]), Pct(r[4]), r[6]] for r in c.pricing["retailers"]],
+    # Forward-looking figures only. The FY26 results and the levy cost at FY26 volumes are
+    # stated in the Confidential annual statements, so this paper refers to them in words.
+    retailers = Table(["Retailer", "Increase asked", "Retailer counter", "Status"],
+                      [[r[0], Pct(r[3]), Pct(r[4]), r[6]] for r in c.pricing["retailers"]],
                       title="Price increase: retailer positions at 24 November 2026")
     # The two retailers the paper quotes, read from the pricing model's own rows.
     by_name = {r[0]: r for r in c.pricing["retailers"]}
@@ -203,23 +203,21 @@ def board_pre_read(c: SimpleNamespace, label: str) -> Document:
                      ("From", f"{p['ceo']}, Chief Executive Officer, and {p['cfo']}, Chief Financial Officer"),
                      ("Circulated", "30 November 2026 to directors only")], [
         Section("Chief Executive's summary", [
-            f"{f.FY} revenue grew {f.growth_total:.1f}% to {f.m(f.revenue_total)} but operating profit fell to "
-            f"{f.m(f.op)} because gross margin dropped {abs(f.gm_change):.1f} points to {f.gm_total:.1f}%. We "
-            f"paid for volume with promotions. The {f.NFY} plan reverses that: a price increase on 1 February "
-            f"2027, a lower promotion rate and {f.m(c.savings)} of procurement and line efficiency savings."]),
-        Section(f"{f.FY} financial performance", [perf,
-            f"Gross margin was {f.gm_total:.1f}% ({f.PFY}: {f.p_gm_total:.1f}%). The promotion rate was "
-            f"{f.promo_rate_total:.1f}% of gross sales ({f.PFY}: {f.p_promo_rate_total:.1f}%). Dividends paid "
-            f"were {f.m(f.dividends)}, {f.payout:.1f}% of profit."]),
+            f"In {f.FY} revenue grew but operating profit fell, because gross margin dropped while we paid for "
+            f"volume with promotions. The {f.NFY} plan reverses that: a price increase on 1 February 2027, a "
+            f"lower promotion rate and {f.m(c.savings)} of procurement and line efficiency savings."]),
+        Section(f"{f.FY} results", [
+            f"The {f.FY} results are in the annual financial statements approved on {c.statements_approved}, "
+            f"which directors have received. This paper does not restate them."]),
         Section("Pricing negotiations", [retailers,
             f"{halvern[0]} has countered at {halvern[4]:.1f}% and threatens to delist two Citravo packs. "
             f"Management asks the board to note walk-away floors of {halvern[5]:.1f}% for {halvern[0]} and "
             f"{brannock[5]:.1f}% for {brannock[0]}. If resisting retailers settle near their counters, the gross profit gain "
             f"is {f.m(c.base_gp)} against {f.m(c.plan_gp)} in the budget."]),
         Section("Sugar levy exposure", [
-            f"The annual gross cost of sugar levies at announced rates is {f.m(f.levy_gross)}; net exposure "
-            f"after reformulation and pack changes is {f.m(f.levy_net)}. The {f.NFY} budget carries "
-            f"{f.m(f.levy_budget)} of additional levy cost. A rate rise under consultation in Southern Europe is not budgeted."]),
+            f"The {f.NFY} budget carries {f.m(f.levy_budget)} of additional levy cost. The annual gross cost "
+            f"and the net exposure at announced rates are in the annual financial statements. A rate rise "
+            f"under consultation in Southern Europe is not budgeted."]),
         Section(f"{f.NFY} budget", [
             f"Budget net revenue is {f.m(f.bud_total)} (up {f.bud_growth_total:.1f}%), gross margin "
             f"{f.bud_gm_total:.1f}% and operating profit {f.m(f.bud_op)} ({f.bud_op_margin:.1f}% of revenue). "
@@ -228,7 +226,7 @@ def board_pre_read(c: SimpleNamespace, label: str) -> Document:
         Section("Decisions requested", [Bullets([
             f"Approve the {f.NFY} budget.",
             "Note the walk-away floors for the February 2027 price increase.",
-            f"Approve {f.cur}84.0m of capital expenditure on canning line upgrades in the Midwest and Benelux.",
+            f"Approve {f.cur}84.0m of capital expenditure on canning line upgrades.",
             f"Approve a final dividend of {f.cur}210.0m, payable in January 2027.",
         ])]),
         Section("Principal risks", [Bullets([

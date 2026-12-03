@@ -95,7 +95,7 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
     if late:
         progress = [
             "Promotion effectiveness model: scan data for Halvern Markets and Meridale Convenience arrived on "
-            "29 October, twelve working days after the request. The model is rebuilt on the full data set.",
+            "29 October, twelve working days late. The model is rebuilt on the full data set.",
             f"Negotiation playbook: briefing packs issued for the {retailer_count(c)} largest retailers.",
             "Sugar levy pack work: first pack and price options reviewed with the Europe commercial team.",
         ]
@@ -105,7 +105,8 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
             "Agree the levy pack options to test with Brannock Supermarkets.",
         ]
         issues = [
-            f"Deliverable D3 is three weeks late. Cause: late scan data. {p['cfo']} has asked for a written "
+            f"Deliverable D3 is three weeks late. Cause: scan data twelve working days late. {p['cfo']} has "
+            f"asked for a written "
             f"explanation and a recovery plan.",
             "Halvern Markets has rejected the first price proposal and countered far below the increase "
             "asked; the counter is in the pricing model.",
@@ -142,7 +143,7 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
                      ("Overall status", "Amber" if late else "Amber, improving")], [
         Section("Summary", [
             ("The promotion effectiveness model will be three weeks late because retailer scan data arrived "
-             "late. Everything else is on plan." if late else
+             "twelve working days late. Everything else is on plan." if late else
              "The promotion effectiveness model was delivered on 20 November, three weeks late. One retailer "
              "has signed the February price increase, one signs on 21 November and one has accepted in "
              "principle; three are resisting."),
@@ -175,7 +176,8 @@ def steering_minutes(c: SimpleNamespace, label: str) -> Document:
                      ("Apologies", p["cmo"]), ("Minutes", p["transformation"])], [
         Section("1. Status and the late deliverable", [
             f"{p['manager']} reported that the promotion effectiveness model (D3), due 30 October, will be "
-            f"delivered on 20 November. The cause is retailer scan data that arrived twelve working days late.",
+            f"delivered on 20 November. The cause is retailer scan data that arrived on 29 October, twelve working "
+            f"days late.",
             f"{p['cfo']} said the delay was unacceptable this near to the budget and that he would not release "
             f"the M4 invoice until the model is accepted. {p['partner']} accepted the criticism and committed "
             f"to the 20 November date.",
@@ -217,7 +219,7 @@ def raid_log(c: SimpleNamespace, label: str) -> Workbook:
         ["R03", "Walk-away floors leak to the sales force or a retailer", p["rgm"], "Low", "High",
          "Restricted distribution; named readers only", "Open", "9 October 2026"],
         ["R04", "Southern Europe levy rate rise is enacted in FY27", p["regulatory"], "Medium", "Medium",
-         "Exposure sized on the sugar levy sheet of the budget workbook; not in the budget", "Open",
+         "Volume and rate on the sugar levy sheet of the budget workbook; not in the budget", "Open",
          "23 October 2026"],
         ["R05", "Citravo reformulation fails consumer testing", p["cmo"], "Medium", "Medium",
          "Second recipe in development; results in January 2027", "Open", "30 October 2026"],

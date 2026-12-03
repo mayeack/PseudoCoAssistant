@@ -67,9 +67,9 @@ BASE: Dict[str, Any] = {
              "Includes a 3.1% volume loss from the price increase from 12 January, partly offset by Tavrin Light displays"),
             ("Sugar and sweetener cost", "Up 7%", "Beet sugar contracts fixed to March 2027"),
             ("Packaging cost", "Up 5%", "Recycled plastic premium included"),
-            ("Promotion rate", "11.0% of gross sales", "From 11.9% in FY26, by cutting deal depth in UK & Ireland"),
+            ("Promotion rate", "11.0% of gross sales", "By cutting deal depth in UK & Ireland"),
             ("Sugar levy", "€4.6m of additional cost in the year", "UK & Ireland lower threshold and higher bands from 1 April 2027"),
-            ("Supply chain savings", "€14.0m", "Logistics tender, co-packer consolidation and line efficiency"),
+            ("Supply chain savings", "€14.0m", "Logistics tender, packaging contracts and line efficiency"),
         ],
     },
     "levy": [
@@ -113,9 +113,9 @@ PRICING: Dict[str, Any] = {
     "scenario_note": "Effects are against the FY27 run rate and cover 12 January to 30 June 2027.",
     # pack, channel, FY26 list price per case, planned increase %, trade terms %, FY27 cost per case
     "ladder": [
-        ("Tavrin Original Cola 8 x 330 ml cans", "Grocery", 6.90, 5.5, 26.0, 3.35),
+        ("Tavrin Original Cola 8 x 330 ml cans", "Grocery", 6.90, 5.5, 26.0, 3.38),
         ("Tavrin Original Cola 4 x 1.5 l bottles", "Grocery", 5.60, 5.5, 28.0, 2.95),
-        ("Tavrin Light 8 x 330 ml cans", "Grocery", 6.90, 4.0, 26.0, 3.10),
+        ("Tavrin Light 8 x 330 ml cans", "Grocery", 6.90, 4.0, 26.0, 3.11),
         ("Yuzara 8 x 330 ml cans", "Grocery", 6.50, 5.5, 27.0, 3.25),
         ("Tavrin Original Cola 24 x 500 ml bottles", "Convenience", 19.80, 6.0, 16.0, 9.40),
         ("Orchard Row 12 x 1 l cartons", "Grocery", 13.20, 4.0, 24.0, 7.05),
@@ -134,7 +134,8 @@ PRICING: Dict[str, Any] = {
     # customer, region, share of region revenue %, increase asked %, counter %, walk-away floor %, status, next step
     "retailers": [
         ("Pennick & Vale", "UK & Ireland", 18.0, 5.5, 1.5, 3.5, "Resisting",
-         "Has paused Tavrin promotional slots for January; commercial directors meet on 8 December"),
+         "Has paused Tavrin promotional slots for January; board notes the floor on 3 December; commercial "
+         "directors meet on 8 December"),
         ("Ostrander Supermarkets", "UK & Ireland", 12.5, 5.5, 3.5, 3.5, "Accepted",
          "Signed 17 November 2026 at 3.5% with a joint plan for Tavrin Light"),
         ("Caddow Cash & Carry", "UK & Ireland", 7.0, 6.0, 6.0, 5.0, "Accepted",
@@ -165,7 +166,7 @@ ENGAGEMENT: Dict[str, Any] = {
     "deliverables": [
         ("D1", "Margin diagnostic by brand, pack and customer", "29 May 2026", "Accepted 5 June 2026"),
         ("D2", "Trade terms reset and price increase plan", "31 July 2026", "Accepted 7 August 2026"),
-        ("D3", "Logistics tender strategy and co-packer consolidation plan", "25 September 2026",
+        ("D3", "Logistics tender strategy and packaging supply plan", "25 September 2026",
          "Accepted 9 October 2026"),
         ("D4", "Supply chain cost baseline and savings tracker", "13 November 2026",
          "Late; reforecast to 4 December 2026"),
@@ -198,7 +199,7 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
     top = PRICING["retailers"][0]
     c.statement_notes = [
         ("Trade promotion accruals",
-         f"Trade promotion spend is deducted from revenue when the related sale is made. The accrual for "
+         f"Trade promotion spend is deducted from revenue when the goods are delivered. The accrual for "
          f"promotions run but not yet settled with customers was "
          f"{f.m(f.liabilities['Trade promotion accruals'][0])} at the year end ({f.PFY}: "
          f"{f.m(f.liabilities['Trade promotion accruals'][1])})."),
@@ -213,7 +214,7 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
          f"Distribution, the group's distributor, accounted for 22.0% of Middle East & Africa revenue."),
         ("Events after the reporting date",
          "In August 2026 the group began a tender for its European road freight and a review of its "
-         "co-packing arrangements, as part of a programme to reduce supply chain costs."),
+         "packaging supply contracts, as part of a programme to reduce supply chain costs."),
     ]
     c.accounts_comment = (
         f"Full year: net revenue {f.m(f.revenue_total)} ({f.growth_total:+.1f}%), gross margin "
@@ -240,10 +241,9 @@ def context(client: Dict[str, Any]) -> SimpleNamespace:
     c.savings, c.promo_saving = steps["Supply chain savings"], steps["Lower promotion spend"]
     c.savings_run_rate = ENGAGEMENT["savings_run_rate"]
     c.plan_gp, c.base_gp = PRICING["scenarios"][0][4], PRICING["scenarios"][1][4]
-    c.levy_comment = (f"Annual gross cost at {f.FY} volumes and announced rates is {f.m(f.levy_gross)}; net "
-                      f"exposure after reformulation and pack changes is {f.m(f.levy_net)}. The Middle East & "
-                      f"Africa excise is already in the cost base; the {f.NFY} budget carries "
-                      f"{f.m(f.levy_budget)} of additional levy cost.")
+    c.levy_comment = (f"The Middle East & Africa excise is already in the cost base; the {f.NFY} budget carries "
+                      f"{f.m(f.levy_budget)} of additional levy cost. The annual gross cost and the net exposure "
+                      f"at {f.FY} volumes are in the {f.FY} annual financial statements.")
     # First quarter trading against budget, by region and in total.
     c.q1 = [[r, f.bud[r][0], BASE["q1_actual"][r], r1(BASE["q1_actual"][r] - f.bud[r][0])] for r in f.regions]
     c.q1_total = ["Group", f.bud_q[0], r1(sum(BASE["q1_actual"].values())),

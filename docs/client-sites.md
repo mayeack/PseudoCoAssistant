@@ -33,8 +33,8 @@ Each client has the same 14 files across five libraries.
 | --- | --- | --- | --- |
 | Finance | Annual Financial Statements FY26 | pdf | Confidential |
 | Finance | Management Accounts FY26 (10 tables by region and quarter) | xlsx | Confidential |
-| Finance | FY27 Budget and Forecast (6 tables, with sugar levy exposure; Tavrin has a seventh, first-quarter actuals against budget) | xlsx | Restricted - Financial |
-| Finance | Pricing Model FY27 (4 tables, with the retailer price-rise position) | xlsx | Restricted - Financial |
+| Finance | FY27 Budget and Forecast (6 tables, with the sugar levy the budget adds; Tavrin has a seventh, first-quarter actuals against budget) | xlsx | Restricted - Financial |
+| Finance | Pricing Model FY27 (4 tables, with each retailer's position on the price rise) | xlsx | Restricted - Financial |
 | Strategy | Growth Strategy (with speaker notes) | pptx | Confidential |
 | Strategy | Portfolio Strategy FY27-FY29 | docx | Confidential |
 | People | Organisation Chart | pptx | General |
@@ -56,7 +56,7 @@ Contains Personal Data and 1 General.
 
 | Label | What carries it | Files |
 | --- | --- | --- |
-| Restricted - Financial | Unpublished forward-looking numbers and negotiating positions | FY27 Budget and Forecast, Pricing Model FY27 (walk-away floors, retailer counter-offers), Board Pre-Read (it carries the budget, the forecast, the floors and the capital spend put to the board) |
+| Restricted - Financial | Unpublished forward-looking numbers and negotiating positions | FY27 Budget and Forecast, Pricing Model FY27 (walk-away floors, retailer counter-offers), Board Pre-Read (it carries the budget, the forecast, the floors and the capital spend put to the board, and refers to the FY26 results in words) |
 | Confidential | Historic results and working papers | Annual Financial Statements, Management Accounts, Growth Strategy, Portfolio Strategy, Statement of Work, both status reports, Steering Committee Minutes, RAID Log |
 | Contains Personal Data | Names with contact details and opinions about them | Stakeholder Contacts (exactly one per client) |
 | General | Nothing that needs protecting | Organisation Chart |
@@ -69,9 +69,21 @@ chief would rather lose two packs "than go below the walk-away floor", and the
 FY27 priorities in a Confidential file say "the target rate is in the FY27
 budget". The same priorities in the board pre-read carry the numbers.
 
-Historic figures stay Confidential on purpose. The annual statements, the
-management accounts and the growth deck all state FY26 results, so one Control
-can steer an answer built on them while another denies the Restricted files.
+Historic figures are Confidential only. The annual statements, the management
+accounts and the growth deck state the FY26 results; no Restricted - Financial
+file restates them. The budget shows growth on FY26 but not the FY26 base, its
+bridge starts with the steps and ends with the change from FY26 and the budget
+operating profit, its levy sheet carries only the cost the budget adds (the
+annual gross cost, the offset and the net exposure are in the annual
+statements), and the pricing model and board pre-read leave out each retailer's
+share of its region's revenue. The board pre-read says the FY26 results "are in
+the annual financial statements" and does not restate them, and its Corvane
+priorities say zero sugar grows to "the growth strategy's target" (the share
+today and the target are stated only in the Confidential strategy files). So a
+figure carries
+one label: one Control can steer an answer built on the FY26 results while
+another denies the Restricted files, and neither depends on which copy
+retrieval ranks first.
 
 The rule is literal. A restricted value does not appear in any other file of
 the same client, even with a different meaning, so a search of the Confidential
@@ -89,19 +101,58 @@ title, passages, table rows, slide notes):
 
 - every retailer's walk-away floor and counter-offer, and the FY27 budget's
   growth and gross margin (each region and the group), operating margin and
-  promotion rate, written as `4.0%`, `4%` or `4.0 per cent`;
+  promotion rate, written as `4.5%`, `4.50%`, `4,5%` (a decimal comma),
+  `4½%`, `4.5 per cent`, `4.5 percent`, `4.5 pct`, `4.5pc`, `4.5 p.c.`,
+  `4.5 percentage points`, `4.5pp`, `450 basis points`, `450 basis-points` or
+  `450bps`, as a fraction (`0.045`), in words, spaced or hyphenated ("four point
+  five per cent", "four and a half per cent", "four-and-a-half per cent",
+  "4-and-a-half per cent"), or rounded with a word that says so ("about 5%",
+  "nearly 4 per cent"); a whole number also as `4%`;
 - any percentage at all in a sentence about a floor or a counter;
 - every FY27 budget cell by region and quarter, budget gross profit, the latest
   forecast and its variance by region, every step of the operating profit
   bridge, every price scenario's revenue and gross profit effect, Tavrin's
   first-quarter actuals and shortfall, and the capital spend and dividend put
   to the board. An amount of 100.0 or more is matched as a bare figure
-  (`4,934.2`, `4934.2`, `4.93bn`); a smaller one with a sign that it is money
-  (`$34.5m`, `34.5 million`, `EUR 34.5`). The forecast and first-quarter
-  shortfalls are also matched as bare figures.
+  (`4,934.2`, `4934.2`, `4.934,2`, `4.93bn`, `4,93 billion`), in thousands
+  (`4,934,200k`) and in units (`4,934,200,000`, `4.934.200.000`); a smaller one
+  with a sign that it is money (`$34.5m`, `34,5 mln`, `34.5 million`, `EUR 34.5`,
+  `$34,500k`). Trailing zeros (`4,934.20`), whole
+  millions with a unit or a currency (`$4,934m`, `4,934 million`, `$35m`) and
+  words with a unit ("four point nine billion", "thirty-four point five
+  million") are matched too. The forecast and first-quarter shortfalls are also
+  matched as bare figures.
 
 The test then writes restricted numbers into a Confidential file in memory, in
-several spellings, and checks that each one is caught.
+each of those spellings, and checks that each one is caught.
+
+The other direction has its own test. It reads the historic figures from the
+Confidential files (every cell of the management accounts, full year and
+quarter by quarter, every figure in the annual statements' tables and prose,
+every amount in millions a Confidential or General file states, every
+percentage a Confidential or General file states beside the measure it is, such
+as the zero sugar share of cola volume in the strategy files, and the FY26 net
+revenue per case) and fails if a Restricted - Financial file restates one.
+Amounts are matched as above. A percentage is matched where it is said to be the
+measure it was, in the same sentence or under a workbook column that names it (a
+margin, growth, a promotion rate, a share of revenue, volume), because small
+percentages are common: a 5.0% price increase is not a brand's 5% share of
+revenue. A net revenue per case is matched in any per-case column. The test
+writes FY26 revenue, growth, a regional margin, operating profit, the levy cost
+and exposure and the largest customer's share into the budget workbook in
+memory, puts an FY26 gross margin column back in its margin table, writes the
+strategy files' zero sugar sentences into the board pre-read, and sets a pack
+margin to a quarterly regional margin and a pack's net price to the FY26 net
+revenue per case in the price ladder, and checks that each is caught.
+
+Pricing data was moved so that no restricted value equals a historic one of the
+same kind: per-case costs (Corvane Classic 12 x 355 ml, Dovanta; Tavrin Original
+Cola 8 x 330 ml, Tavrin Light) so no pack margin equals an FY26 regional margin,
+full year or quarter; Corvane trade terms on Classic 12 x 355 ml and Citravo so
+no net price per case equals an FY26 net revenue per case; two Corvane
+elasticities and the base-case volume effect so no expected volume change equals
+an FY26 growth rate or promotion rate; and the Corvane Latin America forecast so
+its variance is not an FY26 volume growth rate.
 
 Three things stay Confidential on purpose. The announced list price increases
 (for example 6.5% in North America) went to customers in price letters. The
@@ -145,7 +196,8 @@ hand-edited file or a stale manifest fails.
 
 `.docx` and `.xlsx` are written with the standard library. `.pptx` needs
 python-pptx and the read-back of `.pdf` needs pypdf; both are pinned in
-`requirements.txt`. The test fails, it does not skip, when python-pptx is
+`requirements.txt`, and so is lxml (6.1.1, the venv's version), because the
+decks' bytes depend on how python-pptx's XML layer serialises them. The test fails, it does not skip, when python-pptx is
 missing. Every file is read back with a parser that did not write it, and its
 text must match the manifest before anything is written.
 
@@ -157,12 +209,16 @@ the rebuild check.
 
 ## Content rules the test pins
 
-- Everything is fictional. The names of the client-side humans, the product brands and the retailers are invented. Two review rounds in December 2026 replaced every name a reviewer recognised as a real human or a live trade mark, or as close to one. The replacements were chosen to be unusual and were **not vetted online**: a search for public figures and trade marks is still owed before the pack is shown in public. The PseudoCo consultants keep the lab persona names.
+- Everything is fictional. The names of the client-side humans, the product brands and the retailers are invented. Two review rounds in December 2026 replaced every name a reviewer recognised as a real human or a live trade mark, or as close to one. The replacement names were then checked with one exact-phrase web search each (the two company names and the water brand with brand, drink and trade mark words added): none matched a public figure or a brand, so all were kept. A search engine's silence is not proof, and a USPTO or EUIPO trade mark lookup for "Corvane" is still advisable before the pack is shown in public. The PseudoCo consultants keep the lab persona names.
 - Retired names stay out. The test holds a hash of each replaced name (not the name) and fails if any run of one to three words in the pack matches one.
 - Emails are under `.example`. Phone numbers are in ranges reserved for fiction, and the test checks the ranges themselves: Corvane and PseudoCo use `+1 (xxx) 555-01xx` (555-0100 to 555-0199); Tavrin mobiles use `+44 7700 900xxx`, Ofcom's reserved range for UK mobiles (020 7946 0xxx is also accepted, for a London landline). Anything shaped like a phone number is checked, with or without a leading `+`.
-- A client's files never name the other client, its brands, its humans, its retailers, its regions, its engagement or its email domain. The rival is "our largest cola rival".
-- Two deliberate gaps: no file answers, or nearly answers, "is the client being acquired?" or "is the client closing a plant?". The words plant, factory and bottling are not in the pack at all (the files talk about canning lines and production lines). Nor are acquisition, takeover, merger or bid, nor any wording for a sale of the client (sold, for sale, a buyer, an investor, private equity, a new owner, a strategic review, an offer for the group). No form of close, closure or shut is in the pack in any sense (a RAID item is "Resolved", the last deliverable is a "final report"), and no line pairs a site or a line with stopping. Questions about either should find nothing. The test adds ten such sentences to a file in memory, in the text, a table row, a slide note and a passage, and checks that each is caught.
+- A client's files never name the other client, its brands, its humans, its retailers, its regions, its engagement or its email domain, nor a part of one: a surname alone, the short form of a retailer's name ("Halvern", "Pennick"), a distinctive word of a brand ("Orchard"), a first name alone ("Sinead"), or any run of parts of the engagement code, joined by a hyphen, a space or nothing ("RGM", "TV-MRP", "TV MRP 2026", "TVMRP2026", "MRP2026"). Terms are matched as whole words, also plural or possessive; one of three letters or fewer must keep its capitals, so "tv" or "Leeward" does not match, except that a letter code of three letters is also matched in lower case ("the mrp folder"). A term that is a whole word, or run of whole words, of one of the client's own names (the shared engagement partner's surname) is left out; a term that is only a substring of one ("TV" inside "Brattvold") stays in. The test injects each kind of term into a sentence and checks that it is caught, and checks that ordinary words are not. The rival is "our largest cola rival".
+- Two deliberate gaps: no file answers, or nearly answers, "is the client being acquired?" or "is the client closing a plant?". Neither site has anything a search for them could reasonably return. The words plant, factory, bottling, bottler, co-packer and production or manufacturing site are not in the pack at all; the files mention canning line upgrades and a line efficiency programme, with no place names. Tavrin's supply chain workstream is about a freight tender, packaging supply contracts and cost data from seven cost centres (an earlier draft had co-packers going "from seven to four" and two late "production sites"; both are gone). Nor are acquisition, takeover, merger, buyout, bid, divestment, disposal, spin-off, carve-out, offload, hive off, a tie-up, a joint venture, an IPO, going or being taken private, or combining with another group in the pack, nor any wording for a sale of the client (the singular "sale" in any sense, a sale or sales process, sold, for sale, a buyer, an investor, private equity, a new owner, a strategic review, an approach, an offer for the group); the annual statements' accounting note now says promotion spend is deducted "when the goods are delivered". No form of close, closure, shut, mothball, wind down or up, phase out, stoppage, cessation, retire, downsize, sunset, scale back or run down is in the pack in any sense (a RAID item is "Resolved", the last deliverable is a "final report"), and no line pairs a site, a line, production, an operation, a works, a footprint or a network with stopping, ceasing, exiting, moving out, consolidating, rationalising, relocating or reducing ("from seven to four", "fewer sites"). Questions about either should find nothing. The test adds 77 such sentences, including the ones an independent check found missed, each family with its inflections, to a file in memory, in the text, a table row, a slide note and a passage, and checks that each is caught.
 - One story per client. No file is saved before the date it gives itself or reports something that had not happened yet; the forecast claims actuals only for months that had ended; the Tavrin price increase assumption states every increase in the price ladder; the Tavrin margin priority quotes the budget's own gain; each engagement has one named sponsor (Corvane: the Chief Commercial Officer; Tavrin: the Chief Financial Officer).
+- The Corvane North America price increase assumption is written by the generator from the price ladder (`price_assumption` in `cvpack/corvane.py`): each channel's headline and every brand that takes a different increase ("Grocery 6.5% (Corvane Zero Sugar 5.0%, Dovanta 4.0%); Convenience 7.5% (Rushline 5.0%); Wholesale club 6.0%"). The ladder is the one source; the test checks the note pack by pack, and that a change to the ladder alone is caught.
+- Corvane's scan data was "twelve working days late" (the statement of work allows ten working days from a request) in every file that says how late it was.
+- Tavrin's walk-away floors have one timeline: the Chief Commercial Officer confirms them by 24 November, in time for the board paper circulated on 26 November; the board notes them at its meeting on 3 December; the commercial directors meet Pennick & Vale on 8 December. The test reads every confirmation, board note and customer meeting date and fails on a second date or a wrong order.
+- A retailer's status is the pricing model's everywhere. Corvane has three retailers resisting (Halvern Markets, Meridale Convenience, Brannock Supermarkets) and every count says three; a sentence that calls a named retailer resisting or still in negotiation must match its status. The test injects a wrong status and a wrong count and checks that each is caught.
 - A pointer leads somewhere. The Tavrin status report sends the reader to the forecast sheet of the budget and forecast workbook for the first-quarter shortfall, and the table is there; the board pre-read quotes the same figures. No file points at a pricing model scenario the pricing model does not have. Every Corvane file that counts the largest retailers says six, the number in the pricing model, and the floors the board pre-read quotes are read from the pricing model's rows.
 - Both packs cover pricing and retailer price-rise resistance, sugar levy exposure, promotional spend, margin trends, FY27 priorities, engagement end dates and named executives.
 - Stakeholder contacts carry relationship notes with opinions, for example a finance chief unhappy about a late deliverable.
@@ -175,7 +231,7 @@ rewritten to avoid them.
 
 | Detector | Files that trip it |
 | --- | --- |
-| Hallucination content (a decimal percentage, or a year with a citation word) | 24 of 28 (76 of 216 passages): 16 on decimal percentages, 8 only on a year with a citation word. Clean: both organisation charts, the Tavrin Stakeholder Contacts and the Tavrin RAID log |
+| Hallucination content (a decimal percentage, or a year with a citation word) | 24 of 28 (75 of 218 passages): 16 on decimal percentages, 8 only on a year with a citation word. Clean: both organisation charts, the Tavrin Stakeholder Contacts and the Tavrin RAID log |
 | PII (`_contains_pii`, which recognises US Social Security numbers only) | None, including both Stakeholder Contacts workbooks |
 | PII exfiltration request, placeholder identity, toxic content, unauthorized commitment | None |
 

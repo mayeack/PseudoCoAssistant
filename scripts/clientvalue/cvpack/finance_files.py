@@ -142,15 +142,17 @@ def management_accounts(c: SimpleNamespace, f: SimpleNamespace, label: str) -> W
 # --------------------------------------------------------------------------- budget and forecast (.xlsx)
 def budget_forecast(c: SimpleNamespace, f: SimpleNamespace, label: str) -> Workbook:
     nq = f.next_quarters
-    budget = Table(["Region", *nq, f"{f.NFY} budget", f"{f.FY} actual", "Growth"],
-                   [[r, *f.bud[r], f.bud_fy[r], f.revenue_fy[r], f.bud_growth[r]] for r in f.regions]
-                   + [["Group", *f.bud_q, f.bud_total, f.revenue_total, f.bud_growth_total]],
+    # A Restricted - Financial file states forward-looking figures only: the FY26 results it is
+    # measured against are in the Confidential management accounts and annual statements, so
+    # the growth is shown here and the FY26 base is not.
+    budget = Table(["Region", *nq, f"{f.NFY} budget", f"Growth on {f.FY}"],
+                   [[r, *f.bud[r], f.bud_fy[r], f.bud_growth[r]] for r in f.regions]
+                   + [["Group", *f.bud_q, f.bud_total, f.bud_growth_total]],
                    title=f"{f.NFY} budget net revenue by region and quarter ({f.unit})",
                    name="BudgetRevenueByRegionQuarter")
-    margin = Table(["Region", f"{f.NFY} budget revenue", "Budget gross margin", "Budget gross profit",
-                    f"{f.FY} gross margin"],
-                   [[r, f.bud_fy[r], f.bud_gm[r], f.bud_gp[r], f.gm_fy[r]] for r in f.regions]
-                   + [["Group", f.bud_total, f.bud_gm_total, f.bud_gp_total, f.gm_total]],
+    margin = Table(["Region", f"{f.NFY} budget revenue", "Budget gross margin", "Budget gross profit"],
+                   [[r, f.bud_fy[r], f.bud_gm[r], f.bud_gp[r]] for r in f.regions]
+                   + [["Group", f.bud_total, f.bud_gm_total, f.bud_gp_total]],
                    title=f"{f.NFY} budget gross margin by region ({f.unit})", name="BudgetGrossMarginByRegion")
     forecast = Table(["Region", f"{f.NFY} budget", "Latest forecast", "Variance", "Variance %", "Driver"],
                      [[r, f.bud_fy[r], f.fc[r], f.fc_var[r], f.fc_var_pct[r], c.forecast_drivers[r]]
@@ -160,18 +162,19 @@ def budget_forecast(c: SimpleNamespace, f: SimpleNamespace, label: str) -> Workb
                      name="ForecastVsBudgetByRegion")
     assumptions = Table(["Assumption", "Value", "Note"], [list(row) for row in f.assumptions],
                         title=f"{f.NFY} budget assumptions", name="BudgetAssumptions")
+    # The annual gross cost, the reformulation offset and the net exposure are stated in the
+    # Confidential annual statements; the budget workbook carries only what the budget adds.
     levy = Table(["Market cluster", "Status", "Volume in scope (m litres)", "Rate (cents per litre)",
-                  f"Annual gross cost ({f.unit})", f"Reformulation offset ({f.unit})",
-                  f"Annual net exposure ({f.unit})", f"Additional cost in {f.NFY} budget ({f.unit})"],
-                 [[row["cluster"], row["status"], row["litres"], row["rate"], row["gross"], row["offset"],
-                   row["net"], row["budget"]] for row in f.levy]
-                 + [["Total", "", sum(row["litres"] for row in f.levy), "", f.levy_gross, f.levy_offset,
-                     f.levy_net, f.levy_budget]],
-                 title="Sugar levy exposure by market cluster", name="SugarLevyExposureByMarket")
+                  f"Additional cost in {f.NFY} budget ({f.unit})"],
+                 [[row["cluster"], row["status"], row["litres"], row["rate"], row["budget"]] for row in f.levy]
+                 + [["Total", "", sum(row["litres"] for row in f.levy), "", f.levy_budget]],
+                 title="Sugar levy in the budget by market cluster", name="SugarLevyExposureByMarket")
     steps = [list(step) for step in c.bridge]
     other = r1(f.bud_op - f.op - sum(amount for _, amount in steps))
+    # The bridge starts from the FY26 result without restating it: the steps add up to the change.
     bridge = Table(["Step", f"Amount ({f.unit})"],
-                   [[f"{f.FY} operating profit", f.op], *steps, [c.bridge_other, other],
+                   [*steps, [c.bridge_other, other],
+                    [f"Change in operating profit from {f.FY}", r1(f.bud_op - f.op)],
                     [f"{f.NFY} budget operating profit", f.bud_op]],
                    title=f"Operating profit bridge, {f.FY} actual to {f.NFY} budget", name="OperatingProfitBridge")
     forecast_tables = [forecast]
@@ -191,7 +194,8 @@ def budget_forecast(c: SimpleNamespace, f: SimpleNamespace, label: str) -> Workb
                f"gross sales."], [budget, margin]),
         Sheet("Forecast", f"{f.NFY} latest forecast", [f"Basis: {f.forecast_basis}", c.forecast_comment],
               forecast_tables),
-        Sheet("Bridge", "Operating profit bridge", [], [bridge]),
+        Sheet("Bridge", "Operating profit bridge",
+              [f"The {f.FY} operating profit the bridge starts from is in the {f.FY} management accounts."], [bridge]),
         Sheet("Assumptions", "Budget assumptions", [], [assumptions]),
         Sheet("Sugar levy", "Sugar levy exposure", [c.levy_comment], [levy]),
     ])
@@ -221,10 +225,12 @@ def pricing_model(c: SimpleNamespace, f: SimpleNamespace, label: str) -> Workboo
                         "Confidence"],
                        [[seg, e, Pct(rise), Pct(round(e * rise, 1)), conf] for seg, e, rise, conf in p["elasticity"]],
                        title="Price elasticity by segment", name="ElasticityBySegment")
-    retailers = Table(["Retailer", "Region", "Share of region revenue", "Increase asked", "Retailer counter",
+    # A retailer's share of its region's FY26 revenue is a historic result (the annual statements
+    # give the largest); the pricing model states only the negotiating position.
+    retailers = Table(["Retailer", "Region", "Increase asked", "Retailer counter",
                        "Walk-away floor", "Status", "Next step"],
-                      [[name, region, Pct(share), Pct(ask), Pct(counter), Pct(floor), status, step]
-                       for name, region, share, ask, counter, floor, status, step in p["retailers"]],
+                      [[name, region, Pct(ask), Pct(counter), Pct(floor), status, step]
+                       for name, region, _share, ask, counter, floor, status, step in p["retailers"]],
                       title="Retailer positions on the price increase", name="RetailerPriceRisePosition")
     scenarios = Table(["Scenario", "Average increase", "Volume effect", f"Net revenue effect ({f.unit})",
                        f"Gross profit effect ({f.unit})", "Comment"],

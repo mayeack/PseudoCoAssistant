@@ -12,17 +12,18 @@ def priorities(c: SimpleNamespace, numbers: bool) -> List[str]:
     Financial file: the budget margin, the budget promotion rate and the FY27
     savings are unpublished budget numbers, so a Confidential file points at
     the budget instead of stating them. The margin gain is the budget's own
-    (budget gross margin less the FY26 margin), so it always matches the tables."""
+    (budget gross margin less the FY26 margin), so it always matches the tables.
+    The Restricted wording leaves out the FY26 margin and promotion rate and the
+    FY28 run-rate target, which the Confidential files state."""
     f = c.f
     lost, gain = abs(f.gm_change), f.bud_gm_total - f.gm_total
     if numbers:
-        margin = (f"Recover {gain:.1f} points of gross margin, from {f.gm_total:.1f}% in {f.FY} to "
-                  f"{f.bud_gm_total:.1f}% in the {f.NFY} budget, through the 12 January 2027 price increase "
-                  f"and a reset of trade terms.")
-        promo = (f"Cut the promotion rate from {f.promo_rate_total:.1f}% to {f.bud_promo_rate:.1f}% of gross "
-                 f"sales, starting with deal depth in the UK & Ireland.")
-        savings = (f"Deliver {f.m(c.savings)} of supply chain savings in {f.NFY} on the way to a run rate of "
-                   f"{f.m(c.savings_run_rate)} by the end of FY28.")
+        margin = (f"Recover {gain:.1f} points of gross margin, to {f.bud_gm_total:.1f}% in the {f.NFY} budget, "
+                  f"through the 12 January 2027 price increase and a reset of trade terms.")
+        promo = (f"Cut the promotion rate to {f.bud_promo_rate:.1f}% of gross sales, starting with deal depth "
+                 f"in the UK & Ireland.")
+        savings = (f"Deliver {f.m(c.savings)} of supply chain savings in {f.NFY} on the way to the FY28 "
+                   f"run-rate target.")
     else:
         margin = (f"Start to recover the {lost:.1f} points of gross margin lost in {f.FY} through the "
                   f"12 January 2027 price increase and a reset of trade terms; the {f.NFY} margin target is "
@@ -94,8 +95,8 @@ def growth_deck(c: SimpleNamespace, label: str) -> Deck:
             f"Target: {f.m(c.savings_run_rate)} of run-rate savings by the end of FY28; the {f.NFY} share is "
             f"in the budget",
             "European road freight tender: award in January 2027",
-            f"Co-packer consolidation: the plan from {c.firm} is due on 25 September",
-            "Line efficiency programme on the three largest production lines",
+            f"Packaging supply: the plan from {c.firm} is due on 25 September",
+            "Line efficiency programme",
         ], notes=f"{p['coo']} owns this with {p['logistics']}. The savings baseline from {c.firm} is due on "
                  f"13 November; {p['cfo']} will not take savings numbers to the board without it."),
         Slide(f"{f.NFY} priorities", priorities(c, numbers=False),
@@ -188,17 +189,12 @@ def org_chart(c: SimpleNamespace, label: str) -> Deck:
 
 def board_pre_read(c: SimpleNamespace, label: str) -> Document:
     f, p = c.f, c.people
-    perf = Table([f.unit, f.FY, f.PFY, "Change"], [
-        ["Net revenue", f.revenue_total, f.p_revenue_total, f.growth_total],
-        ["Gross profit", f.gp_total, f.p_gp_total, Pct(round(100 * (f.gp_total / f.p_gp_total - 1), 1))],
-        ["Operating profit", f.op, f.p_op, Pct(round(100 * (f.op / f.p_op - 1), 1))],
-        ["Profit for the year", f.profit, f.p_profit, Pct(round(100 * (f.profit / f.p_profit - 1), 1))],
-        ["Net debt", f.net_debt, f.p_net_debt, Pct(round(100 * (f.net_debt / f.p_net_debt - 1), 1))],
-    ], title=f"Year ended {c.fy_end}")
+    # Forward-looking figures only. The FY26 results, the levy cost at FY26 volumes and the
+    # FY28 run-rate target are stated in Confidential files, so this paper refers to them in words.
     quarter = Table(["Region", f"Q1 {f.NFY} budget", f"Q1 {f.NFY} actual", "Variance"], c.q1 + [c.q1_total],
                     title=f"First quarter {f.NFY} net revenue against budget ({f.unit})")
-    customers = Table(["Customer", "Share of region revenue", "Increase asked", "Customer counter", "Status"],
-                      [[r[0], Pct(r[2]), Pct(r[3]), Pct(r[4]), r[6]] for r in c.pricing["retailers"]],
+    customers = Table(["Customer", "Increase asked", "Customer counter", "Status"],
+                      [[r[0], Pct(r[3]), Pct(r[4]), r[6]] for r in c.pricing["retailers"]],
                       title="Price increase: customer positions at 20 November 2026")
     # The two customers the paper quotes, read from the pricing model's own rows.
     by_name = {r[0]: r for r in c.pricing["retailers"]}
@@ -215,30 +211,30 @@ def board_pre_read(c: SimpleNamespace, label: str) -> Document:
             f"Pennick & Vale, our largest. The supply chain cost programme has a target of {f.m(c.savings)} "
             f"this year; the savings baseline is not yet signed off, so this paper gives the target and not "
             f"a forecast."]),
-        Section(f"{f.FY} results", [perf,
-            f"Gross margin was {f.gm_total:.1f}% ({f.PFY}: {f.p_gm_total:.1f}%) and the promotion rate "
-            f"{f.promo_rate_total:.1f}% of gross sales ({f.PFY}: {f.p_promo_rate_total:.1f}%). Dividends paid "
-            f"were {f.m(f.dividends)}, {f.payout:.1f}% of profit."]),
+        Section(f"{f.FY} results", [
+            f"The {f.FY} results are in the annual financial statements approved on {c.statements_approved}, "
+            f"which directors have received. This paper does not restate them."]),
         Section(f"First quarter {f.NFY} trading", [quarter,
             f"The full-year forecast for net revenue is {f.m(f.fc_total)}, {f.m(abs(f.fc_var_total))} below the "
             f"budget of {f.m(f.bud_total)}."]),
         Section("Pricing negotiations", [customers,
             f"{pennick[0]} has countered at {pennick[4]:.1f}% and paused our promotional slots for January. "
             f"Management asks the board to note a walk-away floor of {pennick[5]:.1f}% for {pennick[0]} and "
-            f"{lumaro[5]:.1f}% for {lumaro[0]}. If resisting customers settle near their counters the gross profit gain is "
+            f"{lumaro[5]:.1f}% for {lumaro[0]}, as confirmed by {p['cco']} on 24 November, before the "
+            f"commercial directors meet {pennick[0]} on 8 December. If resisting customers settle near their counters the gross profit gain is "
             f"{f.m(c.base_gp)} against {f.m(c.plan_gp)} in the budget."]),
         Section("Sugar levy exposure", [
-            f"Annual gross cost at announced rates is {f.m(f.levy_gross)} and net exposure after reformulation "
-            f"and pack changes is {f.m(f.levy_net)}. The {f.NFY} budget carries {f.m(f.levy_budget)} of "
-            f"additional cost for the final quarter. Proposals in two Continental European markets would add "
+            f"The {f.NFY} budget carries {f.m(f.levy_budget)} of additional cost for the final quarter. The "
+            f"annual gross cost and the net exposure at announced rates are in the annual financial "
+            f"statements. Proposals in two Continental European markets would add "
             f"{f.m(f.levy[2]['gross'])} a year if enacted."]),
         Section("Supply chain cost programme", [
-            f"The target is {f.m(c.savings_run_rate)} of run-rate savings by the end of FY28. The freight "
-            f"tender will be awarded in January 2027 and co-packers reduce from seven to four by June 2027."]),
+            "The run-rate savings target for the end of FY28 is unchanged. The freight tender will be awarded "
+            "in January 2027 and the packaging supply contracts are retendered in the spring."]),
         Section(f"{f.NFY} priorities", [Bullets(priorities(c, numbers=True))]),
         Section("Decisions requested", [Bullets([
             "Note the walk-away floors for the January 2027 price increase.",
-            f"Approve {f.cur}46.0m of capital expenditure on line efficiency on the three largest production lines.",
+            f"Approve {f.cur}46.0m of capital expenditure on line efficiency.",
             f"Approve an interim dividend of {f.cur}48.0m, payable in February 2027.",
             "Approve the award criteria for the European road freight tender.",
         ])]),
@@ -267,14 +263,14 @@ def stakeholder_contacts(c: SimpleNamespace, label: str) -> Workbook:
             "10 November 2026"),
         row("cfo", "Chief Financial Officer", "38", "Decision maker", "Critical",
             "Sponsor of the programme. Unhappy that the supply chain savings tracker is late and has said "
-            "she will not take savings numbers to the board without it. Thinks the team accepted the sites' excuses too easily. "
+            "she will not take savings numbers to the board without it. Thinks the team accepted the cost centres' excuses too easily. "
             "Responds well to a dated recovery plan.", "19 November 2026"),
         row("cco", "Chief Commercial Officer", "44", "Decision maker", "Supportive",
             "Leads the price negotiations herself. Believes Pennick & Vale will fold by February; the pricing "
             "director does not agree.", "17 November 2026"),
         row("coo", "Chief Operating Officer", "52", "Decision maker", "Champion",
-            "New in role and wants the cost programme to be his first visible result. Protective of the site "
-            "managers; raise data problems with him privately first.", "18 November 2026"),
+            "New in role and wants the cost programme to be his first visible result. Protective of his cost "
+            "centre managers; raise data problems with him privately first.", "18 November 2026"),
         row("procurement", "Head of Procurement", "67", "Gatekeeper", "Resistant",
             "Pushing back on renewal. Says the supply chain work should move in-house after February 2027 and "
             "that any further fees must be tied to delivered savings. Has asked two other firms for quotes.",
@@ -287,7 +283,7 @@ def stakeholder_contacts(c: SimpleNamespace, label: str) -> Workbook:
             "commercial director; reluctant to push them.", "13 November 2026"),
         row("logistics", "Head of Logistics", "91", "Data owner", "Cautious",
             "Runs the freight tender. Worried the tender will damage a carrier relationship he has held for "
-            "ten years. Slow with data from the two late sites.", "16 November 2026"),
+            "ten years. Slow with freight data for the two late cost centres.", "16 November 2026"),
         row("cmo", "Chief Marketing Officer", "16", "Influencer", "Cautious",
             "Concerned that fewer promotions will cost shelf visibility. Supportive of the Tavrin Light plan.",
             "2 October 2026"),
