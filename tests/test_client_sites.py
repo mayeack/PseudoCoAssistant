@@ -1197,6 +1197,44 @@ def price_note_mismatches(entries: list) -> list:
             problems.append(f"{pack}: note says {brand} {named.group(1)}, ladder {rise}")
         elif not named and not segment.lower().startswith(f"{channel.lower()} {rise}"):
             problems.append(f"{pack}: {channel} {rise} is not in the note ({segment or 'no ' + channel})")
+    # Every other price increase row (Europe): its headline is what that region's retailers are
+    # asked for, and a brand it says is "held at" a rate takes that rate in the ladder.
+    positions = _tables(slug["pricing-model"])["RetailerPriceRisePosition"]
+    col = positions["columns"].index
+    for other in _tables(slug["budget-forecast"])["BudgetAssumptions"]["rows"][1:]:
+        if not other[0].startswith("List price increase, "):
+            continue
+        region = other[0].split(", ", 1)[1]
+        asks = {r[col("Increase asked")] for r in positions["rows"] if r[col("Region")] == region}
+        if not asks or not any(other[1].startswith(a) for a in asks):
+            problems.append(f"{other[0]}: headline {other[1]}, the {region} retailers are asked {sorted(asks)}")
+        for words, rate in re.findall(r"([A-Za-z][\w ]*?) held at (\d+\.\d%)", other[2]):
+            rates = {r[3] for r in ladder
+                     if max((b for b in brands if r[0].startswith(b)), key=len).lower().endswith(words.lower())}
+            if rates != {rate}:
+                problems.append(f"{other[0]}: '{words} held at {rate}', the ladder has {sorted(rates) or 'no pack'}")
+    return problems
+
+
+def elasticity_mismatches(entries: list) -> list:
+    """Each elasticity segment's planned increase is the ladder's own: the brand
+    the segment names (zero sugar, or a brand in brackets; otherwise the first
+    brand), in the channel it names (otherwise that brand's first pack)."""
+    slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+    ladder = _tables(slug["pricing-model"])["PriceLadderByPack"]["rows"]
+    brands = [r[0] for r in _tables(slug["management-accounts"])["RevenueByBrand"]["rows"]]
+    channels = {r[1] for r in ladder}
+    problems = []
+    for segment, _e, rise, *_ in _tables(slug["pricing-model"])["ElasticityBySegment"]["rows"]:
+        low = segment.lower()
+        named = [b for b in brands if b.lower() in low or (b.lower().endswith("zero sugar") and "zero sugar" in low)]
+        brand = named[0] if named else brands[0]
+        channel = next((ch for ch in channels if ch.lower() in low), None)
+        rows = [r for r in ladder if r[0].startswith(brand) and not any(
+            b != brand and len(b) > len(brand) and r[0].startswith(b) for b in brands)]
+        rows = [r for r in rows if channel is None or r[1] == channel] or rows
+        if not rows or rows[0][3] != rise:
+            problems.append(f"{segment}: {rise}, the ladder has {rows[0][3] if rows else 'no pack'} for {brand}")
     return problems
 
 
@@ -1228,6 +1266,49 @@ def floor_timeline_mismatches(entries: list) -> list:
     if len(keys) == 3 and not keys[0] < keys[1] < keys[2]:
         problems.append(f"out of order: {order}")
     return problems
+
+
+FLOOR_DECIDED = re.compile(r"(?i)confirm|agree|authoris|authoriz|approv|settled|signed off")
+
+
+def corvane_floor_timeline_mismatches(entries: list) -> list:
+    """One timeline for the Corvane walk-away floors: every sentence that dates
+    their confirmation (agreed, authorised, approved) gives the same day, and
+    that day is no later than the save date of any file that holds the floors
+    as agreed or quotes them (the RAID log, the pricing model, the board
+    pre-read)."""
+    dates = [m.group(1) for s in _sentences(entries) if re.search(r"(?i)\bfloors?\b", s) and FLOOR_DECIDED.search(s)
+             for m in re.finditer(DAY, s)]
+    problems = []
+    if len(set(dates)) != 1 or len(dates) < 3:
+        return [f"floor confirmation dated {sorted(set(dates))} in {len(dates)} places"]
+    day = dates[0]
+    when = f"2026-{MONTHS[day.split()[1]]:02d}-{int(day.split()[0]):02d}"
+    for entry in entries:
+        if entry["file_id"].endswith(("raid-log", "pricing-model", "board-pre-read")) and entry["modified"][:10] < when:
+            problems.append(f"{entry['file_id']} (saved {entry['modified'][:10]}) holds floors confirmed on {day}")
+    return problems
+
+
+def _rebuild_with_ladder_change(key: str, brand_end: str, rate: float) -> list:
+    """The client's files rebuilt in memory (rendered, not written) with one
+    ladder pack's planned increase changed in the data."""
+    content = CONTENT[key]
+    ladder = content.PRICING["ladder"]
+    changed = [tuple(row[:3]) + (rate,) + tuple(row[4:]) if brand_end in row[0] else row for row in ladder]
+    client = next(c for c in _registry() if c["key"] == key)
+    content.PRICING["ladder"] = changed
+    try:
+        entries = []
+        for spec in content.files(client):
+            file_id = f"{key}-{spec.library.lower()}-{spec.slug}"
+            rendered = model.render(spec.content, file_id)
+            entries.append(dict(rendered, file_id=file_id, client=key, library=spec.library,
+                                file_name=spec.file_name, file_type=spec.file_type, title=spec.title,
+                                sensitivity_label=spec.label, modified=spec.modified, author=spec.author))
+        return entries
+    finally:
+        content.PRICING["ladder"] = ladder
 
 
 COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
@@ -1368,6 +1449,49 @@ def test_internal_consistency() -> None:
             broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
             check("corvane: the price assumption check catches a ladder increase the budget does not state",
                   bool(price_note_mismatches(broken)))
+            # The Europe row and the elasticity table are tied to the ladder too (an independent
+            # check found the Europe row typed by hand and nothing tying the elasticity table).
+            zero_row = next(i for i, r in enumerate(ladder["rows"]) if "Zero Sugar" in r[0])
+            tables = json.loads(json.dumps(pricing["tables"]))
+            next(t for t in tables if t["name"] == "PriceLadderByPack")["rows"][zero_row][3] = "4.5%"
+            broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
+            check("corvane: the price assumption check catches the Europe row's zero sugar rate disagreeing with "
+                  "the ladder", any(p.startswith("List price increase, Europe") for p in price_note_mismatches(broken)))
+            check("corvane: the elasticity check catches a ladder change the elasticity table does not follow",
+                  bool(elasticity_mismatches(broken)))
+            problems = elasticity_mismatches(entries)
+            check("corvane: every elasticity segment's planned increase is the ladder's own", not problems,
+                  "; ".join(problems[:2]))
+            tables = json.loads(json.dumps(pricing["tables"]))
+            next(t for t in tables if t["name"] == "ElasticityBySegment")["rows"][1][2] = "4.5%"
+            broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
+            check("corvane: the elasticity check catches a segment increase typed differently from the ladder",
+                  bool(elasticity_mismatches(broken)))
+            budget_entry = slug["budget-forecast"]
+            tables = json.loads(json.dumps(budget_entry["tables"]))
+            rows = next(t for t in tables if t["name"] == "BudgetAssumptions")["rows"]
+            europe = next(r for r in rows if r[0] == "List price increase, Europe")
+            europe[2] = re.sub(r"\d+\.\d%", "4.5%", europe[2])
+            broken = [dict(e, tables=tables) if e is budget_entry else e for e in entries]
+            check("corvane: the price assumption check catches a hand-typed Europe zero sugar rate",
+                  bool(price_note_mismatches(broken)))
+            # Change the data, rebuild in memory: one source of truth means both budget rows, the
+            # elasticity table and the prose follow the ladder, and the checks stay clean.
+            rebuilt = _rebuild_with_ladder_change("corvane", "Zero Sugar", 4.5)
+            texts = "\n".join(e["text"] for e in rebuilt)
+            check("corvane: a ladder change rebuilds into both budget rows and the elasticity table, consistently",
+                  not price_note_mismatches(rebuilt) and not elasticity_mismatches(rebuilt)
+                  and "Zero sugar held at 4.5% in every market" in texts and "Corvane Zero Sugar 4.5%" in texts,
+                  "; ".join((price_note_mismatches(rebuilt) + elasticity_mismatches(rebuilt))[:2]))
+            problems = corvane_floor_timeline_mismatches(entries)
+            check("corvane: one timeline for the walk-away floors (confirmed at the executive committee before any "
+                  "file holds them as agreed or quotes them)", not problems, "; ".join(problems[:2]))
+            for bad in ("The Chief Commercial Officer will confirm the walk-away floors by 5 December.",
+                        "Decision: walk-away floors to be confirmed by 5 December.",
+                        "Walk-away floors agreed on 2 December."):
+                broken = [dict(e, text=e["text"] + "\n" + bad) if e is victim else e for e in entries]
+                check(f"corvane: the floor timeline check catches: {bad}",
+                      bool(corvane_floor_timeline_mismatches(broken)))
             problems = scan_data_mismatches(entries)
             check("corvane: every file says the scan data was twelve working days late, in the same words",
                   not problems, str(problems[:2]))
