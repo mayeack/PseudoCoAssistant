@@ -21,7 +21,7 @@ The client merges the facts into the evaluated step's context, after the keys it
 | Reserved names | `app`, `session_id`, `theme`, `model`, `user`, `agent_stream` are set by the app and a theme's fact can never replace one |
 | Values | A string is sent as it is (an empty string too), a bool as `true` or `false`, a number as its text |
 | Left out | `None`; a list, a dict or any other non-scalar; a value longer than 512 characters |
-| Lists | Join them into one string first (`assigned_clients="aurora,tavrin"`) |
+| Lists | Join them into one string first (`assigned_clients="corvane,tavrin"`) |
 | Source | Computed by the app. Never read a fact from a request field |
 
 A fact that cannot be sent is dropped with one warning in the log (`context fact ... not sent to the Controls`), never an error.

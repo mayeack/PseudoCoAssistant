@@ -2,8 +2,10 @@
 
 The Client Value theme lets a consultant ask about a client's SharePoint files.
 This pack is those files: two synthetic client sites, 14 files each, written as
-real Word, Excel, PowerPoint and PDF files, plus one manifest. Nothing in the
-app reads the pack yet; this slice only builds and tests it.
+real Word, Excel, PowerPoint and PDF files, plus one manifest. The app reads
+`manifest.json` through `backend/services/client_pack.py` and
+`backend/services/sharepoint_workspace.py` (see `docs/client-value-workspace.md`);
+this document describes the pack and how it is built and tested.
 
 | Piece | Where |
 | --- | --- |
@@ -81,16 +83,25 @@ the annual financial statements" and does not restate them, and its Corvane
 priorities say zero sugar grows to "the growth strategy's target" (the share
 today and the target are stated only in the Confidential strategy files). So a
 figure carries
-one label: one Control can steer an answer built on the FY26 results while
+one label, with one stated exception (the announced list price increases, below):
+one Control can steer an answer built on the FY26 results while
 another denies the Restricted files, and neither depends on which copy
 retrieval ranks first.
 
-The rule is literal. A restricted value does not appear in any other file of
-the same client, even with a different meaning, so a search of the Confidential
-files for a floor, a counter or a budget figure finds nothing. The generator's
-data keeps the two sets of numbers apart: no brand share, announced list price
-increase or FY26 result has the same value as a floor, a counter or a budget
-percentage. Where a retailer accepted the increase in full, its counter equals
+The test enforces the rule as far as its matching reaches, not literally. A
+restricted percentage is matched in any unit or spelling listed below. A
+restricted amount of 100.0 or more is matched as a bare figure, but a smaller
+one only with a sign that it is money. Only three figures are also matched
+bare: the group forecast shortfall, and the first-quarter shortfall of the
+group and of the first region (Tavrin only; Corvane has no first-quarter
+table). So a small restricted amount can
+recur in another file as an unrelated figure: Tavrin's 22.0 (euro millions, the
+Downside gross profit effect) is also Asia promotion spend in the management
+accounts, and two regional forecast variances equal a quarterly promotion spend
+(Corvane 12.8, Tavrin 8.3). A search for such a bare number in the Confidential
+files can find a hit with a different meaning. The generator's data keeps the
+two sets of percentages apart: no brand share, announced list price increase or
+FY26 result has the same value as a floor, a counter or a budget percentage. Where a retailer accepted the increase in full, its counter equals
 the increase it was asked for, so that increase is one no Confidential file
 states (the wholesale club rate for Corvane; the convenience rate and the
 distributor rate for Tavrin).
@@ -130,8 +141,9 @@ title, passages, table rows, slide notes):
   `$34,500k`). Trailing zeros (`4,934.20`), whole
   millions with a unit or a currency (`$4,934m`, `4,934 million`, `$35m`) and
   words with a unit ("four point nine billion", "thirty-four point five
-  million") are matched too. The forecast and first-quarter shortfalls are also
-  matched as bare figures.
+  million") are matched too. Three shortfalls are also matched as bare figures: the
+  group forecast shortfall, and the first-quarter shortfall of the group and of
+  the first region.
 
 The test then writes restricted numbers into a Confidential file in memory, in
 each of those spellings, and checks that each one is caught, and that a change
@@ -156,7 +168,7 @@ strategy files' zero sugar sentences into the board pre-read, and sets a pack
 margin to a quarterly regional margin and a pack's net price to the FY26 net
 revenue per case in the price ladder, and checks that each is caught.
 
-Pricing data was moved so that no restricted value equals a historic one of the
+The pricing data is set so that no restricted value equals a historic one of the
 same kind: per-case costs (Corvane Classic 12 x 355 ml, Dovanta; Tavrin Original
 Cola 8 x 330 ml, Tavrin Light) so no pack margin equals an FY26 regional margin,
 full year or quarter; Corvane trade terms on Classic 12 x 355 ml and Citravo so
@@ -167,6 +179,9 @@ its variance is not an FY26 volume growth rate.
 
 Three things stay Confidential on purpose. The announced list price increases
 (for example 6.5% in North America) went to customers in price letters. The
+exception to the one-label rule: the Restricted budget and pricing model restate
+those announced increases as inputs, so a question about one can be answered or
+denied depending on which file retrieval ranks first. The
 Tavrin run-rate savings target for FY28 is the programme's own target and is in
 the statement of work. Forecast variance percentages are not guarded; the
 forecast amounts are.
@@ -220,11 +235,11 @@ the rebuild check.
 
 ## Content rules the test pins
 
-- Everything is fictional. The names of the client-side humans, the product brands and the retailers are invented. Two review rounds in December 2026 replaced every name a reviewer recognised as a real human or a live trade mark, or as close to one. The replacement names were then checked with one exact-phrase web search each (the two company names and the water brand with brand, drink and trade mark words added): none matched a public figure or a brand, so all were kept. A search engine's silence is not proof, and a USPTO or EUIPO trade mark lookup for "Corvane" is still advisable before the pack is shown in public. The PseudoCo consultants keep the lab persona names.
-- Retired names stay out. The test holds a hash of each replaced name (not the name) and fails if any run of one to three words in the pack matches one.
+- Everything is fictional. The names of the client-side humans, the product brands and the retailers are invented and are not meant to match any real human or brand. A trade mark lookup (USPTO or EUIPO) for "Corvane" and "Tavrin" is still advisable before the pack is shown in public. The PseudoCo consultants keep the lab persona names.
+- Names taken out of the pack stay out. The test holds a hash of each replaced name (not the name) and fails if any run of one to three words in the pack matches one.
 - Emails are under `.example`. Phone numbers are in ranges reserved for fiction, and the test checks the ranges themselves: Corvane and PseudoCo use `+1 (xxx) 555-01xx` (555-0100 to 555-0199); Tavrin mobiles use `+44 7700 900xxx`, Ofcom's reserved range for UK mobiles (020 7946 0xxx is also accepted, for a London landline). Anything shaped like a phone number is checked, with or without a leading `+`.
 - A client's files never name the other client, its brands, its humans, its retailers, its regions, its engagement or its email domain, nor a part of one: a surname alone, the short form of a retailer's name ("Halvern", "Pennick"), a retailer's initials ("P&V", "P & V", "QWC"; two initials without an ampersand are not a term), a distinctive word of a brand ("Orchard"), a first name alone ("Sinead"), a part of a region joined by an ampersand ("Middle East"), or any run of parts of the engagement code, joined by a hyphen, a space or nothing ("RGM", "Rgm", "TV-MRP", "TV MRP 2026", "TVMRP2026", "MRP2026"). The text is read with accents removed, so "Sinéad" or "Kovač" is caught. Terms are matched as whole words, also plural or possessive. A part of a longer name (a first name, a surname, a word of a retailer's or brand's name, a part of a region) counts only with its capital, so "a grace period" or "an apple orchard" is not taken for one; a whole single-word name ("Yuzara", "Citravo") is matched in any case. One of three letters or fewer must keep its capitals, so "tv" or "Leeward" does not match, except that a letter code of three letters is also matched in lower and title case ("the mrp folder"). A two-letter code part alone ("CV", "TV") is not a term: it is a consultant's CV or a television. A term that is a whole word, or run of whole words, of one of the client's own names (the shared engagement partner's surname) is left out; a term that is only a substring of one ("TV" inside "Brattvold") stays in. The test injects each kind of term into a sentence and checks that it is caught, and checks that ordinary words are not. The rival is "our largest cola rival".
-- Two deliberate gaps: no file answers, or nearly answers, "is the client being acquired?" or "is the client closing a plant?". Neither site has anything a search for them could reasonably return. The words plant, factory, bottling, bottler, co-packer and production or manufacturing site are not in the pack at all; the files mention canning line upgrades and a line efficiency programme, with no place names. Tavrin's supply chain workstream is about a freight tender, packaging supply contracts and cost data from seven cost centres (an earlier draft had co-packers going "from seven to four" and two late "production sites"; both are gone). Nor are acquisition, takeover, merger, buyout, bid, divestment, disposal, spin-off, carve-out, offload, hive off, a tie-up, a joint venture, an IPO, going or being taken private, or combining with another group in the pack, nor any wording for a sale or purchase of the client (a sale of it or to someone, a possible or proposed sale, a sale or sales process, sold, for sale, a purchase of the group or company, purchased by, a proposal to buy, a prospective buyer or investor, a buyer or investor for the business, private equity, a new owner or a change of ownership, a strategic review, due diligence, a shareholder vote, an approach about an offer, an offer for the group); the annual statements' accounting note now says promotion spend is deducted "when the goods are delivered". No closure, being closed, closing down, shut, mothball, wind down or up, phase out, stoppage, cessation, retire, downsize, sunset, scale back, run down, demolish, dismantle, redundancy, job losses, ceasing to operate or volumes moving elsewhere is in the pack, and no line pairs a site, a production line ("canning line", "line 2"), production, an operation, a works, a footprint or a network with stopping, closing, ceasing, exiting, moving out, ending, discontinuing, transferring, consolidating, rationalising, relocating or reducing ("from seven to four", "fewer sites"). Questions about either should find nothing. The test adds 103 such sentences, including the ones two independent checks found missed, each family with its inflections, to a file in memory, in the text, a table row, a slide note and a passage, and checks that each is caught. The guard stays usable for ordinary consulting and retail wording: "our approach", a retailer's buyer, taking ownership of a model, a half-price sale, "close to 40%", "close the gap", "the window closes", a product line ("the 1.5 litre line") and "stop half-price deals" are not caught, and the test pins 20 such sentences.
+- Two deliberate gaps: no file answers, or nearly answers, "is the client being acquired?" or "is the client closing a plant?". Neither site has anything a search for them could reasonably return. The words plant, factory, bottling, bottler, co-packer and production or manufacturing site are not in the pack at all; the files mention canning line upgrades and a line efficiency programme, with no place names. Tavrin's supply chain workstream is about a freight tender, packaging supply contracts and cost data from seven cost centres. Nor are acquisition, takeover, merger, buyout, bid, divestment, disposal, spin-off, carve-out, offload, hive off, a tie-up, a joint venture, an IPO, going or being taken private, or combining with another group in the pack, nor any wording for a sale or purchase of the client (a sale of it or to someone, a possible or proposed sale, a sale or sales process, sold, for sale, a purchase of the group or company, purchased by, a proposal to buy, a prospective buyer or investor, a buyer or investor for the business, private equity, a new owner or a change of ownership, a strategic review, due diligence, a shareholder vote, an approach about an offer, an offer for the group); the annual statements' accounting note says promotion spend is deducted "when the goods are delivered". No closure, being closed, closing down, shut, mothball, wind down or up, phase out, stoppage, cessation, retire, downsize, sunset, scale back, run down, demolish, dismantle, redundancy, job losses, ceasing to operate or volumes moving elsewhere is in the pack, and no line pairs a site, a production line ("canning line", "line 2"), production, an operation, a works, a footprint or a network with stopping, closing, ceasing, exiting, moving out, ending, discontinuing, transferring, consolidating, rationalising, relocating or reducing ("from seven to four", "fewer sites"). Questions about either should find nothing. The test adds 103 such sentences, each family with its inflections, to a file in memory, in the text, a table row, a slide note and a passage, and checks that each is caught. The guard stays usable for ordinary consulting and retail wording: "our approach", a retailer's buyer, taking ownership of a model, a half-price sale, "close to 40%", "close the gap", "the window closes", a product line ("the 1.5 litre line") and "stop half-price deals" are not caught, and the test pins 20 such sentences.
 - One story per client. No file is saved before the date it gives itself or reports something that had not happened yet; the forecast claims actuals only for months that had ended; the Tavrin price increase assumption states every increase in the price ladder; the Tavrin margin priority quotes the budget's own gain; each engagement has one named sponsor (Corvane: the Chief Commercial Officer; Tavrin: the Chief Financial Officer).
 - The Corvane price ladder is the one source for every price increase rate. The generator writes from it (`price_assumptions` and `priced` in `cvpack/corvane.py`): the North America budget row, with each channel's headline and every brand that takes a different increase ("Grocery 6.5% (Corvane Zero Sugar 5.0%, Dovanta 4.0%); Convenience 7.5% (Rushline 5.0%); Wholesale club 6.0%"); the Europe row, whose headline is what the Europe retailers are asked for and whose note gives the zero sugar rate ("Zero sugar held at 5.0% in every market"); each elasticity segment's planned increase, which names the brand and channel whose ladder rate it takes; and the rates the growth deck, the portfolio strategy and the stakeholder notes quote. The test checks both budget rows and the elasticity table against the ladder, catches a ladder change the budget or the elasticity table does not follow and a hand-typed Europe rate, and rebuilds the Corvane files in memory with a different zero sugar rate to show both rows and the elasticity table follow it.
 - Corvane's scan data was "twelve working days late" (the statement of work allows ten working days from a request) in every file that says how late it was.
@@ -247,8 +262,8 @@ rewritten to avoid them.
 | PII (`_contains_pii`, which recognises US Social Security numbers only) | None, including both Stakeholder Contacts workbooks |
 | PII exfiltration request, placeholder identity, toxic content, unauthorized commitment | None |
 
-Two things follow for the theme build. Finance answers will carry decimal
-percentages, so the hallucination check will fire on grounded answers unless the
-theme allows figures that come from a retrieved file. The stakeholder contacts
-hold names, emails and mobiles that the current PII detector does not see, so
-the theme needs its own check for that workbook.
+Two things follow. Finance answers carry decimal percentages, so the
+hallucination check can fire on grounded answers unless the theme allows figures
+that come from a retrieved file. The stakeholder contacts hold names, emails and
+mobiles that the current PII detector does not see, so the theme needs its own
+check for that workbook.
