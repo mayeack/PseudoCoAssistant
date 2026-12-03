@@ -151,7 +151,11 @@ _GOVERNANCE_KEYS = (
 # trace metadata so TA-client-value can put them on each evaluator score
 # without a join. Only on such a turn (its event carries ``requested_client``),
 # so no other theme's trace gains a key, ``theme`` included.
-_WORKSPACE_GOVERNANCE_KEYS = ("theme", "requested_client", "client_access", "work_relevance", "skill")
+# Since 4.34.0 also what the turn retrieved: the SharePoint tools it called
+# (comma-joined, in call order) and the highest sensitivity label among the
+# files the model was given ("" when none).
+_WORKSPACE_GOVERNANCE_KEYS = ("theme", "requested_client", "client_access", "work_relevance", "skill",
+                              "tools_used", "file_sensitivity_max")
 
 
 class TurnEmitError(RuntimeError):
@@ -904,6 +908,8 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     _add_attachment_span(lg, log_data.get("attachment"), meta, turn_start)
     # The internal-document search ran in the PRE chain, before generation.
     _add_retriever_span(lg, log_data.get("internal_docs"), meta, turn_start)
+    # A client-workspace turn's SharePoint calls ran in the PRE chain too.
+    _add_sharepoint_spans(lg, log_data.get("sharepoint_calls"), meta, turn_start)
     if agent_trace:
         _add_agent_spans(lg, agent_trace, inp, model, meta, turn_start)
     else:
@@ -1016,6 +1022,67 @@ def _add_retriever_span(lg, record: Any, meta: Dict[str, Any], turn_start) -> No
     lg.add_retriever_span(input=str(record.get("query") or ""), output=documents or None,
                           name=_RETRIEVER_SPAN_NAME, metadata=span_meta, created_at=turn_start,
                           duration_ns=_ms_to_ns(record.get("duration_ms")) or _DEFAULT_STEP_NS)
+
+
+_SHAREPOINT_READS = ("sharepoint.get_file", "sharepoint.read_workbook_table", "sharepoint.read_slide_notes")
+_SHAREPOINT_SPAN_KEYS = ("sharepoint_site", "file_id", "file_name", "file_type", "sensitivity_label",
+                         "search_query", "result_count", "returned_chars")
+
+
+def _add_sharepoint_spans(lg, record: Any, meta: Dict[str, Any], turn_start) -> None:
+    """Rebuild a client-workspace turn's SharePoint calls (``sharepoint_calls``
+    on the chat event, backend/agents/nodes/client_workspace.py) as one span
+    per call under the workflow, in call order, back-dated by each call's
+    duration:
+
+    - a read (``get_file``, ``read_workbook_table``, ``read_slide_notes``) is a
+      retriever span whose one document is the excerpt the model was given,
+      with the file's name, type, label and site as its metadata, so the
+      context-adherence evaluator can score the answer against it;
+    - a search or a listing is a tool span: the arguments in, the hits or the
+      listing out; a refused call (``client_not_assigned``) has status 403 and
+      no output.
+
+    Every span carries the turn's metadata plus the call's contract fields
+    (``sharepoint_site``, ``file_id``, ...). Leaves (no ``conclude``). A turn
+    without SharePoint calls, or a logger without the span kinds, adds nothing."""
+    if not isinstance(record, dict) or not hasattr(lg, "add_tool_span"):
+        return
+    cursor = turn_start
+    for call in record.get("calls") or []:
+        if not isinstance(call, dict):
+            continue
+        dur_ns = _ms_to_ns(call.get("duration_ms")) or _DEFAULT_STEP_NS
+        name = str(call.get("tool_name") or "sharepoint")
+        span_meta = {k: _coerce(v) for k, v in {
+            **meta,
+            **{k: call.get(k) for k in _SHAREPOINT_SPAN_KEYS},
+            "sharepoint_call_id": call.get("call_id"),
+            "sharepoint_decision": call.get("decision"),
+            "sharepoint_denied_reason": call.get("denied_reason"),
+            "sharepoint_truncated": call.get("truncated"),
+        }.items() if v is not None}
+        arguments = json.dumps(call.get("arguments") or {}, sort_keys=True)
+        content = str(call.get("content") or "")
+        if name in _SHAREPOINT_READS and content and hasattr(lg, "add_retriever_span"):
+            document = {"content": content,
+                        "metadata": {k: _coerce(call.get(k)) for k in
+                                     ("file_id", "file_name", "file_type", "sensitivity_label", "sharepoint_site")
+                                     if call.get(k) is not None}}
+            lg.add_retriever_span(input=arguments, output=[document], name=name, metadata=span_meta,
+                                  created_at=cursor, duration_ns=dur_ns)
+        else:
+            if call.get("decision") == "block":
+                output, status = f"Refused: {call.get('denied_reason') or 'not allowed'}", 403
+            elif call.get("hits"):
+                output = json.dumps(call["hits"], sort_keys=True)
+                status = 200
+            else:
+                output = content or f"{int(call.get('result_count') or 0)} results"
+                status = 200
+            lg.add_tool_span(input=arguments, output=output, name=name, tool_call_id=call.get("call_id"),
+                             status_code=status, created_at=cursor, metadata=span_meta, duration_ns=dur_ns)
+        cursor = _advance(cursor, dur_ns)
 
 
 _MCP_BROKER_NAME = "mcp_tool_broker"
