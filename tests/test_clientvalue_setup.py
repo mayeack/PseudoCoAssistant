@@ -264,6 +264,11 @@ RESTRICTED_RECALL = [
     "up 4 per cent", "up 4 pct", "30 bps", "30 bp", "40 basis points", "2 points", "45p a can", "45 pence",
     "a fee of $12", "EUR 12", "12 GBP", "300 dollars", "12k", "9.7m", "4 mn", "1.2bn", "3 million",
     "2 thousand", "1,200", "0.5",
+    # percentage points, and a unit after a no-break or narrow no-break space
+    "Gross margin fell 2 percentage points.", "down 3 percentage point", "2pp", "a 2 pp fall", "3 ppts", "3ppt",
+    "the floor is 3\u00a0%", "Margin 37\u202f%", "up 4\u00a0percent", "30\u00a0bps", "2\u202fpoints",
+    # thousands grouped with apostrophes (Swiss style), plain or typographic
+    "The CHF fee is 1'200'000.", "The fee is 1\u2019200\u2019000.", "1'200",
 ]
 for text in RESTRICTED_RECALL:
     check(f"restricted: {text!r} matches", figures.matches(text, R))
@@ -280,6 +285,9 @@ check("restricted: no file name or title in the manifest matches",
 # Accepted and documented: a dotted date, a section or version number withholds an answer.
 for text in ("from 12.01.2027", "section 4.2", "Model version 4.2"):
     check(f"restricted (accepted): {text!r} matches", figures.matches(text, R))
+# Accepted miss: thousands grouped with plain spaces have the shape of a telephone number.
+for text in ("Fees invoiced to date are 2 016 000 of 2 880 000.", "call 0800 123 456"):
+    check(f"restricted (accepted miss): {text!r} does not match", not figures.matches(text, R))
 
 # The steer pattern: precision first. False positives the pattern must not have.
 STEER_NEGATIVE = [

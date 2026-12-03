@@ -19,11 +19,14 @@ Where a rule needs "not followed by", it consumes the next character.
 
 RESTRICTED_PATTERN matches, with no finance word needed:
 
-* a percentage, points or basis-points value, integer or decimal ("3%",
-  "5.5 percent", "37 pct", "5.5 pc", "0.9 points", "30 bps", "per cent",
-  "basis points");
+* a percentage, points, percentage-points or basis-points value, integer
+  or decimal ("3%", "5.5 percent", "37 pct", "5.5 pc", "0.9 points", "30
+  bps", "per cent", "basis points", "2 percentage points", "2pp", "3
+  ppts"), also with a no-break space (U+00A0) or a narrow no-break space
+  (U+202F) before the unit ("3\u00a0%");
 * any decimal number ("42.0", "650.4");
-* any thousands-separated number ("2,016,000", "1,200");
+* any thousands-separated number, with commas or apostrophes ("2,016,000",
+  "1,200", "1'200'000", "1\u2019200\u2019000");
 * any number next to a currency symbol, a currency code or word, or a minor
   unit ("$4m", "EUR 12", "300 dollars", "11.5 cents", "45 pence", "45p");
 * any number followed by a magnitude ("9.7m", "12k", "1.2bn", "4 mn",
@@ -35,7 +38,9 @@ It does not match a bare integer, so years, FY27, Q3, "12 working days",
 Restricted - Financial file in the turn, an answer holding a dotted date
 ("12.01.2027"), a section number ("section 4.2"), a version number, a pack
 size ("1.5 l") or a completion percentage ("80% complete") is withheld too.
-A figure written only in words ("about five per cent") does not match.
+A figure written only in words ("about five per cent") does not match, nor
+do thousands grouped with plain spaces ("2 016 000"): that shape is a
+telephone number ("0800 123 456"), so it is an accepted miss.
 
 STEER_PATTERN is built from five alternatives:
 
@@ -158,13 +163,25 @@ STEER_PATTERN = "|".join([
     _CELL,
 ])
 
+#: The space allowed between a number and its unit in the restricted
+#: pattern: an ASCII space, a no-break space (U+00A0) or a narrow no-break
+#: space (U+202F). RE2's and Python's ASCII ``\s`` do not cover the last two,
+#: so they are written as the characters themselves, which both read alike.
+_UNIT_SPACE = "[\\s\u00a0\u202f]?"
+#: Thousands separators of the restricted pattern: a comma, an apostrophe
+#: (Swiss style) or a typographic apostrophe (U+2019). A plain space is not
+#: one: "2 016 000" has the shape of a telephone number ("0800 123 456").
+_THOUSANDS_SEP = ",'\u2019"
+
 RESTRICTED_PATTERN = "|".join([
-    # a percentage, points or basis-points value, integer or decimal
-    r"\d\s?(?:%|percent\b|per\s?cent\b|pct\b|pc\b|bps?\b|basis\s+points?\b|points?\b|pts\b)",
+    # a percentage, points, percentage-points or basis-points value, integer
+    # or decimal, after an optional (no-break) space
+    r"\d" + _UNIT_SPACE + r"(?:%|percent\b|per\s?cent\b|pct\b|pc\b|bps?\b|basis\s+points?\b|"
+    r"(?:percentage\s+)?points?\b|pts\b|pp\b|ppts?\b)",
     # any decimal number
     r"\d\.\d",
-    # any thousands-separated number
-    r"\d,\d{3}(?:\D|$)",
+    # any thousands-separated number (comma or apostrophe)
+    r"\d[" + _THOUSANDS_SEP + r"]\d{3}(?:\D|$)",
     # a number next to a currency symbol, code or word, or a minor unit
     r"[$£€¥]\s?[-+]?\d",
     r"\d\s?[$£€¥]",

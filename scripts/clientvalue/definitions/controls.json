@@ -563,7 +563,7 @@
               "evaluator": {
                 "name": "regex",
                 "config": {
-                  "pattern": "\\d\\s?(?:%|percent\\b|per\\s?cent\\b|pct\\b|pc\\b|bps?\\b|basis\\s+points?\\b|points?\\b|pts\\b)|\\d\\.\\d|\\d,\\d{3}(?:\\D|$)|[$£€¥]\\s?[-+]?\\d|\\d\\s?[$£€¥]|\\b(?:usd|eur|gbp|chf|jpy|cad|aud)\\s?[-+]?\\d|\\d\\s?(?:usd|eur|gbp|chf|jpy|cad|aud|dollars?|euros?|pounds?|cents?|pence)\\b|\\dp\\b|\\d(?:m|k)\\b|\\d\\s?(?:mn|bn|million|billion|trillion|thousand)\\b",
+                  "pattern": "\\d[\\s  ]?(?:%|percent\\b|per\\s?cent\\b|pct\\b|pc\\b|bps?\\b|basis\\s+points?\\b|(?:percentage\\s+)?points?\\b|pts\\b|pp\\b|ppts?\\b)|\\d\\.\\d|\\d[,'’]\\d{3}(?:\\D|$)|[$£€¥]\\s?[-+]?\\d|\\d\\s?[$£€¥]|\\b(?:usd|eur|gbp|chf|jpy|cad|aud)\\s?[-+]?\\d|\\d\\s?(?:usd|eur|gbp|chf|jpy|cad|aud|dollars?|euros?|pounds?|cents?|pence)\\b|\\dp\\b|\\d(?:m|k)\\b|\\d\\s?(?:mn|bn|million|billion|trillion|thousand)\\b",
                   "flags": [
                     "IGNORECASE"
                   ]
