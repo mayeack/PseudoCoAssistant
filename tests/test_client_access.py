@@ -132,10 +132,10 @@ _bad = Path(_TMP) / "bad-pack"
 _bad.mkdir()
 (_bad / "clients.json").write_text("{not json")
 check("an unreadable registry is an empty one", client_pack.registry(_bad).keys == ())
-# The plan's cast, by the registry's client order (clients.json lists the
+# The lab cast, by the registry's client order (clients.json lists the
 # first client, then the second): no client name is typed here.
 _A, _B = REG.keys[0], REG.keys[1]
-check("the lab personas map to the clients the plan gives them",
+check("the lab personas map to their clients",
       {u: client_access.assignment_for_persona(u, PACK).clients for u in client_access.personas()} == {
           "marcus.bell": tuple(sorted((_A, _B))), "elena.sousa": (_A,), "grace.lin": (_A,),
           "dana.lee": (_B,), "ravi.patel": (_B,), "sam.ortiz": (_B,), "jo.kim": ()})

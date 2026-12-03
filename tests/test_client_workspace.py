@@ -697,7 +697,7 @@ check("chat page: chips with file type, file name and label, under the answer an
 check("chat page: a blocked turn's reason is drawn beside the banner",
       "function attachBlockReason(" in _js and "attachBlockReason(bubble, data.block_reason);" in _js)
 
-# The reported model (plan D-07).
+# The reported model.
 from backend.model_emitter import MODEL_CHOICES, model_emitter, theme_emission  # noqa: E402
 from backend.logging import executive_fields as xf  # noqa: E402
 from backend.agents import llm as llm_mod  # noqa: E402
@@ -766,5 +766,21 @@ check("invoke_agent's choice with the override off",
       and llm_mod._emitted(model_emitter, None, "ollama") == (None, "ollama"))
 
 otel.tool_span = _orig_tool_span
+
+# The theme's public files describe the app, not how it was built. The
+# phrases are spelt with "_" for a space and "|" for nothing, so this file
+# does not match itself.
+_how_built = [w.replace("_", " ").replace("|", "") for w in (
+    "plan_decision", "plan_D-", "verifier_finding", "the_brief", "brief|'s", "hand|over", "independent_check",
+    "review_round")]
+_theme_files = [ROOT / p for p in (
+    "backend/agents/themes/base.py", "backend/agents/themes/clientvalue.py",
+    "docs/client-value-theme.md", "docs/client-value-theme.html",
+    "docs/client-value-workspace.md", "docs/client-value-workspace.html",
+    "tests/test_client_scope.py", "tests/test_client_access.py", "tests/test_client_workspace.py")]
+_theme_files += sorted((ROOT / "backend").glob("**/client_*.py"))
+_hits = [f"{p.relative_to(ROOT)}: {w}" for p in _theme_files for w in _how_built
+         if w.lower() in p.read_text(encoding="utf-8").lower()]
+check("the theme's code, tests and docs say nothing about how the work was built", not _hits, str(_hits))
 print(f"\n{'ALL PASS' if not _fails else f'{_fails} FAILURE(S)'}")
 sys.exit(1 if _fails else 0)

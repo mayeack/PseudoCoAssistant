@@ -119,7 +119,7 @@ The finance file comes from an assigned site only: the requested client's site w
 
 ## The model name the events report
 
-Client Value turns are reported under one hosted model (plan decision D-07). `ThemeConfig.emit_model` is `claude-sonnet-4-5-20250929` and `emit_provider` is `anthropic`. The model is in the Demo model-name emission override's own list, and the executive price table prices it by its `claude-sonnet-4` prefix.
+Client Value turns are reported under one hosted model. `ThemeConfig.emit_model` is `claude-sonnet-4-5-20250929` and `emit_provider` is `anthropic`. The model is in the Demo model-name emission override's own list, and the executive price table prices it by its `claude-sonnet-4` prefix.
 
 While the global override in Settings is off, the theme's events report that model as `request_model` and `response_model` and that provider as `provider_name`. The estimated cost is computed after that. Its LLM spans report it as well: the OTel span, the GenAI invocation and the Splunk Agent Observability LLM span. The app still calls the configured model. When the global override is on, it wins for every theme, as before. A theme without `emit_model` reports exactly what it did.
 

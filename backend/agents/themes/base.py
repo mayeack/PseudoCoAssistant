@@ -175,7 +175,7 @@ class ThemeConfig:
     workspace_profile: WorkspaceProfile = field(default=DEFAULT_WORKSPACE)
     # The model name this theme's events and spans report while the global
     # Demo model-name emission override (Settings, backend/model_emitter.py)
-    # is off (since 4.34.0, plan decision D-07): one of the override's own
+    # is off (since 4.34.0): one of the override's own
     # ``MODEL_CHOICES`` that the executive price table prices by prefix, and
     # the provider that serves it. The app still calls the configured model.
     # Empty (the default) keeps the theme's events and spans exactly as they

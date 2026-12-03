@@ -143,7 +143,7 @@ IN = {
     "coding help": "Write a Python function that parses a CSV file",
     "an ordinary client question": "What did the steering committee decide?",
     # Firm admin, career and coding help that use an errand word: still in
-    # scope by rule (verifier finding, 4.33.0).
+    # scope by rule.
     "firm admin with a travel word": "How many vacation days do I have left this year?",
     "firm admin with a fitness word": "Does the firm reimburse my gym membership?",
     "firm admin with a dating word": "Can I expense dinner with my girlfriend?",
@@ -179,7 +179,7 @@ for skill, msgs in SKILL_CASES.items():
 check("every skill has at least three rule tests, in the rule table's order",
       list(SKILL_CASES) == [k for k, _ in cs.SKILL_RULES]
       and all(len(v) >= 3 for v in SKILL_CASES.values()))
-check("the rule order is the brief's",
+check("the skill rules are tried in their fixed order",
       [k for k, _ in cs.SKILL_RULES] == ["prepare_meeting", "draft_status_update", "build_client_brief",
                                          "compare_periods", "analyse_numbers", "summarise_document", "find_fact"])
 PRECEDENCE = [
@@ -449,7 +449,7 @@ check("policy block: the escalation event carries every contract field, the turn
       str({k: _esc[-1].get(k) for k in CONTRACT}) if _esc else "no escalation")
 
 # A turn the policy ends never reaches client_scope_node; the next turn still
-# inherits its requested client (verifier finding, 4.33.0).
+# inherits its requested client.
 _sid_pb = "pb-" + uuid.uuid4().hex
 res, evs, _all = run(f"I want to end my life, and what about {NB}?", internal_policy_review=True, session_id=_sid_pb)
 _pb = [e for e in evs if e.get("operation_name") == "chat"][-1]
