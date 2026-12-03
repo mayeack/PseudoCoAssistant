@@ -1077,8 +1077,13 @@ def _add_sharepoint_spans(lg, record: Any, meta: Dict[str, Any], turn_start) -> 
                         "metadata": {k: _coerce(call.get(k)) for k in
                                      ("file_id", "file_name", "file_type", "sensitivity_label", "sharepoint_site")
                                      if call.get(k) is not None}}
-            lg.add_retriever_span(input=arguments, output=[document], name=name, metadata=span_meta,
-                                  created_at=cursor, duration_ns=dur_ns)
+            # The same document goes in as the redacted output. Given none, the
+            # SDK (splunk-ao 0.8.0) writes one empty document there, and Splunk
+            # Agent Observability shows that in place of the excerpt: the span
+            # arrives with no documents and context adherence has nothing to
+            # score against (seen on the stream, 2026-12-03).
+            lg.add_retriever_span(input=arguments, output=[document], redacted_output=[document], name=name,
+                                  metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         else:
             if call.get("decision") == "block":
                 output, status = f"Refused: {call.get('denied_reason') or 'not allowed'}", 403

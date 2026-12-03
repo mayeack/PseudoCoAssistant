@@ -537,6 +537,9 @@ check("Agent Observability: one span per call, a search as a tool span, a read a
       and _sp[0][0] == "add_tool_span" and _sp[1][0] == "add_retriever_span"
       and _sp[1][1]["output"][0]["metadata"]["file_id"] == tools[1]["file_id"]
       and _sp[1][1]["metadata"]["sensitivity_label"] == tools[1]["sensitivity_label"])
+# Without a redacted output the SDK writes an empty one, and the stream shows that instead of the excerpt.
+check("Agent Observability: a read's excerpt is also its redacted output, so the stream keeps it",
+      _sp[1][1]["output"][0]["content"] and _sp[1][1].get("redacted_output") == _sp[1][1]["output"])
 check("Agent Observability: one LLM span per model call",
       sum(1 for n, _k in _lg.calls if n == "add_llm_span") == chat["model_call_count"] == 1)
 _lg = _Trace()

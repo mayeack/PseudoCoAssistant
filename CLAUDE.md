@@ -968,6 +968,11 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   `anthropic`). It must be in `MODEL_CHOICES` and priced by prefix in
   `executive_fields._PRICES_PER_MTOK`. Pass it to `invoke_agent` only through
   `agent_common.span_model`, which adds nothing for a theme without one.
+- **A read's retriever span sends its excerpt as `redacted_output` too**
+  (`agent_observability._add_sharepoint_spans`). Given none, splunk-ao 0.8.0
+  writes one empty document there and the stream shows that in place of the
+  excerpt, so context adherence has nothing to score against. The
+  internal-docs retriever span of the other themes does not do this yet.
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
 
 ## Client Value setup scripts
