@@ -41,7 +41,33 @@ The app does not create indexes. The index must exist in Splunk Core, and the HE
 
 ## Which events are routed
 
-Routing reads the event's top-level `theme` field. The governance events a chat turn writes carry it. Audit and escalation events have no `theme` field, so they stay in the destination's own index whatever the map holds.
+Routing reads the event's top-level `theme` field and nothing else.
+
+Every governance event a chat turn writes carries the turn's theme, on the agentic engine and on the legacy engine. These are the events named by `operation_name`:
+
+| Event | A turn writes it for | Carries `theme` |
+|---|---|---|
+| `chat` | The answer, and every blocked turn: the internal policy, Cisco AI Defense, the Agent Observability Controls, the NeMo rails, the Identity Risk Gate | Yes |
+| `tool_call` | An internal document search, an attachment read, a synthetic record lookup, a booking change | Yes |
+| `decision` | A clarifying question | Yes |
+| `error` | A generation error, a workflow that failed, a turn the agentic engine could not serve | Yes |
+| `prompt` | Nothing today. The logger can write it, and it would carry the theme too | Yes |
+
+These events carry no `theme`, so they stay in the destination's own index whatever the map holds:
+
+| Event | Why it has no theme |
+|---|---|
+| `escalation` | It has its own event shape with no `theme` field, also when a chat turn writes it. It holds the conversation history, so for a mapped theme that history stays in the destination's index. |
+| `audit` | Session, identity sign-in and appointment records. They are not part of a turn. |
+| A `tool_call` from the OpenClaw tool guard | It is not a chat turn and has no Application Theme. |
+
+### How an event gets its theme
+
+No emit site has to pass the theme. A turn records its theme once, against its request id, when it starts (`backend/logging/turn_context.py`, called by `graph._build_turn_state` and by the legacy engine's `process_message`). The event builder (`create_governance_log`) then fills in the theme on any event of that request that was given none. A theme an emit site does pass wins.
+
+So a new event that a chat turn writes follows its theme without further work, as long as it carries the turn's request id. An event whose request id no chat turn recorded is what it was before.
+
+The `theme` field is on these events with or without a map. It is new in 4.31.0 on `tool_call`, `decision` and `error` events and on the legacy engine's `chat` events. The executive overlay reads it, so `user_type` on those events now matches the turn's chat event (`patient` on the two medical themes).
 
 A theme that is not in the map, or an event with no theme, uses the destination's index. Only the index changes: source, sourcetype (and the per-event-type sourcetype map), host and the event body are the same as without a map.
 
@@ -66,6 +92,8 @@ PatchBot sends its own events through its own forwarder, built from its own sett
 | File | What it holds |
 |---|---|
 | `backend/hec/config.py` | `HECConfig.theme_index_map`, the parser (`parse_theme_index_map`), the environment map and `index_for`, which picks one event's index |
+| `backend/logging/turn_context.py` | The theme of each chat turn, by request id |
+| `backend/logging/log_schemas.py` | `create_governance_log` puts the turn's theme on an event that was given none |
 | `backend/hec/forwarder.py` | `_build_event` sets the index; `_split_by_index` splits a batch |
 | `backend/hec/runtime.py` | Folds the environment map into each governance destination at start; `test_send` checks every index |
 | `backend/routers/settings.py` | `HECDestinationWrite.theme_index_map` and its validation |

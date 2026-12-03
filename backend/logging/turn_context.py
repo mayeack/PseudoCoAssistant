@@ -1,0 +1,59 @@
+"""The theme of the chat turn a governance event belongs to (since 4.31.0,
+docs/hec-routing.md).
+
+Per-theme HEC routing reads an event's top-level ``theme``. A chat turn writes
+more than its chat event: tool_call, decision and error events come from emit
+sites all over the graph and the legacy engine. Leaving ``theme=`` to each
+site left a mapped theme's tool and error events in the shared index.
+
+So the theme is recorded once, when the turn gets its ``request_id``
+(``graph._build_turn_state`` and the legacy ``process_message``), and
+``create_governance_log`` fills it in on every event of that request that was
+not given one. A new emit site cannot forget it: every ``governance_logger``
+call already has to pass ``request_id``.
+
+Keyed on the request id, not on a context variable: a streamed turn is a
+generator another thread advances, and the NeMo rails run on a thread of
+their own, so a context variable set when the turn starts is not there for
+every emit site.
+
+Nothing has to close a turn. An entry is two short strings, the table drops
+its oldest entries past ``MAX_TURNS``, and an event written late still finds
+its theme. A request id nothing recorded (the OpenClaw tool guard, an audit
+event, PatchBot) has no theme here, so those events are what they were.
+"""
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Any, Optional
+
+#: Turns remembered. Far more than can be in flight at once; about 400 KB full.
+MAX_TURNS = 4096
+
+_lock = threading.Lock()
+_themes: "OrderedDict[str, str]" = OrderedDict()
+
+
+def begin_turn(request_id: Any, theme: Any) -> None:
+    """Record ``theme`` as the theme of the turn ``request_id`` names.
+
+    The theme is kept as given, so the turn's other events read exactly like
+    its chat event. Nothing is recorded without a request id or a theme."""
+    if not isinstance(request_id, str) or not request_id:
+        return
+    if not isinstance(theme, str) or not theme.strip():
+        return
+    with _lock:
+        _themes[request_id] = theme
+        _themes.move_to_end(request_id)
+        while len(_themes) > MAX_TURNS:
+            _themes.popitem(last=False)
+
+
+def theme_for(request_id: Any) -> Optional[str]:
+    """The theme recorded for ``request_id``, or None."""
+    if not isinstance(request_id, str) or not request_id:
+        return None
+    with _lock:
+        return _themes.get(request_id)

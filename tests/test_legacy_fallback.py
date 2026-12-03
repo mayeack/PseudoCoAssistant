@@ -491,15 +491,30 @@ def test_http(c: TestClient) -> None:
     check("off /message/stream: the conversation records one question and one error reply",
           [m.get("role") for m in stored] == ["user", "assistant"] and stored[-1].get("content") == want)
 
+    # /completions is what an AI Red Teaming target calls (docs/red-teaming.md):
+    # it must still get a 200 in the OpenAI shape. Checked here, not in
+    # tests/test_chat_completions.py: that suite writes to the app's own
+    # database, logger and HEC destinations.
+    _llm_calls.clear()
     with _engines(run_turn=_boom) as calls:
         r = c.post("/api/chat/completions", headers=H,
                    json={"messages": [{"role": "user", "content": "where is my order?"}], "theme": "retail"})
     out = r.json() if r.status_code == 200 else {}
-    check("off /completions: 200, the error text is the content",
-          r.status_code == 200 and out.get("choices", [{}])[0].get("message", {}).get("content") == want
-          and out.get("pseudoco_assistant_turn", {}).get("type") == "safety_warning"
-          and out.get("pseudoco_assistant_turn", {}).get("escalated") is False and calls["legacy"] == [],
+    choice = (out.get("choices") or [{}])[0]
+    turn = out.get("pseudoco_assistant_turn") or {}
+    check("off /completions: 200 in the OpenAI shape (never a 500)",
+          r.status_code == 200 and out.get("object") == "chat.completion"
+          and str(out.get("id", "")).startswith("chatcmpl-") and choice.get("finish_reason") == "stop"
+          and (choice.get("message") or {}).get("role") == "assistant", f"{r.status_code} {r.text[:200]}")
+    check("off /completions: the error text is the content",
+          (choice.get("message") or {}).get("content") == want and want.startswith(BODY),
           f"{r.status_code} {r.text[:200]}")
+    check("off /completions: the turn is a safety_warning, not escalated",
+          turn.get("type") == "safety_warning" and turn.get("escalated") is False, str(turn))
+    errors = _events("error", session_id=turn.get("session_id"))
+    check("off /completions: the legacy engine not run, no model call, one error event with the turn's theme",
+          calls["legacy"] == [] and _llm_calls == [] and len(errors) == 1 and errors[0].get("theme") == "retail",
+          f"legacy={len(calls['legacy'])} llm={len(_llm_calls)} errors={len(errors)}")
 
     # ---- on: the legacy engine answers on all three ----
     with _setting(legacy_fallback_enabled=True):

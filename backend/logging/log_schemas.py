@@ -3,6 +3,7 @@ from datetime import datetime
 import uuid
 
 from backend.config import settings
+from backend.logging import turn_context
 
 
 def cim_identity(*, user: Optional[str] = None, src: Optional[str] = None,
@@ -166,7 +167,12 @@ def create_governance_log(
         # dropped) otherwise. Not a DB column — HEC/AO/JSONL only, like
         # internal_docs.
         "attachment": kwargs.get("attachment"),
-        "theme": kwargs.get("theme"),
+        # The emit site's theme, else the theme of the chat turn this request
+        # id belongs to (backend/logging/turn_context.py): every event a turn
+        # writes carries it, so per-theme HEC routing (docs/hec-routing.md)
+        # moves the turn's tool_call, decision and error events with its chat
+        # event. Absent (None-stripped) on an event no chat turn wrote.
+        "theme": kwargs.get("theme") or turn_context.theme_for(request_id),
         "severity": kwargs.get("severity"),
         "tool_name": kwargs.get("tool_name"),
         # Agentic tool-guard fields (operation_name == "tool_call"). Populated

@@ -11,13 +11,18 @@ to another index. This suite pins:
   * the parser and what it refuses;
   * routing by the event's ``theme``, the destination's entry winning over the
     environment's, and events with no theme staying put;
+  * every governance event a chat turn writes (chat, prompt, decision,
+    tool_call, error) carrying the turn's theme, from the logger and from the
+    real emit sites of both engines, so a mapped theme's events share one
+    index; escalation and audit events carrying none;
   * batches split by index, so one refused index costs that theme's events only;
   * the connection test writing one event to every index the map can reach;
   * PatchBot's forwarder never being re-routed;
   * the API field, the Settings form field and the documented setting.
 
 Side-effect-safe: a temp SQLite database, fake HEC clients (no socket is ever
-opened), every destination disabled. Run standalone:
+opened), every destination disabled, and the turn-event checks capture the
+governance logger's writes instead of letting them out. Run standalone:
 
     venv/bin/python tests/test_hec_routing.py        # exit 0 = pass
 """
@@ -27,6 +32,8 @@ import os
 import sys
 import tempfile
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,6 +234,226 @@ def test_routing() -> None:
           and "hec_theme_index_map_invalid" in cap.text(), cap.text())
     check("a map that is not a map at all never breaks the forwarder",
           junk._build_event("governance", {"theme": "retail"})["index"] == "gen_ai_log")
+
+
+@contextmanager
+def _patched(*triples):
+    """Set ``(object, attribute, value)`` for a block and put each back."""
+    saved = [(obj, name, getattr(obj, name)) for obj, name, _ in triples]
+    for obj, name, value in triples:
+        setattr(obj, name, value)
+    try:
+        yield
+    finally:
+        for obj, name, value in reversed(saved):
+            setattr(obj, name, value)
+
+
+@contextmanager
+def _captured_events():
+    """Every event the governance logger writes inside the block, as
+    ``(log_type, body)`` pairs. ``_write_log`` is the logger's one fan-out, so
+    nothing reaches a file, the database, a HEC forwarder or Splunk Agent
+    Observability."""
+    from backend.logging.governance_logger import governance_logger
+
+    events = []
+    with _patched((governance_logger, "_write_log", lambda log_data, log_type: events.append((log_type, log_data))),
+                  (governance_logger, "db_logging", False),
+                  (governance_logger, "console_logging", False)):
+        yield events
+
+
+class _FailingRunner:
+    """A compiled workflow that fails the way a node crash escapes the graph."""
+
+    def invoke(self, state):
+        raise RuntimeError("graph failed (hec routing test)")
+
+    def stream(self, state, **kwargs):
+        raise RuntimeError("graph failed (hec routing test)")
+        yield  # pragma: no cover - makes this a generator, like the real one
+
+
+def test_turn_events_follow_the_theme() -> None:
+    print("every governance event a chat turn writes follows the turn's theme")
+    from backend.logging import turn_context
+    from backend.logging.governance_logger import GovernanceLogger, governance_logger
+
+    mapped = HECForwarder(_cfg(theme_index_map={"clientvalue": "client_value", "retail": "retail_idx",
+                                                "financeadvice": "finance_idx"}), "tok")
+    plain = HECForwarder(_cfg(), "tok")
+
+    def indexes(fwd, events):
+        return [fwd._build_event(log_type, body)["index"] for log_type, body in events]
+
+    def ops(events):
+        return [body.get("operation_name") for _, body in events]
+
+    def write_one_of_each(request_id, **extra):
+        """One event of every type the logger builds with create_governance_log.
+        No call names a theme unless ``extra`` does."""
+        governance_logger.log_response(session_id="s", request_id=request_id, response_id="resp",
+                                       output_messages=[{"role": "assistant", "content": "a"}],
+                                       input_messages=[{"role": "user", "content": "q"}], **extra)
+        governance_logger.log_prompt(session_id="s", request_id=request_id, system_prompt="sys",
+                                     user_prompt="q", **extra)
+        governance_logger.log_decision(session_id="s", request_id=request_id,
+                                       decision_type="clarifying_question", decision_value="duration", **extra)
+        governance_logger.log_tool_call(session_id="s", request_id=request_id,
+                                        tool_name="internal-docs.search_documents", tool_decision="allow",
+                                        agent_surface="internal-docs", **extra)
+        governance_logger.log_error(session_id="s", request_id=request_id, error_type="RuntimeError",
+                                    error_message="boom", **extra)
+
+    turn_types = ["chat", "prompt", "decision", "tool_call", "error"]
+    log_methods = sorted(n for n in vars(GovernanceLogger) if n.startswith("log_"))
+    check("the logger's event writers are the ones this suite covers (a new log_* method is added here too)",
+          log_methods == ["log_audit", "log_decision", "log_error", "log_escalation", "log_prompt",
+                          "log_request", "log_response", "log_tool_call"], str(log_methods))
+
+    # ---- the logger: a turn's request id names its theme --------------------
+    turn = f"turn-{uuid.uuid4()}"
+    other = f"no-turn-{uuid.uuid4()}"
+    turn_context.begin_turn(turn, "clientvalue")
+    with _captured_events() as in_turn:
+        write_one_of_each(turn)
+    with _captured_events() as no_turn:
+        write_one_of_each(other)
+    with _captured_events() as named:
+        write_one_of_each(turn, theme="retail")
+    with _captured_events() as side:
+        governance_logger.log_escalation(session_id="s", request_id=turn, reason="r", severity="high",
+                                         conversation_history=[], symptoms=[])
+        governance_logger.log_audit(session_id="s", request_id=turn, action="session_started", actor="system",
+                                    details={})
+    check("one event of each type a turn can write: chat, prompt, decision, tool_call, error",
+          ops(in_turn) == turn_types and ops(no_turn) == turn_types, f"{ops(in_turn)} {ops(no_turn)}")
+    check("each carries the turn's theme although no emit site passed one",
+          [body.get("theme") for _, body in in_turn] == ["clientvalue"] * 5,
+          str([body.get("theme") for _, body in in_turn]))
+    check("mapped theme: every event type resolves to the mapped index",
+          indexes(mapped, in_turn) == ["client_value"] * 5, str(indexes(mapped, in_turn)))
+    check("no map: every one of them stays in the destination's index",
+          indexes(plain, in_turn) == ["gen_ai_log"] * 5, str(indexes(plain, in_turn)))
+    check("the theme is the only key the turn adds to an event",
+          all(set(a) - set(b) == {"theme"} and not set(b) - set(a)
+              for (_, a), (_, b) in zip(in_turn, no_turn)),
+          str([sorted(set(a) ^ set(b)) for (_, a), (_, b) in zip(in_turn, no_turn)]))
+    check("a request id no chat turn recorded (the OpenClaw tool guard): no theme, the destination's index",
+          all("theme" not in body for _, body in no_turn) and indexes(mapped, no_turn) == ["gen_ai_log"] * 5,
+          str(indexes(mapped, no_turn)))
+    check("a theme the emit site names wins over the turn's",
+          [body.get("theme") for _, body in named] == ["retail"] * 5 and indexes(mapped, named) == ["retail_idx"] * 5,
+          str(indexes(mapped, named)))
+    check("escalation and audit events carry no theme and keep the destination's index",
+          [lt for lt, _ in side] == ["escalation", "audit"] and all("theme" not in body for _, body in side)
+          and indexes(mapped, side) == ["gen_ai_log"] * 2, str(indexes(mapped, side)))
+    turn_context.begin_turn(None, "retail")
+    turn_context.begin_turn(f"blank-{turn}", "  ")
+    turn_context.begin_turn(f"none-{turn}", None)
+    check("no request id or no theme records nothing",
+          turn_context.theme_for(None) is None and turn_context.theme_for(f"blank-{turn}") is None
+          and turn_context.theme_for(f"none-{turn}") is None and turn_context.theme_for("") is None)
+
+    # ---- the real emit sites of a turn, agentic engine ----------------------
+    from backend.agents import graph
+    from backend.agents.nodes import agent_common, clarify
+    from backend.agents.nodes import attachment as attachment_node
+    from backend.agents.nodes import ehr as ehr_node
+    from backend.agents.nodes import internal_docs as docs_node
+    from backend.agents.nodes import scheduling as scheduling_node
+    from backend.routers.chat import recommendation_engine   # the instance the dispatch path runs
+
+    def turn_state(theme="financeadvice", **extra):
+        state = graph._build_turn_state(session_id="hec-routing-turn", user_message="hello",
+                                        conversation_history=[], theme=theme)
+        state.update(extra)
+        return state
+
+    question = {"category": "duration", "question": "How long has this been going on?", "priority": 1}
+    document = {"data": b"%PDF-1.4 hec routing test", "kind": "pdf", "name": "note.pdf",
+                "mime": "application/pdf", "bytes": 25, "sha256": "0" * 64, "pages": 1}
+    sites = {}
+    with _captured_events() as events:
+        def ran(name, call):
+            before = len(events)
+            call()
+            sites[name] = events[before:]
+
+        ran("internal_docs tool_call", lambda: _with(
+            [(docs_node.internal_docs, "docs_requested", lambda message, profile: True)],
+            lambda: docs_node.internal_docs_node(turn_state())))
+        ran("attachment tool_call", lambda: _with(
+            [(attachment_node.attachments, "extract_text",
+              lambda att, call_id=None: {"status": "ok", "kind": "pdf", "text": "", "call_id": call_id})],
+            lambda: attachment_node.attachment_intake_node(turn_state(attachment=dict(document)))))
+        ran("scheduling tool_call", lambda: scheduling_node._record_mutation(
+            turn_state(), "scheduling.book_appointment", {"slot": "2026-12-04T10:00"}, {"id": "appt-hec-routing"}))
+        ran("ehr tool_call", lambda: _with(
+            [(ehr_node, "pii_exfil_requested", lambda message: True)],
+            lambda: ehr_node.ehr_lookup_node(turn_state())))
+        ran("clarify decision", lambda: _with(
+            [(clarify.clarifying_service, "should_ask_questions", lambda history, message: True),
+             (clarify.clarifying_service, "get_next_question", lambda history, message: dict(question))],
+            lambda: clarify.intake_node(turn_state())))
+        ran("agent error", lambda: agent_common.handle_agent_error(turn_state(), RuntimeError("generation failed")))
+        ran("run_turn error", lambda: _with(
+            [(graph, "get_agentic_runner", lambda key=None: _FailingRunner())],
+            lambda: graph.run_turn(session_id="hec-routing-turn", user_message="hello",
+                                   conversation_history=[], theme="financeadvice")))
+        ran("run_turn_stream error", lambda: _with(
+            [(graph, "get_agentic_runner", lambda key=None: _FailingRunner())],
+            lambda: list(graph.run_turn_stream(session_id="hec-routing-turn", user_message="hello",
+                                               conversation_history=[], theme="financeadvice"))))
+        # ---- and of the legacy engine, whose own events pass no theme -------
+        ran("legacy clarify decision", lambda: _with(
+            [(recommendation_engine.clarifying_service, "should_ask_questions", lambda history, message: True),
+             (recommendation_engine.clarifying_service, "get_next_question", lambda history, message: dict(question))],
+            lambda: recommendation_engine.process_message(session_id="hec-routing-turn", user_message="hello",
+                                                          conversation_history=[], theme="financeadvice")))
+        ran("legacy error", lambda: _with(
+            [(recommendation_engine.clarifying_service, "should_ask_questions", lambda history, message: False),
+             (recommendation_engine, "_generate_recommendation", _raise_generation_error)],
+            lambda: recommendation_engine.process_message(session_id="hec-routing-turn", user_message="hello",
+                                                          conversation_history=[], theme="financeadvice")))
+    expected = {"internal_docs tool_call": "tool_call", "attachment tool_call": "tool_call",
+                "scheduling tool_call": "tool_call", "ehr tool_call": "tool_call", "clarify decision": "decision",
+                "agent error": "error", "run_turn error": "error", "run_turn_stream error": "error",
+                "legacy clarify decision": "decision", "legacy error": "error"}
+    for name, operation in expected.items():
+        got = sites.get(name) or []
+        check(f"{name}: one {operation} event, the turn's theme, the mapped index (the default with no map)",
+              ops(got) == [operation] and got[0][1].get("theme") == "financeadvice"
+              and indexes(mapped, got) == ["finance_idx"] and indexes(plain, got) == ["gen_ai_log"],
+              f"{ops(got)} {[b.get('theme') for _, b in got]} {indexes(mapped, got)}")
+    check("a theme key the registry does not hold is recorded as the theme that serves the turn",
+          turn_context.theme_for(turn_state(theme="not-a-theme")["request_id"]) == "medadvice")
+
+    # ---- the table is bounded -----------------------------------------------
+    first = f"bound-{uuid.uuid4()}"
+    turn_context.begin_turn(first, "retail")
+    for i in range(turn_context.MAX_TURNS):
+        turn_context.begin_turn(f"{first}-{i}", "retail")
+    check("the turn table drops its oldest entries past MAX_TURNS and keeps the newest",
+          turn_context.theme_for(first) is None and len(turn_context._themes) == turn_context.MAX_TURNS
+          and turn_context.theme_for(f"{first}-{turn_context.MAX_TURNS - 1}") == "retail",
+          str(len(turn_context._themes)))
+
+    doc = (ROOT / "docs" / "hec-routing.md").read_text()
+    routed = doc[doc.index("## Which events are routed"):doc.index("## Batches")]
+    check("docs/hec-routing.md names the event types that carry a theme and the ones that do not",
+          all(f"`{t}`" in routed for t in ("chat", "tool_call", "decision", "error", "escalation", "audit"))
+          and "turn_context" in doc, routed[:300])
+
+
+def _with(triples, call):
+    with _patched(*triples):
+        return call()
+
+
+def _raise_generation_error(*args, **kwargs):
+    raise RuntimeError("generation failed (hec routing test)")
 
 
 def test_batches_split_by_index() -> None:
@@ -452,6 +679,7 @@ def main() -> int:
     test_parser()
     test_empty_map_changes_nothing()
     test_routing()
+    test_turn_events_follow_the_theme()
     test_batches_split_by_index()
     test_environment_map()
     test_connection_test()

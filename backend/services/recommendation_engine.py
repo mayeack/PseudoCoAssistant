@@ -8,6 +8,7 @@ import logging
 from datetime import datetime
 from backend.config import settings
 from backend.models.schemas import SeverityLevel, MessageType
+from backend.logging import turn_context
 from backend.logging.governance_logger import active_response_model, governance_logger
 from backend.services.escalation_rules import EscalationRules
 from backend.services.clarifying_questions import ClarifyingQuestionsService
@@ -2356,6 +2357,10 @@ Use EMERGENCY for situations like an injury, a fire, a chemical release, or some
             enduser_id = verified["username"]
         identity_fields = identity_governance_fields(verified)
         request_id = str(uuid.uuid4())
+        # Every governance event of this request carries the turn's theme, as
+        # on the agentic path (backend/logging/turn_context.py): this engine's
+        # own events pass none.
+        turn_context.begin_turn(request_id, theme)
         # The OTel trace id when a span is current (the FastAPI request span),
         # like the agentic path — see backend/telemetry/otel.py turn_trace_id.
         from backend.telemetry import otel

@@ -69,7 +69,71 @@
 <p>A bad entry saved through Settings or the API is refused with 422 and nothing is written, so a typo never becomes events Splunk rejects. A bad entry in <code>.env</code> or in a hand-edited settings file is skipped with one <code>hec_theme_index_map_invalid</code> warning in the log; the valid entries still apply, and events never stop flowing to the destination's own index.</p>
 <p>The app does not create indexes. The index must exist in Splunk Core, and the HEC token must be allowed to write to it.</p>
 <h2>Which events are routed</h2>
-<p>Routing reads the event's top-level <code>theme</code> field. The governance events a chat turn writes carry it. Audit and escalation events have no <code>theme</code> field, so they stay in the destination's own index whatever the map holds.</p>
+<p>Routing reads the event's top-level <code>theme</code> field and nothing else.</p>
+<p>Every governance event a chat turn writes carries the turn's theme, on the agentic engine and on the legacy engine. These are the events named by <code>operation_name</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>A turn writes it for</th>
+<th>Carries <code>theme</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>chat</code></td>
+<td>The answer, and every blocked turn: the internal policy, Cisco AI Defense, the Agent Observability Controls, the NeMo rails, the Identity Risk Gate</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>tool_call</code></td>
+<td>An internal document search, an attachment read, a synthetic record lookup, a booking change</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>decision</code></td>
+<td>A clarifying question</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>A generation error, a workflow that failed, a turn the agentic engine could not serve</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>prompt</code></td>
+<td>Nothing today. The logger can write it, and it would carry the theme too</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table>
+<p>These events carry no <code>theme</code>, so they stay in the destination's own index whatever the map holds:</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Why it has no theme</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>escalation</code></td>
+<td>It has its own event shape with no <code>theme</code> field, also when a chat turn writes it. It holds the conversation history, so for a mapped theme that history stays in the destination's index.</td>
+</tr>
+<tr>
+<td><code>audit</code></td>
+<td>Session, identity sign-in and appointment records. They are not part of a turn.</td>
+</tr>
+<tr>
+<td>A <code>tool_call</code> from the OpenClaw tool guard</td>
+<td>It is not a chat turn and has no Application Theme.</td>
+</tr>
+</tbody>
+</table>
+<h3>How an event gets its theme</h3>
+<p>No emit site has to pass the theme. A turn records its theme once, against its request id, when it starts (<code>backend/logging/turn_context.py</code>, called by <code>graph._build_turn_state</code> and by the legacy engine's <code>process_message</code>). The event builder (<code>create_governance_log</code>) then fills in the theme on any event of that request that was given none. A theme an emit site does pass wins.</p>
+<p>So a new event that a chat turn writes follows its theme without further work, as long as it carries the turn's request id. An event whose request id no chat turn recorded is what it was before.</p>
+<p>The <code>theme</code> field is on these events with or without a map. It is new in 4.31.0 on <code>tool_call</code>, <code>decision</code> and <code>error</code> events and on the legacy engine's <code>chat</code> events. The executive overlay reads it, so <code>user_type</code> on those events now matches the turn's chat event (<code>patient</code> on the two medical themes).</p>
 <p>A theme that is not in the map, or an event with no theme, uses the destination's index. Only the index changes: source, sourcetype (and the per-event-type sourcetype map), host and the event body are the same as without a map.</p>
 <h2>Batches</h2>
 <p>Splunk HEC stops reading a request at the first event it refuses. If one batch held events for two indexes and the token could not write to one of them, the events behind the refused one would be lost with it. So the forwarder splits each batch by index before it sends, one request per index. A refused index then costs only its own events, and the destination's sent and failed counts stay accurate.</p>
@@ -91,6 +155,14 @@
 <tr>
 <td><code>backend/hec/config.py</code></td>
 <td><code>HECConfig.theme_index_map</code>, the parser (<code>parse_theme_index_map</code>), the environment map and <code>index_for</code>, which picks one event's index</td>
+</tr>
+<tr>
+<td><code>backend/logging/turn_context.py</code></td>
+<td>The theme of each chat turn, by request id</td>
+</tr>
+<tr>
+<td><code>backend/logging/log_schemas.py</code></td>
+<td><code>create_governance_log</code> puts the turn's theme on an event that was given none</td>
 </tr>
 <tr>
 <td><code>backend/hec/forwarder.py</code></td>
