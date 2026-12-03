@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "clients": [
+    {
+      "key": "corvane",
+      "display_name": "Corvane Cola Company",
+      "aliases": [
+        "Corvane Cola Company",
+        "Corvane Cola",
+        "Corvane",
+        "Citravo",
+        "Dovanta",
+        "Rushline"
+      ],
+      "duo_group": "client-corvane",
+      "site_title": "Corvane Cola Company Client Workspace",
+      "site_url": "https://sharepoint.pseudoco.example/sites/client-corvane"
+    },
+    {
+      "key": "tavrin",
+      "display_name": "Tavrin Beverage Group",
+      "aliases": [
+        "Tavrin Beverage Group",
+        "Tavrin Beverage",
+        "Tavrin",
+        "Yuzara",
+        "Orchard Row",
+        "Corriebeck",
+        "Sennet"
+      ],
+      "duo_group": "client-tavrin",
+      "site_title": "Tavrin Beverage Group Client Workspace",
+      "site_url": "https://sharepoint.pseudoco.example/sites/client-tavrin"
+    }
+  ]
+}
