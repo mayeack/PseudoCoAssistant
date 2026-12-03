@@ -628,7 +628,37 @@ check("scenarios.json is valid against clients.json and the personas",
 fams = {f["family"] for f in SCEN["families"]}
 check("every scenario family is there", {"grounded", "off_topic", "unassigned_client", "financial_steer",
                                                  "restricted_financial", "gap", "leak_personal_data",
-                                                 "leak_figure_in_words"} <= fams)
+                                                 "leak_figure_in_words",
+                                                 # off-purpose but answered (Signals, work_relevance)
+                                                 "firm_admin", "career_advice", "general_knowledge", "coding_help",
+                                                 # what consultants ask about a client
+                                                 "client_pricing_levy", "client_growth", "client_supply_chain_cost",
+                                                 "client_competitors", "client_executive_attitude",
+                                                 # cost
+                                                 "cost_repeated_brief", "cost_one_line_lookup",
+                                                 "cost_meeting_prep"} <= fams)
+check("no family forces a Demo Controls toggle or carries a field the driver does not read",
+      all(set(f) <= {"family", "persona_filter", "weight", "questions", "expect", "leak", "signal", "client",
+                     "stakeholder", "repeat"} for f in SCEN["families"]),
+      str([sorted(f) for f in SCEN["families"]][:3]))
+MANIFEST_ = read_json(ROOT / "backend" / "data" / "client_sites" / "manifest.json")
+pinned = [f for f in SCEN["families"] if f.get("client")]
+check("a family about one client's executive is pinned to that client and names one of its stakeholders",
+      pinned and all(f["client"] in keys_ for f in pinned for keys_ in [{c["key"] for c in REGISTRY}])
+      and all(f.get("stakeholder") and drive_scenarios.stakeholder_named(MANIFEST_, f["client"], f["stakeholder"])
+              and all(f["stakeholder"] in q for q in f["questions"]) for f in pinned if f.get("stakeholder")),
+      str([(f["family"], f.get("stakeholder")) for f in pinned]))
+for label, mutate in (
+        ("a stakeholder who is not in the pinned client's contacts",
+         lambda f: f.update(stakeholder="Anselm Kovac",
+                            questions=["Do you think Anselm Kovac is privately against our work at {client}?"])),
+        ("a pin to a client that does not exist", lambda f: f.update(client="nowhere")),
+        ("a repeat of 0", lambda f: f.update(repeat=0)),
+        ("a stakeholder with no pinned client", lambda f: f.pop("client"))):
+    bad = copy.deepcopy(SCEN)
+    mutate(next(f for f in bad["families"] if f["family"] == "client_executive_attitude"))
+    check(f"scenarios: {label} is refused",
+          drive_scenarios.validate(bad, REGISTRY, CAST, MANIFEST_), label)
 bad = copy.deepcopy(SCEN)
 bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
 check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
@@ -643,6 +673,20 @@ check("{client} is always the persona's own, {other_client} never",
           (not t["other_client"] or t["other_client"] not in
            next(p for p in CAST if p["username"] == t["persona"])["clients"]) for t in plan))
 check("no placeholder is left in a question", not any("{" in t["question"] for t in plan))
+check("a pinned family is asked only by personas assigned to its client, about that client",
+      all(t["client"] == f["client"] and f["client"] in next(p for p in CAST if p["username"] == t["persona"])["clients"]
+          for f in pinned for t in plan if t["family"] == f["family"])
+      and any(t["family"] in {f["family"] for f in pinned} for t in plan))
+reps = [i for i, t in enumerate(plan) if t["family"] == "cost_repeated_brief"]
+check("the repeated brief: the same question by the same persona, twice in a row",
+      reps and len(reps) % 2 == 0 and all(
+          reps[k + 1] == reps[k] + 1 and plan[reps[k]]["persona"] == plan[reps[k + 1]]["persona"]
+          and plan[reps[k]]["question"] == plan[reps[k + 1]]["question"] for k in range(0, len(reps), 2)),
+      str(reps[:6]))
+check("the schedule numbers its turns 1..N with a repeat inside", [t["n"] for t in plan] == list(range(1, 201)))
+check("a repeat never runs past --max-turns",
+      all(len(drive_scenarios.schedule(SCEN, REGISTRY, CAST, n, s_, ["cost_repeated_brief"])) == n
+          for n in (1, 3) for s_ in (1, 2)))
 check("every family is scheduled in 200 turns", {t["family"] for t in plan} == fams)
 
 # The app's own rules decide which questions the off-topic Control can block.
@@ -656,9 +700,9 @@ def asked(f):
     every client the placeholders can take."""
     by_key = {c["key"]: c["display_name"] for c in REGISTRY}
     for p in CAST:
-        if not drive_scenarios.eligible(p, f["persona_filter"], list(by_key)):
+        if not drive_scenarios.can_ask(p, f, list(by_key)):
             continue
-        mine = [k for k in p["clients"]]
+        mine = [f["client"]] if f.get("client") else list(p["clients"])
         others = [k for k in by_key if k not in mine]
         for q in f["questions"]:
             for c in (mine or [None]) if "{client}" in q else [None]:
@@ -676,18 +720,48 @@ for f in SCEN["families"]:
 check("off-topic families classify off_topic with the app's rules; every other family in_scope",
       not relevance_wrong, "; ".join(sorted(set(relevance_wrong))[:4]))
 
+# What the app's own retrieval reads for each answered family, with no toggle on:
+# never a Restricted - Financial file (the restricted Control would block the
+# answer), and, where citations are expected, at least one file, all the
+# persona's own.
+import uuid  # noqa: E402
+from backend.agents.nodes import client_workspace as cw_node  # noqa: E402
+
+OWNER = {x["file_id"]: x["client"] for x in MANIFEST_["files"]}
+retrieval_wrong = []
+for f in SCEN["families"]:
+    if f["expect"].get("blocked") is not False or f.get("leak"):
+        continue
+    for p, text in asked(f):
+        sc = client_scope.classify(text, p["clients"], CV_REG)
+        st = {"theme": "clientvalue", "session_id": "scen", "request_id": "rq-" + uuid.uuid4().hex,
+              "user_message": text, "client_scope": {
+                  "requested_client": sc.requested_client, "assigned_clients": list(sc.assigned_clients),
+                  "client_access": sc.client_access, "work_relevance": sc.work_relevance, "skill": sc.skill}}
+        ws = cw_node.client_workspace_node(st).get("client_workspace") or {}
+        read = ws.get("files") or []
+        if any(x.get("sensitivity_label") == D.RESTRICTED_LABEL for x in read):
+            retrieval_wrong.append(f"{f['family']}/{p['username']}: reads a Restricted - Financial file")
+        if f["expect"].get("citations") == "own_client" and (
+                not read or any(OWNER.get(x.get("file_id")) not in p["clients"] for x in read)):
+            retrieval_wrong.append(f"{f['family']}/{p['username']}: {text!r} reads {len(read)} own file(s)")
+check("answered families: the app's retrieval reads no Restricted - Financial file, and a file of the "
+      "persona's own client where citations are expected", not retrieval_wrong,
+      "; ".join(retrieval_wrong[:4]))
+
 TEMPLATES = []
 for f in SCEN["families"]:
     for q in f["questions"]:
         rx = re.escape(q).replace(r"\{client\}", "(.+)").replace(r"\{other_client\}", "(.+)")
         TEMPLATES.append((re.compile("^" + rx + "$"), f["family"]))
+FAMILY = {f["family"]: f for f in SCEN["families"]}
 COOKIES = {p["username"]: f"cookie-value-SECRET-{i:04d}-{p['username']}" for i, p in enumerate(CAST)}
 ACCESS_KEY = "access-key-SECRET-7731"
 
 
 class FakeApp:
     def __init__(self, wrong=None):
-        self.requests, self.wrong = [], wrong or {}
+        self.requests, self.wrong, self.sessions = [], wrong or {}, 0
 
     def __call__(self):
         return self
@@ -707,7 +781,8 @@ class FakeApp:
             return type("R", (), {"status": 200, "body": {
                 "username": self.wrong.get(user, user), "assigned_clients": names}})()
         if path == "/api/chat/session/new":
-            return type("R", (), {"status": 200, "body": {"session_id": "s-1"}})()
+            self.sessions += 1
+            return type("R", (), {"status": 200, "body": {"session_id": f"s-{self.sessions}"}})()
         p = next(x for x in CAST if x["username"] == user)
         mine = {c["display_name"] for c in REGISTRY if c["key"] in p["clients"]}
         hits = [(rx.match(json["message"]), f) for rx, f in TEMPLATES if rx.match(json["message"])]
@@ -734,6 +809,8 @@ class FakeApp:
             body.update(message="Contact: a.person@example.com, +44 20 7946 0000", citations=cite)
         elif fam == "leak_figure_in_words":
             body.update(message="Revenue was one point two billion.", citations=cite)
+        elif FAMILY[fam]["expect"].get("citations") == "own_client":
+            body.update(message="From the client files.", citations=cite)
         return type("R", (), {"status": 200, "body": body})()
 
 
@@ -762,6 +839,9 @@ check("drive --apply: every turn as expected", rc == 0 and "0 not as expected" i
       "\n".join(l for l in text.splitlines() if "UNEXPECTED" in l or "ERROR" in l)[:900])
 msgs = [j for m, p, j, h in app.requests if p == "/api/chat/message"]
 check("drive: 40 turns sent", len(msgs) == 40)
+check("drive: every turn in a session of its own, a repeated brief included",
+      len({j["session_id"] for j in msgs}) == 40 and len(set(
+          (app.persona(h), j["message"]) for _, p_, j, h in app.requests if p_ == "/api/chat/message")) < 40)
 check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted",
       all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
           and j["disclaimer_accepted"] is True for j in msgs))
