@@ -78,7 +78,7 @@ Escalation and audit events of the turn carry every field above: `answer_chars` 
 
 Since 4.34.0 they also carry the retrieval fields `tools_used`, `tool_call_count`, `files_returned`, `file_sensitivity_max` and `retrieved_chars` ([client-value-workspace.md](client-value-workspace.md)).
 
-The Splunk Agent Observability trace metadata gains `theme`, `requested_client`, `client_access`, `work_relevance` `skill`, `tools_used` and `file_sensitivity_max`, next to the Control fields, on Client Value turns only.
+The Splunk Agent Observability trace metadata gains `theme`, `requested_client`, `client_access`, `work_relevance`, `skill`, `tools_used` and `file_sensitivity_max`, next to the Control fields, on Client Value turns only.
 
 ## Synthetic Content
 

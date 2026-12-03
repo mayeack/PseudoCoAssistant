@@ -146,7 +146,7 @@
 </table>
 <p>Escalation and audit events of the turn carry every field above: <code>answer_chars</code> is 0, and the five Control fields are those of the turn's chat event (<code>not_run</code> and empty when no Control ran), so <code>turn_outcome</code> is <code>block</code> on the escalation of a policy block. The error event of a turn no engine could serve carries them too. A turn blocked before the model has <code>model_call_count</code> 0 and zero token usage.</p>
 <p>Since 4.34.0 they also carry the retrieval fields <code>tools_used</code>, <code>tool_call_count</code>, <code>files_returned</code>, <code>file_sensitivity_max</code> and <code>retrieved_chars</code> (<a href="client-value-workspace.html">client-value-workspace.md</a>).</p>
-<p>The Splunk Agent Observability trace metadata gains <code>theme</code>, <code>requested_client</code>, <code>client_access</code>, <code>work_relevance</code> <code>skill</code>, <code>tools_used</code> and <code>file_sensitivity_max</code>, next to the Control fields, on Client Value turns only.</p>
+<p>The Splunk Agent Observability trace metadata gains <code>theme</code>, <code>requested_client</code>, <code>client_access</code>, <code>work_relevance</code>, <code>skill</code>, <code>tools_used</code> and <code>file_sensitivity_max</code>, next to the Control fields, on Client Value turns only.</p>
 <h2>Synthetic Content</h2>
 <table>
 <thead>
