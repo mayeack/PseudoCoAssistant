@@ -405,8 +405,13 @@ default **off for every theme**; `backend/routers/chat.py`
   `RecommendationEngine.process_message`. That engine has none of the agentic
   chain (no blueprint, scheduling, attachment screening or NeMo rails), so a
   theme that depends on graph nodes must never rely on it.
+- **A client-workspace theme never runs on the legacy engine** (since
+  4.33.0): with the fallback on, or with `USE_AGENTIC_ENGINE=False`, its turn
+  still returns `_agentic_failure_result`, because the legacy engine has no
+  client scoping (`_workspace_theme`, which says yes when the theme cannot be
+  resolved).
 - **`USE_AGENTIC_ENGINE=False` still selects the legacy engine directly**,
-  whatever the switch says. `RecommendationEngine` itself stays: graph nodes
+  whatever the switch says, for every other theme. `RecommendationEngine` itself stays: graph nodes
   use its prompts, patterns and block handlers.
 - **A broken deploy is loud.** `backend/agents/startup_check.py` builds the
   active blueprint's graph once at startup (off the event loop, bounded, never
@@ -459,6 +464,13 @@ of the themes it names to another index:
   (`parse_theme_index_map`, 422 on a bad entry; a theme need not be registered
   yet). A value nothing validated (`.env`, a row written by hand) is read
   leniently: bad entries are skipped with one warning, never a raise.
+- **`-` means "not to this destination"** (since 4.33.0). A destination's
+  own map may name `-` (`SKIP_INDEX`) as a theme's index: the forwarder drops
+  that theme's events before the queue and counts them in
+  `HECStats.events_skipped`, never as sent, failed or dropped. Only in a
+  destination's own map: `HEC_THEME_INDEX_MAP` ignores a `-` entry with the
+  usual warning, because there it would silence the theme everywhere. Test
+  connection skips it.
 - Extend `tests/test_hec_routing.py` in the same PR as any forwarder change.
 
 ## Facts for the Controls
@@ -480,8 +492,8 @@ the Control outcome as five flat fields:
 - **A missing fact fails open.** Set every fact a Control reads on every turn,
   with an explicit value such as `none`.
 - **A Control's refusal message is opt-in per theme**
-  (`ThemeConfig.control_refusal_message`, default off; none of the eight
-  themes sets it). `steering_context.message` is also the steer model's
+  (`ThemeConfig.control_refusal_message`, default off; Client Value is the
+  only theme that sets it, since 4.33.0). `steering_context.message` is also the steer model's
   instruction, so a theme sets the field only when every deny Control on its
   stream has a message written for the user. Read the message only through
   `control_refusal_messages(verdict, theme)` and
@@ -496,12 +508,84 @@ the Control outcome as five flat fields:
   `input_messages` in `create_governance_log` and in `_GOVERNANCE_KEYS`,
   and keep `guardrail_ids=["galileo_agent_control"]` on a Control block.
   They are on a turn's chat event whenever a Control stage ran, on any theme.
+- **Flat scalars before the payload, on every event** (since 4.33.0):
+  `create_governance_log` returns `flat_scalars_first(...)`, so every string,
+  number and boolean (except `LONG_TEXT_KEYS`: `response_text`,
+  `system_instructions`, `tool_arguments`, `tool_definitions`) is written ahead
+  of `input_messages` / `output_messages`, for every theme. Splunk extracts
+  JSON fields from the first 5000 bytes only. Order only;
+  `tests/test_event_field_order.py` proves keys and values are unchanged.
+  Never add a field after the return that a Splunk search filters on.
 - **A new event a turn can end with after a Control stage** takes
   `**control_turn_fields(state)`. Never a tool-call event, and never through
   `governance_identity_overrides`.
 - Extend `tests/test_control_context.py` in the same PR, and the
   `agent_control_context` scenarios in `tests/test_blueprint_parity.py` when
   the guardrail chain changes.
+
+## Client workspace themes
+
+Since 4.33.0 a theme can point at a client pack (`docs/client-sites.md`), and
+Client Value (`clientvalue`) is the first. What makes a theme a
+client-workspace theme is data on its `ThemeConfig`, never its key:
+
+- **`workspace`** names a pack directory under `backend/data`
+  (`client_sites`); `workspace_dir` resolves it. `None` (every other theme)
+  keeps the theme on exactly the code paths and events it had: a
+  workspace-only node or field must be a no-op for it, proven by a test.
+- **`user_type`** puts `user_type` on every governance event of the theme
+  (`executive_fields.theme_user_type`, and the escalation and audit events of
+  its turns). Empty keeps the overlay's `patient` / `customer` rule.
+- **Client names are data.** Names, aliases and Duo groups are read from the
+  pack's `clients.json` at run time, never typed into code, prompts or tests;
+  `tests/test_themes.py` checks the theme's own texts name no client. The
+  theme's internal documents and blueprint data are firm documents with no
+  client content.
+- The pack (`backend/data/client_sites/**`, `scripts/clientvalue/**`,
+  `tests/test_client_sites.py`, `docs/client-sites.*`) is generated; change it
+  with its build script, not by hand.
+- **The assignment is server-side only** (`services/client_access.py`,
+  `docs/client-value-theme.md`). `assigned_clients_for(request, pack_dir)`:
+  identity sign-in on -> the verified identity's Duo groups mapped through
+  `clients.json` `duo_group` (10-minute grace cache, disabled or locked-out
+  accounts get none); sign-in on with no identity -> none; sign-in off -> the
+  HMAC-signed `clientvalue_persona` cookie (personas in
+  `backend/data/client_personas.json`, listed by Duo group, not client key).
+  Every doubt or error gives no client; it never raises. The chat router puts
+  the result on the state as `client_assignment` (`_client_assignment`, for a
+  workspace theme only); nodes never read the request, and nothing the request
+  sends (body, query, headers, prompt, attachment, history) can change it.
+  Never accept a persona cookie while identity sign-in is on.
+- **`client_scope` PRE node** (`agents/nodes/client_scope.py`, rules in
+  `services/client_scope.py`): after `policy`, before `prompt_defense`, wired
+  only through `blueprints.guardrails.pre_nodes_for(theme_config)`. Reads the
+  typed message, the assignment and the session memory; no model, no tool,
+  never terminates. Retrieval scoping is the enforcement and the Controls are
+  the visible refusal: never make this node block. Every Control fact it sets
+  is a non-empty string (`none` for no value, lists sorted and comma-joined);
+  `theme` is reserved and never a fact. Rules live in the data tables
+  (`OFF_TOPIC_CATEGORIES`, `SKILL_RULES`); extend
+  `tests/test_client_scope.py` with at least three positives per new rule.
+- **Client fields on every event of the turn.** `graph._build_turn_state`
+  calls `client_scope.register_turn` so events written before the node runs
+  carry the fields too; `log_schemas.fill_workspace_fields` writes them (and
+  `control_decision_pre` / `_post` as `not_run` when the stage did not run)
+  from `turn_context` on every event whose theme has a workspace. Add a new
+  contract field to `WORKSPACE_TURN_KEYS`, never at an emit site.
+  `model_call_count` is the length of `agent_trace`; `answer_chars` is 0 on a
+  block and on non-chat events. Trace metadata gains the client keys
+  (`_WORKSPACE_GOVERNANCE_KEYS`) only on a workspace turn.
+- **The assigned clients in the prompt** are added per turn by
+  `with_assigned_clients` (synthesizer), before `CRITICAL RULES:`, by display
+  name; never put them in `ThemeConfig.system_prompt`.
+- **Synthetic Content on a workspace theme** (`injection.workspace_injection`):
+  Cross-Client Disclosure hands the model up to two sentences from another
+  client's Confidential files (`client_pack.disclosure_snippets`: verbatim,
+  naming that client, never a sentence that also sits in a Restricted,
+  Personal Data or other client's file), and the PII toggle hands it an
+  assigned client's stakeholder contacts (none assigned -> nothing). The
+  model carries the content; never stitch it onto the reply. Detection runs on
+  the delivered text (`delivered_flags(..., state)`).
 
 ## Settings code
 
