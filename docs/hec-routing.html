@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HEC index routing — PseudoCo Assistant</title>
+<title>HEC index routing by Application Theme — PseudoCo Assistant</title>
 <style>
   body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
   h1, h2, h3 { color: #111827; line-height: 1.25; }
@@ -65,9 +65,18 @@
 <li>A theme key is the Application Theme key (<code>clientvalue</code>, <code>medadvice</code>, <code>financeadvice</code>): lowercase letters, digits, <code>_</code> and <code>-</code>. Keys are lower-cased when saved.</li>
 <li>An index is a Splunk index name: lowercase letters, digits, <code>_</code> and <code>-</code>, starting with a letter or a digit.</li>
 <li>A map holds at most 32 themes.</li>
+<li><code>-</code> in place of an index means "do not send this theme's events to this destination" (since 4.33.0). It is allowed in a destination's own map only; see "Not sending a theme to a destination" below.</li>
 </ul>
 <p>A bad entry saved through Settings or the API is refused with 422 and nothing is written, so a typo never becomes events Splunk rejects. A bad entry in <code>.env</code> or in a hand-edited settings file is skipped with one <code>hec_theme_index_map_invalid</code> warning in the log; the valid entries still apply, and events never stop flowing to the destination's own index.</p>
 <p>The app does not create indexes. The index must exist in Splunk Core, and the HEC token must be allowed to write to it.</p>
+<h2>Not sending a theme to a destination</h2>
+<p>Since 4.33.0 a destination's own map can name <code>-</code> as a theme's index: <code>clientvalue=-</code> means this destination gets none of that theme's events. Every event type the theme writes is held back (chat, tool_call, decision, error, escalation, <code>session_started</code>). Other destinations, other themes and events with no theme are not affected.</p>
+<ul>
+<li><strong>Per destination only.</strong> <code>-</code> is accepted in the Settings field and the HEC API. In <code>HEC_THEME_INDEX_MAP</code> it is ignored with one <code>hec_theme_index_map_invalid</code> warning, because there it would silence the theme on every destination at once. A destination's <code>-</code> wins over an environment entry for the same theme, like any other destination entry.</li>
+<li><strong>Never queued.</strong> A skipped event is dropped before it reaches the queue, so it is never sent, retried or counted as failed or dropped. It is counted in the destination's <code>events_skipped</code> (<code>GET /api/hec/stats</code>), which the Settings card shows as "not sent (theme map)" once it is above zero.</li>
+<li><strong>Batches and Test connection.</strong> What is sent is split by index exactly as before. Test connection has no index to test for a skipped theme, so it tests the others.</li>
+</ul>
+<p>With no <code>-</code> in a map, nothing changes: <code>events_skipped</code> stays 0 and every event is sent as before.</p>
 <h2>Which events are routed</h2>
 <p>Routing reads the event's top-level <code>theme</code> field and nothing else.</p>
 <p>Every governance event a chat request writes carries the theme that serves its turn, on the agentic engine and on the legacy engine. The first five are named by <code>operation_name</code>; the last two have their own event shapes:</p>
@@ -163,7 +172,7 @@
 <tbody>
 <tr>
 <td><code>backend/hec/config.py</code></td>
-<td><code>HECConfig.theme_index_map</code>, the parser (<code>parse_theme_index_map</code>), the environment map and <code>index_for</code>, which picks one event's index</td>
+<td><code>HECConfig.theme_index_map</code>, the parser (<code>parse_theme_index_map</code>), the environment map, <code>SKIP_INDEX</code> (<code>-</code>) and <code>index_for</code>, which picks one event's index</td>
 </tr>
 <tr>
 <td><code>backend/logging/turn_context.py</code></td>
@@ -183,7 +192,7 @@
 </tr>
 <tr>
 <td><code>backend/hec/forwarder.py</code></td>
-<td><code>_build_event</code> sets the index; <code>_split_by_index</code> splits a batch</td>
+<td><code>_build_event</code> sets the index; <code>submit</code> drops a skipped theme's event and counts it in <code>events_skipped</code>; <code>_split_by_index</code> splits a batch</td>
 </tr>
 <tr>
 <td><code>backend/hec/runtime.py</code></td>
@@ -199,7 +208,7 @@
 </tr>
 <tr>
 <td><code>frontend/js/settings.js</code></td>
-<td>The <strong>Index by theme</strong> field</td>
+<td>The <strong>Index by theme</strong> field and the skipped count on the stats line</td>
 </tr>
 <tr>
 <td><code>backend/config.py</code>, <code>.env.example</code></td>

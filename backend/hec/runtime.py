@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional
 
 from backend.hec.client import HECClient, HECSendResult
-from backend.hec.config import (DEFAULT_INDEX, DEFAULT_SOURCE, HECConfig, effective_host,
+from backend.hec.config import (DEFAULT_INDEX, DEFAULT_SOURCE, SKIP_INDEX, HECConfig, effective_host,
                                 effective_theme_index_map)
 from backend.hec.forwarder import HECForwarder, HECStats
 
@@ -134,7 +134,8 @@ class HECRuntime:
             return HECSendResult(False, None, 0.0, error="HEC token not set")
         indexes = [cfg.index or DEFAULT_INDEX]
         for index in effective_theme_index_map(cfg.theme_index_map).values():
-            if index not in indexes:
+            # A theme mapped to "-" is not sent here, so there is no index to test.
+            if index != SKIP_INDEX and index not in indexes:
                 indexes.append(index)
         client = HECClient(cfg, cfg.token)
         try:

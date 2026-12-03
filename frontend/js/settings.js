@@ -505,7 +505,7 @@ function cardHTML(d) {
       ${field('Sourcetype', 'sourcetype', d.sourcetype || '')}
       ${field('Source', 'source', d.source || '')}
       ${field('Host', 'host', d.host || '')}
-      ${field('Index by theme (optional: theme=index, comma-separated; e.g. clientvalue=client_value)', 'theme_index_map', themeIndexText(d.theme_index_map))}
+      ${field('Index by theme (optional: theme=index, comma-separated; e.g. clientvalue=client_value; theme=- sends that theme nowhere here)', 'theme_index_map', themeIndexText(d.theme_index_map))}
     </div>
     <label class="flex items-center gap-2 text-sm text-gray-700 mb-3">
       <input data-field="verify_tls" type="checkbox" ${d.verify_tls ? 'checked' : ''}> Verify TLS certificate</label>
@@ -605,9 +605,15 @@ async function refreshDestStats(id) {
   }
 }
 
+// Events a theme mapped to "-" kept off this destination (docs/hec-routing.md).
+// Shown only once there are some, so a destination with no skip reads as before.
+function skippedText(s) {
+  return s.events_skipped ? ` · not sent (theme map) ${s.events_skipped}` : '';
+}
+
 function statsLine(s) {
   const state = s.running ? 'running' : (s.enabled ? 'enabled (idle)' : 'disabled');
-  let line = `sent ${s.events_sent} · failed ${s.events_failed} · dropped ${s.events_dropped} · queue ${s.queue_depth}/${s.queue_capacity} · ${state}`;
+  let line = `sent ${s.events_sent} · failed ${s.events_failed} · dropped ${s.events_dropped}${skippedText(s)} · queue ${s.queue_depth}/${s.queue_capacity} · ${state}`;
   if (s.last_latency_ms != null) line += ` · ${s.last_latency_ms} ms`;
   if (s.last_error) line += `  —  last error: ${s.last_error}`;
   return line;
@@ -621,7 +627,7 @@ async function loadStats() {
     if (!card) continue;
     const el = card.querySelector('[data-stats]');
     const state = s.running ? 'running' : (s.enabled ? 'enabled (idle)' : 'disabled');
-    let line = `sent ${s.events_sent} · failed ${s.events_failed} · dropped ${s.events_dropped} · queue ${s.queue_depth}/${s.queue_capacity} · ${state}`;
+    let line = `sent ${s.events_sent} · failed ${s.events_failed} · dropped ${s.events_dropped}${skippedText(s)} · queue ${s.queue_depth}/${s.queue_capacity} · ${state}`;
     if (s.last_latency_ms != null) line += ` · ${s.last_latency_ms} ms`;
     // No esc(): this is assigned via textContent below, which does not parse
     // entities — escaping first rendered "&amp;"/"&lt;" literally, which is

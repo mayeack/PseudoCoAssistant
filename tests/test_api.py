@@ -1257,7 +1257,7 @@ def main() -> int:
               'id="hostCaps"' in s_html)
         check("Settings: a Duo sign-in chip rendered from gated.duo_signin",
               "g.duo_signin" in _js and "Duo sign-in:" in _js)
-        check("Settings: settings.js cache-buster bumped to v=15", "/static/js/settings.js?v=15" in s_html)
+        check("Settings: settings.js cache-buster bumped to v=16", "/static/js/settings.js?v=16" in s_html)
         # Accordion a11y: each toggle is a <button> nested INSIDE its <h2> (heading role preserved),
         # never an <h2> nested inside a <button> (which screen readers flatten away).
         check("Settings: headers use accordion <h2><button> (heading not nested in button)",
