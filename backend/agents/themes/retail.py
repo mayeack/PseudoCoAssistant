@@ -137,6 +137,7 @@ SAMPLE_DOCUMENT = SampleDocumentProfile(
 THEME = ThemeConfig(
     key="retail",
     label="Retail",
+    app_title="Retail Support",
     conversational=is_conversational("retail"),
     system_prompt=prompt_for("retail"),
     specialists=SPECIALISTS,

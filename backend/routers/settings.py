@@ -13,8 +13,9 @@ included. Everything the chat page drives stays on the room key.
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StrictBool, field_validator
@@ -27,6 +28,7 @@ from backend.model_emitter import MODEL_CHOICES, model_emitter
 from backend.trust_console import guard as trust_console_guard
 
 router = APIRouter(prefix="/api", tags=["settings"])
+logger = logging.getLogger(__name__)
 
 #: The credential routes: Settings access on a host with a Settings code.
 _SETTINGS_ACCESS = [Depends(settings_gate.require_settings_access)]
@@ -277,6 +279,33 @@ async def update_demo_controls(body: DemoControlsSettings):
 
 
 # ---------------------------------------------------------------------------
+# Application Theme visibility (which themes the chat page's picker offers)
+# ---------------------------------------------------------------------------
+class ThemeVisibilitySettings(BaseModel):
+    # StrictBool, as for the Demo Controls: a typo gets a 422, not a guess.
+    visible: Dict[str, StrictBool] = Field(default_factory=dict)
+
+
+@router.get("/settings/themes")
+async def get_theme_visibility():
+    """Every Application Theme (key, picker label, visible) in picker order,
+    generated from the theme registry. The Settings page renders its Application
+    Themes card from it; the chat page reads GET /api/server-info hidden_themes."""
+    return settings_store.get_theme_visibility()
+
+
+@router.put("/settings/themes")
+async def update_theme_visibility(body: ThemeVisibilitySettings):
+    """Merge {theme key: shown} into the stored overrides. Hiding is not gating: a
+    hidden theme leaves the picker and still answers the API. Refused (422) if it
+    would leave no theme shown."""
+    try:
+        return settings_store.set_theme_visibility(body.visible)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
 # Integration credentials (Cisco AI Defense / Splunk Observability Cloud)
 # ---------------------------------------------------------------------------
 class IntegrationCredsSettings(BaseModel):
@@ -456,7 +485,21 @@ def _server_info(request: Optional[Request] = None) -> dict:
         # trust_console. The chat page shows its Provider, Model and Static
         # emission dropdowns only while this is true.
         "settings_access": settings_gate.credentials_open(request) if request is not None else False,
+        # Application Themes hidden on the Settings page (settings_store
+        # theme_visibility): the chat page drops them from its picker
+        # (chat.js applyThemeVisibility). Hiding is not gating.
+        "hidden_themes": _hidden_themes(),
     }
+
+
+def _hidden_themes() -> List[str]:
+    """settings_store.hidden_theme_keys, never failing server-info: a store that
+    cannot be read hides nothing (every theme stays in the picker)."""
+    try:
+        return settings_store.hidden_theme_keys()
+    except Exception:  # noqa: BLE001 - server-info drives the whole chat page
+        logger.warning("could not read Application Theme visibility; showing every theme", exc_info=True)
+        return []
 
 
 @router.get("/server-info")

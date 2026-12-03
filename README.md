@@ -236,6 +236,16 @@ spray, NemoClaw) keep running; options this host cannot run stay greyed out via
 against (`tests/test_demo_controls.py`; see CLAUDE.md "Demo Controls drawer
 formatting").
 
+**Application Theme visibility.** The Settings page's **Application Themes** card
+chooses which themes the chat page's Application Theme picker offers (`GET`/`PUT
+/api/settings/themes`, persisted in `app_settings`; the chat page reads the hidden
+keys from `GET /api/server-info` `hidden_themes`). Untick a theme and it leaves the
+picker within 10 s; a browser already on it moves to the first shown theme the next
+time the page loads. Hiding is not gating: a hidden theme still answers API calls,
+generators and red-team runs. At least one theme stays shown. The list is
+generated from the theme registry and labelled with each theme's `picker_title`
+(`tests/test_theme_visibility.py`; see CLAUDE.md "Application Theme visibility").
+
 ### Agentic Surface (OpenClaw, optional)
 
 Adds an OpenClaw agent with real tools, governed at the tool boundary (see

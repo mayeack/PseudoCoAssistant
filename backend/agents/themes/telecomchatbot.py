@@ -141,6 +141,7 @@ SAMPLE_DOCUMENT = SampleDocumentProfile(
 THEME = ThemeConfig(
     key="telecomchatbot",
     label="TelecomChatbot",
+    app_title="Telecom Support",
     conversational=is_conversational("telecomchatbot"),
     system_prompt=prompt_for("telecomchatbot"),
     specialists=SPECIALISTS,

@@ -39,7 +39,7 @@
 </table>
 <p>The room key alone gets <strong>403</strong> with this message, which names the header to send:</p>
 <pre><code>{"detail": "Settings access required: unlock Settings at /settings-login in this browser, or send this host's Settings code in the X-Settings-Code header (presenter scripts read it from PSEUDOCO_SETTINGS_CODE)."}</code></pre>
-<p>These stay on the room key, because the chat page and the presenter scripts drive them: <code>PUT /api/settings/ai-provider</code> without <code>fields</code> (the provider and model switch), <code>emit-model</code>, <code>mcp-thrash</code>, <code>demo-controls</code>, <code>blueprint</code>, and the reads the chat page makes (<code>GET /api/settings/*</code>, <code>/api/server-info</code>).</p>
+<p>These stay on the room key, because the chat page and the presenter scripts drive them: <code>PUT /api/settings/ai-provider</code> without <code>fields</code> (the provider and model switch), <code>emit-model</code>, <code>mcp-thrash</code>, <code>demo-controls</code>, <code>themes</code>, <code>blueprint</code>, and the reads the chat page makes (<code>GET /api/settings/*</code>, <code>/api/server-info</code>).</p>
 <h2>Two ways in</h2>
 <ul>
 <li><strong>A browser:</strong> unlock Settings at <code>/settings-login</code>. The <code>md_settings</code> cookie then opens the Settings page, the credential routes and the AI Trust Console.</li>
