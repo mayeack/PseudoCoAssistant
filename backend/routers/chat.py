@@ -23,6 +23,7 @@ from backend.models.db_models import Conversation
 from backend.database.db import get_db
 from backend.services import attachments
 from backend.services.recommendation_engine import RecommendationEngine, served_theme_key
+from backend.services.conversation_access import WORKSPACE_THEME_KEY
 from backend.services.auto_prompter import auto_prompter
 from backend.services.enduser_pool import pick_enduser_id
 from backend.services.identity_store import IdentitySnapshot
@@ -47,7 +48,11 @@ sessions: Dict[str, Dict[str, Any]] = {}
 # Conversation.conversation_metadata (and mirrored as "owner" on the in-memory
 # session). Thread integrity, not confidentiality: the room shares one access
 # key, so this only stops one identity's turns landing in another's thread.
-# Enforced only while DUO_ENABLED is on (see _owner_conflict).
+# Enforced only while DUO_ENABLED is on (see _owner_conflict). The one
+# exception is a conversation a client-workspace theme served (Client Value,
+# since 4.36.0): the governance and analytics routes show it to its owner, by
+# this same rule, and to the facilitator only
+# (backend/services/conversation_access.py).
 OWNER_KEY = "identity_owner"
 OWNER_CONFLICT_DETAIL = ("This conversation belongs to another signed-in user. "
                          "Start a new conversation.")
@@ -89,6 +94,34 @@ def _claim(db: Session, session_id: str, session: Dict[str, Any], username: str)
         # list(...) copy in _prepare_session).
         conversation.conversation_metadata = {**(conversation.conversation_metadata or {}),
                                               OWNER_KEY: username}
+        db.commit()
+
+
+def _served_workspace_theme(theme: Optional[str]) -> Optional[str]:
+    """The registry key of the theme serving ``theme`` when it has a client
+    workspace (Client Value), else None. Never raises; an unreadable registry
+    counts as one (like ``_workspace_theme``), so the conversation is guarded."""
+    try:
+        from backend.services.conversation_access import workspace_theme_of
+
+        return workspace_theme_of(served_theme_key(theme))
+    except Exception:  # noqa: BLE001
+        return str(theme or "unknown")
+
+
+def _mark_workspace(db: Session, session_id: str, session: Dict[str, Any], theme_key: str) -> None:
+    """Record on the conversation that a client-workspace theme served it
+    (since 4.36.0): the governance and analytics routes then show it to its
+    owner and the facilitator only (backend/services/conversation_access.py).
+    Once per conversation; every other theme's conversation is never touched."""
+    if session.get(WORKSPACE_THEME_KEY):
+        return
+    session[WORKSPACE_THEME_KEY] = theme_key
+    conversation = db.query(Conversation).filter(Conversation.session_id == session_id).first()
+    if conversation is not None and not (conversation.conversation_metadata or {}).get(WORKSPACE_THEME_KEY):
+        # A new dict: the JSON column has no mutation tracking.
+        conversation.conversation_metadata = {**(conversation.conversation_metadata or {}),
+                                              WORKSPACE_THEME_KEY: theme_key}
         db.commit()
 
 
@@ -425,6 +458,10 @@ def _prepare_session(
                 "owner": _stored_owner(existing_conversation),
                 "last_activity": datetime.utcnow()
             }
+            _stored_theme = (existing_conversation.conversation_metadata or {}).get(WORKSPACE_THEME_KEY) \
+                if isinstance(existing_conversation.conversation_metadata, dict) else None
+            if _stored_theme:
+                sessions[session_id][WORKSPACE_THEME_KEY] = _stored_theme
         else:
             # New session - require disclaimer, unless the operator turned the
             # requirement off. The setting existed with no readers, so
@@ -482,6 +519,9 @@ def _prepare_session(
         if not session.get("owner"):
             _claim(db, session_id, session, username)
         session["enduser_id"] = username
+    workspace_key = _served_workspace_theme(chat_request.theme)
+    if workspace_key:
+        _mark_workspace(db, session_id, session, workspace_key)
 
     # Add user message to session
     user_message = {

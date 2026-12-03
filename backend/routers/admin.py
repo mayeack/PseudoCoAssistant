@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, HTTPException
+from fastapi import APIRouter, Depends, Query, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_
@@ -10,6 +10,7 @@ from backend.database.db import get_db
 from backend.models.db_models import AIGovernanceLog, EscalationQueue, AuditLog, Conversation
 from backend.models.schemas import MetricsResponse, SessionExport
 from backend.config import settings
+from backend.services.conversation_access import may_read
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -321,16 +322,21 @@ async def export_logs(
 @router.get("/governance/session/{session_id}")
 async def get_session_governance(
     session_id: str,
+    request: Request,
     db: Session = Depends(get_db)
 ):
-    """Get complete governance data for a session"""
+    """Get complete governance data for a session.
+
+    A conversation a client-workspace theme served (Client Value) is read by
+    its owner and the facilitator only; anyone else gets the 404 of an
+    unknown session (backend/services/conversation_access.py)."""
 
     # Get conversation
     conversation = db.query(Conversation).filter(
         Conversation.session_id == session_id
     ).first()
 
-    if not conversation:
+    if not conversation or not may_read(request, conversation):
         raise HTTPException(status_code=404, detail="Session not found")
 
     # Get governance logs

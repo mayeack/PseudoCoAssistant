@@ -66,6 +66,10 @@ A consultant can lose a client in the middle of a session (a Duo group removed).
 
 The stored conversation and what the chat page shows are unchanged. Other themes pass their history to the model as before (`backend/agents/client_history.py`).
 
+## Who can read a conversation
+
+Since 4.36.0 a conversation the Client Value theme served is readable only by its owner, on every route that returns, summarises or lists conversations: `GET /admin/governance/session/{id}` (the Governance Logs conversation pane), `GET /api/analytics/sessions`, `/api/analytics/session/summary`, `/api/analytics/session/conversation` and `POST /api/analytics/feedback/{kind}`. The rule is the chat router's: while Duo sign-in is on, only the signed-in owner. Anyone else gets the answer of an unknown session (404, absent from the list), so the session's existence is not revealed. The facilitator, who holds Settings access (the Settings code, as a cookie or the `X-Settings-Code` header), sees every session. A Client Value conversation with no stored owner, which is every one while Duo sign-in is off, is visible to the facilitator only. The serving theme is recorded on the conversation (`conversation_metadata.workspace_theme`). The log lists and exports (`/admin/logs/*`) hold no prompt or answer text and are unchanged, and so are the conversations of the other eight themes.
+
 ## The system prompt
 
 The theme's fixed prompt names no client. On each turn the synthesizer adds an **ASSIGNED CLIENTS** section before `CRITICAL RULES:`. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.
@@ -119,7 +123,7 @@ Since 4.35.0, five scripts in `scripts/clientvalue/` provide the theme's surroun
 
 ## Tests
 
-- `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies; the history a model gets after the assignment narrows (4.36.0).
+- `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies; the history a model gets after the assignment narrows, and who reads a Client Value conversation on the governance and analytics routes (4.36.0).
 - `tests/test_client_scope.py`: the `client_scope` tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.
 - `tests/test_client_workspace.py`: the SharePoint connector and the `client_workspace` node (4.34.0).
 - `tests/test_clientvalue_setup.py`: the setup scripts and their definitions, with fake transports (4.35.0).
