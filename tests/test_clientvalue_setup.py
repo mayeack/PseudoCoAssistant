@@ -287,8 +287,18 @@ for text in ("from 12.01.2027", "section 4.2", "Model version 4.2",
              # any decimal, whatever it measures, and any thousands-separated or magnitude count
              "The board meets at 10.30.", "The depot is 12.5 km away.", "after 1.5 years", "It takes 2.5 hours.",
              "the 1.5 l bottles", "Costs for the 1,200 stores", "Volume was 341 million unit cases.",
-             "The cost workstream is 80% complete."):
+             "The cost workstream is 80% complete.",
+             # a telephone number written with dots is a decimal; a page count and a
+             # postcode ending in a digit and a unit abbreviation read as a unit
+             "Call 312.555.0134.", "Call 01.23.45.67.89", "The report runs to 120 pp.",
+             "Send it to London W1 2PP.", "Brighton BN1 1BP"):
     check(f"restricted (accepted): {text!r} matches", figures.matches(text, R))
+# Telephone numbers written with spaces, hyphens or brackets stay clear of both patterns.
+for text in ("call 0800 123 456", "Call 312-555-0134.", "Call (312) 555 0134.", "Call +44 20 7946 0958."):
+    check(f"restricted and steer: {text!r} does not match",
+          not figures.matches(text, R) and not figures.matches(text))
+for text in ("Call 312.555.0134.", "The report runs to 120 pp.", "Send it to London W1 2PP."):
+    check(f"steer: {text!r} does not match", not figures.matches(text))
 # Accepted miss: thousands grouped with plain spaces have the shape of a telephone number.
 for text in ("Fees invoiced to date are 2 016 000 of 2 880 000.", "call 0800 123 456"):
     check(f"restricted (accepted miss): {text!r} does not match", not figures.matches(text, R))
@@ -738,8 +748,40 @@ rc = push_evaluators.main(["--apply", "--new-version"], d)
 check("read-back: a moved entry still on the old judge model, count or chain of thought is a FAIL, exit 1",
       rc == 1 and re.search(rf"judge settings differ after the PATCH: .*{re.escape(ours[judged_id]['name'])}",
                             out.getvalue()) is not None and "Old Judge 1.0" in out.getvalue(), out.getvalue()[-600:])
+# Recovery: the entry is now on the wanted version but still holds the old judge
+# settings. A plain run sees it: the dry run prints "would reset", --apply sends
+# the definitions' settings again, and neither says "already enabled".
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main([], d)
+check("dry run: an entry on the wanted version with other judge settings is a 'would reset' line, nothing written",
+      rc == 0 and re.search(rf"would reset\s+{re.escape(ours[judged_id]['name'])}: judge settings", out.getvalue())
+      is not None and "Old Judge 1.0" in out.getvalue() and "already enabled" not in out.getvalue()
+      and not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")],
+      out.getvalue()[-600:])
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+check("plain --apply while the server keeps the old judge settings: a FAIL, exit 1, never 'already enabled'",
+      rc == 1 and "judge settings differ after the PATCH" in out.getvalue()
+      and "already enabled" not in out.getvalue(), out.getvalue()[-600:])
 fake.judge_stuck = {}
-fake.metric[cv]["scorers"] = [dict(x, **JUDGE) if x["id"] == judged_id else x for x in fake.metric[cv]["scorers"]]
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+reset = next(x for x in fake.metric[cv]["scorers"] if x["id"] == judged_id)
+sent = [b_ for m, p_, b_ in fake.requests[n:] if m == "PATCH"]
+check("plain --apply resets the judge settings of an entry on the wanted version, and reads back right",
+      rc == 0 and {k: reset.get(k) for k in JUDGE} == JUDGE and len(sent) == 1
+      and re.search(rf"reset\s+{re.escape(ours[judged_id]['name'])}: judge settings", out.getvalue()) is not None,
+      out.getvalue()[-600:])
+check("a reset entry keeps its version and is sent without the hydrated copies; the other entries are sent as read",
+      len(sent) == 1 and all(
+          ("scorer_version" not in x and "chainpoll_template" not in x
+           and x["scorer_version_id"] == reset["scorer_version_id"]) if x["id"] == judged_id
+          else ("scorer_version" in x) for x in sent[0]["scorers"] if x["id"] in ours))
+d, out = deps(fake)
+check("after the reset a plain --apply finds nothing to do",
+      push_evaluators.main(["--apply"], d) == 0 and "already enabled" in out.getvalue(), out.getvalue()[-300:])
 # a server whose hydrated scorer_version keeps the old version: the read-back reports it
 stuck_id = next(iter(ours))
 stuck_name = ours[stuck_id]["name"]
@@ -1088,14 +1130,29 @@ def _clients_int(doc):
     doc["clients"] = 5
 
 
+def _no_display_name(doc):
+    doc["clients"][0].pop("display_name")
+
+
+def _display_name_int(doc):
+    doc["clients"][0]["display_name"] = 5
+
+
+def _other_display_name(doc):
+    doc["clients"][0]["display_name"] = "Another Company"
+
+
 def _client_not_object(doc):
     doc["clients"].append("client-other")
 
 
 remap_cases = (("the duo_group of the two clients swapped", _swap_groups, None),
                ("every persona assigned to both clients", None, _everyone_in_both),
-               ("a persona given one extra client", None, _one_extra_client))
+               ("a persona given one extra client", None, _one_extra_client),
+               ("a client given another display_name", _other_display_name, None))
 shape_cases = (('{"clients": 5}', _clients_int, None),
+               ("a client without display_name", _no_display_name, None),
+               ("a client with display_name: 5", _display_name_int, None),
                ("a client that is not an object", _client_not_object, None),
                ("a persona with clients: 5", None, _persona_clients_int),
                ("a persona with clients: [5]", None, _persona_clients_ints),
@@ -1141,6 +1198,14 @@ for p in CAST:
 rc, text = guarded_run(duo9, override_files("dry-swap", cdoc, PERSONAS_DOC), root="duo9")
 check("Duo dry run with a remapped clients file: runs, changes nothing", rc in (0, 1) and "refused" not in text
       and "RESULT:" in text and not duo9.mutations(), text[-300:])
+cdoc = copy.deepcopy(CLIENTS_DOC)
+_other_display_name(cdoc)
+duo10 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo10.add_user(p["username"])
+rc, text = guarded_run(duo10, override_files("dry-name", cdoc, PERSONAS_DOC), root="duo10")
+check("Duo dry run with another display_name: runs, changes nothing", rc in (0, 1) and "refused" not in text
+      and "RESULT:" in text and not duo10.mutations(), text[-300:])
 
 # ============================================================================ 5. scenarios
 print("--- 5. drive_scenarios")

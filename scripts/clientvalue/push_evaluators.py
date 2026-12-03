@@ -29,8 +29,13 @@ moved entry is sent without the server's hydrated copy of its old version
 so the server takes the version from ``scorer_version_id``, and with
 ``model_name``, ``num_judges`` and ``cot_enabled`` from the definitions, as a
 newly built entry; the read-back checks ``scorer_version_id`` and, when the
-server returns them, ``scorer_version.id`` and those three settings. A dry run with --new-version prints a "would move"
-line for every evaluator on the stream that would get a new version.
+server returns them, ``scorer_version.id`` and those three settings. An
+evaluator on the wanted version whose judge settings, as the server returns
+them, differ from the definitions is rewritten with the definitions'
+settings and the version it has, printed as "reset" ("would reset" in a dry
+run), so a plain --apply repairs it and never calls it "already enabled".
+A dry run with --new-version prints a "would move" line for every evaluator
+on the stream that would get a new version.
 Preset entries are copied from the reference stream's
 metric_settings (MedAdvice, read only) or, for a preset no stream runs, built
 from GET /scorers/{id}. No other stream's settings are ever written.
@@ -230,11 +235,19 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     want_version = {x["id"]: x for x in entries if x.get("scorer_version_id")}
     # (An entry whose scorer_version_id is right but whose hydrated
     # scorer_version names another version, left by an earlier run, moves too.)
+    # An entry on the wanted version whose judge settings differ from the
+    # definitions (kept by the server after a move, or changed by hand) is
+    # rewritten the same way, with the version it already has: "reset".
     moves = [(s, want_version[s.get("id")]["scorer_version_id"]) for s in now
              if s.get("id") in want_version
-             and set(pinned_versions(s)) != {want_version[s["id"]]["scorer_version_id"]}]
+             and (set(pinned_versions(s)) != {want_version[s["id"]]["scorer_version_id"]}
+                  or judge_differs(s, defs))]
     for s, new in moves:
         old = pinned_versions(s)
+        if set(old) == {new}:
+            run.line(f"{'reset' if run.apply else 'would reset':<10} {s.get('name')}: judge settings "
+                     f"({', '.join(judge_differs(s, defs))}) -> the definitions'")
+            continue
         shown = old[0] if len(set(old)) == 1 else f"{old[0]} (scorer_version {old[1]})"
         run.line(f"{'move' if run.apply else 'would move':<10} {s.get('name')}: version {shown} -> {new}")
     # A dry run does not create the new versions, so their ids are unknown.
