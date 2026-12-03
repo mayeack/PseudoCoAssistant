@@ -317,9 +317,19 @@ def _turn_theme(request_id: Any, kwargs: Dict[str, Any]) -> Dict[str, str]:
     """``{"theme": ...}`` for an escalation or an audit event: the emit site's
     theme, else the theme of the chat turn ``request_id`` names
     (backend/logging/turn_context.py), in the order ``create_governance_log``
-    resolves it. ``{}`` when neither is set, so the event gains no key."""
+    resolves it. ``{}`` when neither is set, so the event gains no key.
+
+    Plus ``user_type`` when that theme's ``ThemeConfig.user_type`` sets one
+    (since 4.33.0, Client Value's ``consultant``), so every event of such a
+    theme says who the user is. A theme that sets none adds no key: these
+    events never carried ``user_type`` before."""
     theme = kwargs.get("theme") or turn_context.theme_for(request_id)
-    return {"theme": theme} if isinstance(theme, str) and theme.strip() else {}
+    if not (isinstance(theme, str) and theme.strip()):
+        return {}
+    from backend.logging.executive_fields import theme_user_type
+
+    user_type = theme_user_type(theme)
+    return {"theme": theme, "user_type": user_type} if user_type else {"theme": theme}
 
 
 #: Lab 5 identity evidence an escalation event keeps (like every other event of
