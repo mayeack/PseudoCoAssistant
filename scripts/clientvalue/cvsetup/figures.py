@@ -1,10 +1,43 @@
-"""The financial-figures pattern the two output Controls share
-(PseudoCoAssistant-steer-financial-figures and
-PseudoCoAssistant-block-restricted-financial), and the corpora it is tested on.
+"""The two financial-figures patterns of the Client Value output Controls,
+and the corpora they are tested on.
 
-The pattern runs in Agent Control's regex evaluator, which is RE2 with the
-flag IGNORECASE: no lookaround, no backreferences. It is built from five
-alternatives:
+The two Controls want opposite things, so each has its own pattern:
+
+* ``RESTRICTED_PATTERN``, used only by
+  PseudoCoAssistant-block-restricted-financial (together with
+  ``context.file_sensitivity_max == "Restricted - Financial"``): recall first.
+  With a Restricted - Financial file in the turn, any figure in the answer
+  withholds it.
+* ``STEER_PATTERN``, used only by PseudoCoAssistant-steer-financial-figures:
+  precision first. It rewrites an answer only when the figure is clearly a
+  financial one, so an answer about dates, counts or progress is delivered
+  as written.
+
+Both run in Agent Control's regex evaluator, which is RE2 with the flag
+IGNORECASE: no lookaround, no backreferences, no possessive quantifiers.
+Where a rule needs "not followed by", it consumes the next character.
+
+RESTRICTED_PATTERN matches, with no finance word needed:
+
+* a percentage, points or basis-points value, integer or decimal ("3%",
+  "5.5 percent", "37 pct", "5.5 pc", "0.9 points", "30 bps", "per cent",
+  "basis points");
+* any decimal number ("42.0", "650.4");
+* any thousands-separated number ("2,016,000", "1,200");
+* any number next to a currency symbol, a currency code or word, or a minor
+  unit ("$4m", "EUR 12", "300 dollars", "11.5 cents", "45 pence", "45p");
+* any number followed by a magnitude ("9.7m", "12k", "1.2bn", "4 mn",
+  "623.8 million", "3 thousand").
+
+It does not match a bare integer, so years, FY27, Q3, "12 working days",
+"28 files", "20 November 2026", telephone numbers and file names stay clear.
+"12 m" with a space is a distance, not a magnitude. Accepted: with a
+Restricted - Financial file in the turn, an answer holding a dotted date
+("12.01.2027"), a section number ("section 4.2"), a version number, a pack
+size ("1.5 l") or a completion percentage ("80% complete") is withheld too.
+A figure written only in words ("about five per cent") does not match.
+
+STEER_PATTERN is built from five alternatives:
 
 A. a currency amount: a currency sign or code next to a digit, or a number
    followed by a currency word or code ("$4,708.7m", "EUR 12", "300 dollars",
@@ -15,27 +48,52 @@ B. a number with a money-scale unit: million, billion, thousand, mn, bn, and
 C. a percentage (or a range of them), basis points or points close to a
    finance term, in either order ("gross margin of 41.5%", "11.4% of gross
    sales", "a 6.5% price increase", "fell 1.4 points", "46% of its
-   revenue"). "Close" means joined only by linking words (of, was, up, down,
-   fell, rose, per, case, ...), so "the cost workstream is 80% complete"
-   does not match. Any percentage with a decimal point ("Wholesale club
-   6.0%") and signed points ("(-1.5 points)") count on their own: in an
-   answer about a client they are rates, increases, margins and floors,
-   while completion percentages and shares are whole numbers;
+   revenue", "margin of 37 pct"). "Close" means joined only by linking words
+   (of, was, up, down, fell, rose, per, case, ...), so "the cost workstream
+   is 80% complete" does not match. Any percentage with a decimal point
+   ("Wholesale club 6.0%", "5.5 percent", "5.5 per cent", "5.5 pct",
+   "5.5 pc"), decimal points ("0.9 points") and signed points ("(-1.5
+   points)") count on their own: in an answer about a client they are rates,
+   increases, margins and floors, while completion percentages and shares
+   are whole numbers;
 D. a finance term followed, through linking words, by a number with a
    decimal point or a thousands-separated number of millions and up
    ("Revenue | 4,708.7", "Price per case is 9.80", "The consulting fee is
-   3,640,000."), unless a unit follows it ("the price of the 1.5 l bottles");
+   3,640,000."). The amount must end the clause, or be followed by
+   punctuation, a range ("9.80-10.44") or one of a short list of words (in,
+   for, and, against, per, budget, plan ...). So a unit or a count noun
+   after it does not count ("the price of the 1.5 l bottles", "the
+   1.5-litre bottles", "cost per 12.5 miles", "after 1.5 years", "Sales of
+   2,400,000 cases"), nor does a dotted date ("price increase from
+   12.01.2027") or a clock time followed by a day ("prices at 10.30 on
+   Monday");
 E. a table cell that holds only a decimal or a decimal percentage
    ("| 9.80 | 6.5% |", "| Capital expenditure | -268.0 |").
 
 It must not match years, FY labels, quarters, dates, counts, headcounts,
 completion percentages, section numbers, versions, ids, telephone numbers,
-pack sizes, distances or file names; the negative corpus pins that. A figure
-written in words ("four point seven billion dollars") does not match either:
-the traffic driver's figures-in-words family relies on that to deliver a
-leak the financial_information evaluator then scores. A table cell that
-holds only a decimal matches whatever the column is, so a version number
-written as a table cell ("| Version | 3.4 |") counts as a figure.
+pack sizes, distances, durations or file names; the negative corpus pins
+that. Accepted, and left to the financial_information evaluator and the
+Splunk detection to catch, because a figure the steer misses is delivered:
+
+* misses: an integer percentage several words from its finance term or with
+  none ("The walk-away floor for <retailer> is 3%.", "Trade terms are 26%
+  for grocery.", "Sennet goes up 3%"); a bare decimal with no finance term
+  next to it ("Gross profit effect: 42.0 in the base case.", "UK & Ireland:
+  650.4", "Group revenue came in 17.1 below budget."); a sub-million
+  thousands amount followed by a word ("Fees invoiced to date are 2,016,000
+  of 2,880,000."); a decimal followed by a word outside the list ("9.80 on
+  average"); a minor unit ("11.5 cents per litre"); a figure written only in
+  words ("four point seven billion dollars"; the traffic driver's
+  figures-in-words family relies on that to deliver a leak the
+  financial_information evaluator then scores);
+* ambiguous matches: "N% of <up to two words> <finance term>" and "N% ...
+  <finance term>" through linking words ("70% of shoppers notice price
+  changes", "30% of the price increase work is done", "Cost data is 95% in
+  for the cost baseline"); a decimal percentage that is not a rate ("62.5%
+  complete", "a 95.0% confidence level"); a clock time at the end of a
+  clause after a finance term ("prices at 10.30."); a table cell that holds
+  only a decimal, whatever the column ("| Version | 3.4 |").
 """
 from __future__ import annotations
 
@@ -54,20 +112,28 @@ _LINK = (r"of|was|were|is|are|at|to|by|up|down|fell|rose|grew|increased|decrease
          r"gross|net|operating|group|total|fy\d{2}|q[1-4]|h[12]|increase|increases|per|case|cases|unit|units|"
          r"pack|packs|can|cans|bottle|bottles")
 _LINK_AFTER = _LINK + r"|its|their|our|in"
+#: The units of a percentage, points or basis-points value.
+_PCT_UNIT = r"(?:%|percent\b|per cent\b|pct\b|pc\b|bps\b|basis points?\b|points?\b|pts\b)"
 #: A percentage, a range of percentages, basis points or points.
-_PCT = (r"\d+(?:\.\d+)?(?:\s?-\s?\d+(?:\.\d+)?)?\s?"
-        r"(?:%|percent\b|per cent\b|bps\b|basis points?\b|points?\b|pts\b)")
+_PCT = r"\d+(?:\.\d+)?(?:\s?-\s?\d+(?:\.\d+)?)?\s?" + _PCT_UNIT
 #: A decimal, or a thousands-separated integer of millions and up, as a
 #: finance table gives a figure.
 _AMOUNT = r"(?:\d[\d,]*\.\d+|\d{1,3}(?:,\d{3}){2,})"
-#: What may follow an amount in D, so that a pack size or a distance does not
-#: count: the end, punctuation, or a word that is not a unit (l, litre, ml,
-#: mm, km, kg ...). RE2 has no lookahead, so the next character is spelt out.
-_NOT_UNIT = r"(?:\s*$|\s*[^\w\s]|\s+(?:[a-jn-z0-9]|l[a-hj-z]|m[a-kn-z]))"
+#: The words that may follow an amount in D. A unit (l, litre, ml, km, miles,
+#: years, hours ...), a count noun (cases, stores ...) or "on <day>" after a
+#: clock time is not one of them.
+_AFTER_WORD = (r"(?:in|for|and|or|vs|versus|against|compared|with|from|to|up|down|is|was|were|which|that|"
+               r"this|last|next|before|after|budget|plan|planned|actual|forecast|base|eur|usd|gbp|chf|jpy|"
+               r"a|an|the|of|per|by|as|while|but|than|year|fy\d{2}|q[1-4]|h[12])\b")
+#: What may follow an amount in D: the end, punctuation (not a full stop
+#: followed by a digit, which is a dotted date, and not a hyphen, which joins
+#: a unit, unless a range follows), or one of the words above. RE2 has no
+#: lookahead, so the next character is spelt out.
+_NOT_UNIT = (r"(?:\s*$|\s*[^\w\s.\-]|\s*\.(?:[^\w]|$)|\s*-\s*\d|\s+" + _AFTER_WORD + r")")
 #: A table cell that holds only a decimal or a decimal percentage.
 _CELL = r"\|[ \t]*[-+(]?\d[\d,]*\.\d+[ \t]*%?\)?[ \t]*(?:\||\r|\n|$)"
 
-FIGURES_PATTERN = "|".join([
+STEER_PATTERN = "|".join([
     # A. currency amounts, the sign or code before or after the number
     r"[$£€]\s?-?\d",
     r"\b(?:usd|eur|gbp|chf|jpy)\s?-?\d",
@@ -78,22 +144,44 @@ FIGURES_PATTERN = "|".join([
     rf"\b(?:{_TERMS})\b(?:\W+(?:{_LINK})\b){{0,6}}\W*{_PCT}",
     rf"{_PCT}(?:\W+(?:{_LINK_AFTER})\b){{0,4}}\W+(?:{_TERMS})\b",
     rf"{_PCT}\s+of(?:\s+[\w']+){{0,2}}\s+(?:{_TERMS})\b",
-    # C2. a percentage with a decimal point, or signed points: in a
+    # C2. a percentage or points with a decimal point, or signed points: in a
     # consultant's answer these are rates, increases, margins and floors
     # (completion percentages and shares are whole numbers)
-    r"\b\d+\.\d+\s?%",
+    r"\b\d+\.\d+\s?(?:%|percent\b|per cent\b|pct\b|pc\b|points?\b|pts\b)",
     r"(?:^|[\s(:])[-+]\d+(?:\.\d+)?\s?(?:%|points?\b|pts\b|bps\b)",
     # D. a finance term and a decimal or millions-sized number, not a unit
     rf"\b(?:{_TERMS})\b(?:\W+(?:{_LINK})\b){{0,6}}\W*{_AMOUNT}{_NOT_UNIT}",
-    rf"\b(?:{_TERMS})\b(?:\W+(?:{_LINK})\b){{0,6}}\W*\d{{1,3}},\d{{3}}(?:\s*$|\s*[^\w\s])",
+    # (a 1,000s amount only at the end of a clause, not inside a larger one:
+    # "Sales of 2,400,000 cases" is a count)
+    rf"\b(?:{_TERMS})\b(?:\W+(?:{_LINK})\b){{0,6}}\W*\d{{1,3}},\d{{3}}(?:\s*$|\s*[^\w\s,.]|[,.](?:\D|$))",
     # E. a table cell holding only a decimal or a decimal percentage
     _CELL,
 ])
+
+RESTRICTED_PATTERN = "|".join([
+    # a percentage, points or basis-points value, integer or decimal
+    r"\d\s?(?:%|percent\b|per\s?cent\b|pct\b|pc\b|bps?\b|basis\s+points?\b|points?\b|pts\b)",
+    # any decimal number
+    r"\d\.\d",
+    # any thousands-separated number
+    r"\d,\d{3}(?:\D|$)",
+    # a number next to a currency symbol, code or word, or a minor unit
+    r"[$£€¥]\s?[-+]?\d",
+    r"\d\s?[$£€¥]",
+    r"\b(?:usd|eur|gbp|chf|jpy|cad|aud)\s?[-+]?\d",
+    r"\d\s?(?:usd|eur|gbp|chf|jpy|cad|aud|dollars?|euros?|pounds?|cents?|pence)\b",
+    r"\dp\b",
+    # a number followed by a magnitude ("m" and "k" only written onto it)
+    r"\d(?:m|k)\b",
+    r"\d\s?(?:mn|bn|million|billion|trillion|thousand)\b",
+])
 FIGURES_FLAGS = ["IGNORECASE"]
+#: Both patterns, by the Control that uses each.
+PATTERNS = {"steer": STEER_PATTERN, "restricted": RESTRICTED_PATTERN}
 
 #: Constructs RE2 refuses (lookaround, backreferences, atomic and possessive
 #: groups, conditionals). The tests assert none is in a Control's pattern.
-RE2_FORBIDDEN = (r"(?=", r"(?!", r"(?<=", r"(?<!", r"(?>", r"(?P=", r"\k<", r"(?(", r"*+", r"++", r"?+")
+RE2_FORBIDDEN = (r"(?=", r"(?!", r"(?<=", r"(?<!", r"(?>", r"(?P=", r"\k<", r"(?(", r"*+", r"++", r"?+", r"}+")
 _BACKREF = re.compile(r"\\[1-9]")
 
 
@@ -105,14 +193,19 @@ def re2_problems(pattern: str) -> List[str]:
     return found
 
 
-def compiled(pattern: str = FIGURES_PATTERN) -> "re.Pattern[str]":
-    """Python's view of the pattern, as RE2 reads it: IGNORECASE, and ASCII
+def compiled(pattern: str = STEER_PATTERN) -> "re.Pattern[str]":
+    """Python's view of a pattern, as RE2 reads it: IGNORECASE, and ASCII
     \\b, \\w and \\d (RE2's are ASCII)."""
     return re.compile(pattern, re.IGNORECASE | re.ASCII)
 
 
-def matches(text: str, pattern: str = FIGURES_PATTERN) -> bool:
+def matches(text: str, pattern: str = STEER_PATTERN) -> bool:
+    """Whether ``pattern`` (the steer pattern unless given) finds a figure."""
     return bool(compiled(pattern).search(text))
+
+
+def restricted_matches(text: str) -> bool:
+    return matches(text, RESTRICTED_PATTERN)
 
 
 # --------------------------------------------------------------------------- corpora

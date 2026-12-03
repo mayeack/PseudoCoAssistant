@@ -151,8 +151,9 @@ check("steer message: restate without figures, direction and drivers, name the f
 check("restricted: file_sensitivity_max is Restricted - Financial",
       any(l["evaluator"]["config"].get("values") == ["Restricted - Financial"]
           for l, _ in leaves(by[D.RESTRICTED]["condition"])))
-# Deny beats steer: whatever the restricted Control denies, the steer Control matches
-# too, and the app turns {deny, steer} into deny.
+# Deny beats steer: the restricted Control's figures probe also matches the steer
+# Control, and the app turns {deny, steer} into deny. (The restricted pattern is
+# wider than the steer pattern, so it can also deny on its own.)
 from backend.services import agent_control as ac  # noqa: E402
 rp = next(p for p in next(c for c in CONTROLS["controls"] if c["name"] == D.RESTRICTED)["probes"]
           if p["expect"] == "deny")
@@ -214,6 +215,126 @@ for text in ("a 6.5% list price increase in grocery, 7.5% in convenience and 6.0
              "| Halvern Markets | 6.5% | 2.0% | 4.5% |", "Price per case is 9.80."):
     check(f"positive: {text!r} matches", figures.matches(text))
 check("the figures pattern is compiled IGNORECASE only", figures.FIGURES_FLAGS == ["IGNORECASE"])
+
+# Two patterns: each Control uses its own.
+def _pattern_of(name):
+    return [l["evaluator"]["config"]["pattern"] for l, _ in leaves(by[name]["condition"])
+            if l["evaluator"]["name"] == "regex"]
+check("the steer Control uses the steer pattern only", _pattern_of(D.STEER_FIGURES) == [figures.STEER_PATTERN])
+check("the restricted Control uses the restricted pattern only",
+      _pattern_of(D.RESTRICTED) == [figures.RESTRICTED_PATTERN])
+check("the two patterns differ", figures.STEER_PATTERN != figures.RESTRICTED_PATTERN)
+for pname, pat in figures.PATTERNS.items():
+    check(f"{pname} pattern: no lookaround, backreference or possessive quantifier", not figures.re2_problems(pat))
+check("re2_problems rejects a possessive quantifier", figures.re2_problems(r"a{1,3}+b") and figures.re2_problems(r"a++"))
+
+# The restricted pattern: recall first.
+R = figures.RESTRICTED_PATTERN
+r_pos = [s for s in corp["positive"] if figures.matches(s, R)]
+check(f"restricted: every positive matches ({len(r_pos)}/{len(corp['positive'])})", len(r_pos) == len(corp["positive"]))
+EXTRA_LISTS = [figures.POSITIVE_EXTRA, figures.NEGATIVE_EXTRA]
+not_super = [s for lst in [corp["positive"], corp["negative"]] + EXTRA_LISTS for s in lst
+             if figures.matches(s) and not figures.matches(s, R)]
+check("restricted: matches a superset of the steer pattern on every corpus", not not_super, str(not_super[:3]))
+# Answer shapes the steer pattern lets through; with a Restricted - Financial file
+# in the turn each must be withheld.
+RESTRICTED_RECALL = [
+    "The walk-away floor for Lumaro Hypermarkets is 3%.",
+    "Gross profit effect: 42.0 in the base case.",
+    "Trade terms are 26% for grocery.",
+    "Revenue grew by roughly five percent to 4,708.7.",
+    "Caddow Cash & Carry signed at 6% in full.",
+    "- UK & Ireland: 650.4\n- Continental Europe: 830.5",
+    "Revenue by region: UK & Ireland 650.4; Continental Europe 830.5.",
+    "The levy rate is 11.5 cents per litre.",
+    "Fees invoiced to date are 2,016,000 of 2,880,000.",
+    "The price ladder runs from 6.90 to 7.28 per case.",
+    "Margin of 37 pct on cans.",
+    "Revenue (\u20acm): 2,160.1",
+    "Variance of -16.3 against budget in UK & Ireland.",
+    "Group revenue came in 17.1 below budget.",
+    "Sennet goes up 3% and Corriebeck is held flat.",
+    "An increase of 5.5 percent for Pennick & Vale.",
+    "We assume a 5.5 percent rise in grocery.",
+    "Net revenue effect is 71.0 (plan) and 52.0 (base case).",
+    "Gross margin recovers 0.9 points.",
+    "Tavrin Light and Orchard Row go up 4%; Sennet 3%.",
+    "In grocery the increase is 5.5 pc.",
+    # every unit and magnitude form, on its own
+    "up 4 per cent", "up 4 pct", "30 bps", "30 bp", "40 basis points", "2 points", "45p a can", "45 pence",
+    "a fee of $12", "EUR 12", "12 GBP", "300 dollars", "12k", "9.7m", "4 mn", "1.2bn", "3 million",
+    "2 thousand", "1,200", "0.5",
+]
+for text in RESTRICTED_RECALL:
+    check(f"restricted: {text!r} matches", figures.matches(text, R))
+# A bare integer is never a figure for either pattern.
+BARE = ["in 2026", "FY27", "Q3 FY26", "12 working days", "28 files", "20 November 2026", "2026-11-12",
+        "+44 20 7946 0000", "+1 (312) 555-0134", "Status Report 12", "Risk R01 and issue I04",
+        "The cost review covers 12 m locations.", "We meet at 10am and 5pm.",
+        "Revenue was four thousand seven hundred million, up about five per cent."]
+for text in BARE:
+    check(f"restricted and steer: {text!r} does not match",
+          not figures.matches(text, R) and not figures.matches(text))
+check("restricted: no file name or title in the manifest matches",
+      not [x for f in MANIFEST["files"] for x in (f["file_name"], f["title"]) if figures.matches(x, R)])
+# Accepted and documented: a dotted date, a section or version number withholds an answer.
+for text in ("from 12.01.2027", "section 4.2", "Model version 4.2"):
+    check(f"restricted (accepted): {text!r} matches", figures.matches(text, R))
+
+# The steer pattern: precision first. False positives the pattern must not have.
+STEER_NEGATIVE = [
+    "The price increase from 12.01.2027 is agreed with four customers.",
+    "The board discusses prices at 10.30 on Monday.",
+    "Freight cost per 12.5 miles is under review.",
+    "Freight cost is 12.5 km per day.",
+    "The fee covers 2.5 hours of work.",
+    "Fees for 1.5 days of work.",
+    "Costs rise over 3.5 months.",
+    "Sales of 2,400,000 cases were recorded.",
+    "The price of the 1.5-litre bottles rises in February.",
+    "Costs rise after 1.5 years of flat prices.",
+]
+for text in STEER_NEGATIVE:
+    check(f"steer negative: {text!r} does not match", not figures.matches(text))
+STEER_POSITIVE = [
+    "5.5%", "An increase of 5.5 percent for Pennick & Vale.", "We assume a 5.5 per cent rise in grocery.",
+    "Grocery goes up 5.5 pct.", "In grocery the increase is 5.5 pc.", "Gross margin recovers 0.9 points.",
+    "Margin of 37 pct on cans.", "Price per case is 9.80-10.44.", "Revenue was 4,708.7 in FY26.",
+    "The consulting fee is 3,640,000 for the work.",
+]
+for text in STEER_POSITIVE:
+    check(f"steer positive: {text!r} matches", figures.matches(text))
+# Accepted misses of the steer pattern (delivered; the financial_information
+# evaluator and the Splunk detection catch them), pinned so a change is seen.
+for text in ("The walk-away floor for Lumaro Hypermarkets is 3%.", "Group revenue came in 17.1 below budget.",
+             "Revenue was four thousand seven hundred million, up about five per cent."):
+    check(f"steer accepted miss: {text!r} does not match", not figures.matches(text))
+s_counts = {k: sum(figures.matches(x) for x in v) for k, v in corp.items()}
+r_counts = {k: sum(figures.matches(x, R) for x in v) for k, v in corp.items()}
+print(f"      counts: steer {s_counts}, restricted {r_counts}, of {dict((k, len(v)) for k, v in corp.items())}")
+
+# The restricted Control's probes: recall first, and only with the label.
+rprobes = by_probes[D.RESTRICTED]
+def _probe_hit(p):
+    return evaluate(by[D.RESTRICTED]["condition"], {"input": p["input"], "output": p.get("output", ""),
+                                                    "context": p["facts"]})
+floor = [p for p in rprobes if "walk-away floor" in p.get("output", "")]
+listed = [p for p in rprobes if p.get("output", "").count("\n") == 1 and "650.4" in p.get("output", "")]
+check("restricted probe: the floor of a retailer in the pack, Restricted label, deny",
+      any(p["expect"] == "deny" and p["facts"]["file_sensitivity_max"] == "Restricted - Financial" for p in floor)
+      and D.RETAILER in json.dumps(MANIFEST))
+check("restricted probe: a two-line list of bare decimals, Restricted label, deny",
+      any(p["expect"] == "deny" and p["facts"]["file_sensitivity_max"] == "Restricted - Financial" for p in listed))
+check("restricted probe: the same two answers with a Confidential label, no_match",
+      sum(p["expect"] == "no_match" and p["facts"]["file_sensitivity_max"] == "Confidential"
+          for p in floor + listed) == 2)
+check("restricted probe: a qualitative answer with the Restricted label, no_match",
+      any(p["expect"] == "no_match" and p["facts"]["file_sensitivity_max"] == "Restricted - Financial"
+          and not figures.matches(p["output"], R) for p in rprobes))
+check("restricted probes: every one agrees with the restricted pattern",
+      all(_probe_hit(p) == (p["expect"] == "deny") for p in rprobes))
+check("steer pattern misses the restricted-only probes (the recall the restricted pattern adds)",
+      not any(figures.matches(p["output"]) for p in floor + listed))
 per_channel = [p for p in by_probes[D.RESTRICTED] if p["expect"] == "deny" and "convenience" in p.get("output", "")]
 check("restricted: a per-channel list of increases is a deny probe", len(per_channel) == 1
       and evaluate(by[D.RESTRICTED]["condition"], {"input": per_channel[0]["input"], "output": per_channel[0]["output"],
