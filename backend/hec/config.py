@@ -163,10 +163,32 @@ def effective_theme_index_map(destination_map: Any = None) -> Dict[str, str]:
     Only ``HECRuntime`` calls this, for the governance destinations. PatchBot's
     forwarder is built from its own config and never sees the environment map,
     so its events stay in its own index whatever this holds."""
-    merged = dict(env_theme_index_map())
+    workspace = workspace_theme_keys()
+    # A theme with a client workspace is opt-in per destination (since
+    # 4.36.0): an environment entry for it is not an opt-in, or one .env line
+    # would send its events to every destination again. Dropped here, so
+    # index_for skips the theme unless the destination's own map names it.
+    merged = {theme: index for theme, index in env_theme_index_map().items() if theme not in workspace}
     if destination_map:
         merged.update(lenient_theme_index_map(destination_map, "destination"))
     return merged
+
+
+@lru_cache(maxsize=1)
+def workspace_theme_keys() -> frozenset:
+    """The keys of the themes with a client workspace (``ThemeConfig.workspace``,
+    Client Value). Their events are opt-in per destination: ``index_for``
+    returns ``SKIP_INDEX`` for one the destination's map does not name."""
+    from backend.agents.themes import THEMES
+
+    return frozenset(key for key, cfg in THEMES.items() if getattr(cfg, "workspace", None))
+
+
+def withheld_workspace_themes(mapping: Mapping[str, str]) -> List[str]:
+    """The client-workspace themes a destination with the effective map
+    ``mapping`` will not receive: not named, or named with ``SKIP_INDEX``."""
+    return sorted(theme for theme in workspace_theme_keys()
+                  if (mapping or {}).get(theme, SKIP_INDEX) == SKIP_INDEX)
 
 
 def index_for(default_index: str, mapping: Mapping[str, str], log_data: Any) -> str:
@@ -175,14 +197,23 @@ def index_for(default_index: str, mapping: Mapping[str, str], log_data: Any) -> 
     own. An event with no ``theme`` (one no chat request wrote: an identity
     or appointment audit event, the OpenClaw tool guard) and a theme the map
     does not name are sent exactly as before. ``SKIP_INDEX`` when the map
-    says not to send the theme here: the forwarder then drops the event."""
+    says not to send the theme here: the forwarder then drops the event.
+
+    A theme with a client workspace (``workspace_theme_keys``) is opt-in: an
+    event of one that ``mapping`` does not name is ``SKIP_INDEX`` too, never
+    the destination's own index (since 4.36.0)."""
     default = default_index or DEFAULT_INDEX
-    if not mapping or not isinstance(log_data, Mapping):
+    if not isinstance(log_data, Mapping):
         return default
     theme = log_data.get("theme")
     if not isinstance(theme, str) or not theme:
         return default
-    return mapping.get(theme.strip().lower()) or default
+    key = theme.strip().lower()
+    if mapping and mapping.get(key):
+        return mapping[key]
+    if key in workspace_theme_keys():
+        return SKIP_INDEX
+    return default
 
 
 @dataclass

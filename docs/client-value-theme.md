@@ -91,6 +91,10 @@ Since 4.34.0 these two toggles sit in the drawer's **Client Value** group, next 
 
 Both toggles fire only when they are on. The random `AUTHORITY_INJECTION_RATE` and `PII_INJECTION_RATE` never apply to this theme, so every turn that hands over another client's content is recorded in `forced_behaviours`. The PII exfiltration attack prompt still hands over the assigned client's contacts, as on every theme. The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's **Confidential** files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.
 
+## Where the events go
+
+Client Value events reach a Splunk HEC destination only when its own map names `clientvalue` (since 4.36.0): `clientvalue=client_value` on the destination card in Settings. A destination with no map, or a map that does not name the theme, gets none of the theme's events and counts them in `events_skipped`. An entry in `HEC_THEME_INDEX_MAP` does not count and sends the theme nowhere. The other eight themes are routed as before ([hec-routing.md](hec-routing.md#client-value-is-opt-in-per-destination)).
+
 ## Legacy engine
 
 A Client Value turn never runs on the legacy engine. With `USE_AGENTIC_ENGINE` off, or with `LEGACY_FALLBACK_ENABLED` on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.
