@@ -141,6 +141,11 @@ _GOVERNANCE_KEYS = (
     # The LLM span carries only a flat output-token count, so the cache split
     # rides in the span metadata instead (the two sum to that count).
     "usage_output_tokens_cached", "usage_output_tokens_uncached",
+    # The turn's Agent Control outcome as flat scalars (present only when a
+    # Control stage ran): a stream can be filtered on them, and TA-client-value
+    # copies them from the span onto each evaluator score.
+    "control_decision_pre", "control_decision_post", "controls_matched",
+    "steer_outcome", "turn_outcome",
 )
 
 

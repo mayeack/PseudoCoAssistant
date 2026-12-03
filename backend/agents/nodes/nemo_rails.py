@@ -31,7 +31,7 @@ from backend.agents.nodes.attachment import (
     block_banner_suffix,
     screened_prompt,
 )
-from backend.agents.state import governance_identity_overrides
+from backend.agents.state import control_turn_fields, governance_identity_overrides
 from backend.agents.token_usage import governance_usage_data
 from backend.logging.governance_logger import active_response_model, governance_logger
 from backend.models.schemas import MessageType, SeverityLevel
@@ -138,6 +138,9 @@ def _blocked_result(
         enduser_id=state.get("enduser_id"),
         **governance_identity_overrides(state),
         **attachment_governance_fields(state),
+        # This block is the turn's chat event, so it reports what the Agent
+        # Control stages before it decided ({} when none ran).
+        **control_turn_fields(state),
     )
 
     return {

@@ -650,6 +650,7 @@ For issues or questions:
 - **[Testing Guide](TESTING_GUIDE.md)** - Comprehensive testing procedures, including the synthetic PII/PHI injection reference
 - **[Quickstart](QUICKSTART.md)** - Fast setup and run instructions
 - **[OpenShift deployment](deploy/openshift/README.md)** - In-cluster build, remote NIM via `provider=openai`, AI Defense CA chain
+- **[Facts for the Controls](docs/agent-control-context.md)** - Facts a theme hands to the Agent Observability Controls (`control_context`), the Control's own refusal message, the flat Control outcome fields on the turn's event
 - **[HEC index routing](docs/hec-routing.md)** - Per-theme Splunk index map on a HEC destination (`HEC_THEME_INDEX_MAP`), batch split by index, what Test connection checks
 - **[PDF attachments](docs/attachments.md)** - Document-borne prompt injection: request contract, pipeline placement, what is logged where, sample documents, the live probe
 - **[System Policies](SYSTEM_POLICIES.md)** - Internal policy / guardrail reference

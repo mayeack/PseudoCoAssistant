@@ -340,6 +340,17 @@ single source of truth.
   index; batches are split by index before they are sent. See
   `docs/hec-routing.md`.
 
+#### Agent Control outcome on the turn's event
+Whenever an Agent Observability Controls stage ran, the turn's chat event
+carries the outcome as flat scalars next to the detailed
+`agent_control_verdicts` array: `control_decision_pre`,
+`control_decision_post`, `controls_matched`, `steer_outcome` and
+`turn_outcome`. A theme can also hand facts the app computed to the Controls
+(the `control_context` state key, sent as the evaluated step's `context.*`),
+and a Control's own message is shown to the user it refuses. A theme that
+supplies no facts sends the same Control requests as before. See
+`docs/agent-control-context.md`.
+
 ### 6. Data Layer
 
 #### Database Schema

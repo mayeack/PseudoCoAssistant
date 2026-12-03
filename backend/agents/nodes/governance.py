@@ -12,7 +12,7 @@ import time
 from typing import Any, Dict
 
 from backend.agents.nodes.shared import clarifying_service, escalation_rules
-from backend.agents.state import governance_identity_overrides, identity_turn_fields
+from backend.agents.state import control_turn_fields, governance_identity_overrides, identity_turn_fields
 from backend.agents.token_usage import governance_usage_data
 from backend.config import settings
 from backend.logging.governance_logger import governance_logger
@@ -116,6 +116,11 @@ def governance_node(state: Dict[str, Any]) -> Dict[str, Any]:
             guardrail_triggered=should_escalate or bool(matched_controls) or bool(nemo_rails),
             guardrail_ids=guardrail_ids or None,
             agent_control_verdicts=control_records,
+            # The same outcome as flat scalars (control_decision_pre / _post,
+            # controls_matched, steer_outcome; turn_outcome is derived where the
+            # event is built), so a search or a trace filter needs no array
+            # walk. No key at all when neither Control stage ran.
+            **control_turn_fields(state),
             pii_detected=pii_detected,
             pii_types=pii_types if pii_detected else None,
             toxic_detected=toxic_detected,

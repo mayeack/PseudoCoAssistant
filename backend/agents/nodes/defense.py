@@ -21,7 +21,7 @@ from backend.agents.nodes.attachment import (
     screened_prompt,
 )
 from backend.agents.nodes.shared import content_engine
-from backend.agents.state import governance_identity_overrides
+from backend.agents.state import control_turn_fields, governance_identity_overrides
 from backend.agents.token_usage import governance_usage_data
 from backend.services.ai_defense import ai_defense_client
 from backend.telemetry import otel
@@ -99,8 +99,12 @@ def response_defense_node(state: Dict[str, Any]) -> Dict[str, Any]:
             enduser_id=state.get("enduser_id"),
             llm_model=state.get("llm_model"),
             usage_data=governance_usage_data(state),
+            # control_turn_fields: this block is the turn's chat event, so it
+            # reports what the Agent Control stages before it decided ({} when
+            # none ran). The prompt block above runs before either stage.
             governance_overrides={**governance_identity_overrides(state),
-                                  **attachment_governance_fields(state)},
+                                  **attachment_governance_fields(state),
+                                  **control_turn_fields(state)},
             theme=state.get("theme"),
         )
 

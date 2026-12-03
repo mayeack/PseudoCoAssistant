@@ -420,6 +420,26 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   `test_identity_sessions.py` failed two audit-row checks under the documented
   `LOG_TO_DATABASE=false`; it now sets `governance_logger.db_logging = True` for its temp DB.
 
+## Facts for the Controls (4.32.0, docs/agent-control-context.md)
+- **[2026-12-03] List/regex Controls read `context.<name>` on an `llm` step at pre AND post**
+  (live probe, Agent Control Server 8.17.0). Facts ride on the step the app already evaluates;
+  do not add a tool-step evaluation for them. Read `matches[].action`, not `is_safe`.
+- **[2026-12-03] A fact that is not sent never matches, so the Control fails open.** A theme
+  sets every fact its Controls read on every turn (`none`, not absent). `control_context_facts`
+  drops reserved names, non-identifiers, lists/dicts and values over 512 chars with ONE warning.
+- **[2026-12-03] LangGraph replaces `control_context`; a node that adds a fact returns
+  `merged_control_context(state, {...})`** or it erases the earlier node's facts. The key must
+  stay declared on `PseudoCoAssistantState` and is never a `_build_turn_state` argument.
+- **[2026-12-03] `create_governance_log` is a whitelist in JSON order.** A new flat field needs
+  its key there (before `input_messages`: Splunk auto-extracts only the first 5000 bytes) and
+  in `_GOVERNANCE_KEYS`, or it is dropped silently. `turn_outcome` is derived there, so a test
+  that captures `log_response` kwargs never sees it; capture at `_write_log` instead.
+- **[2026-12-03] The flat `steer_outcome` keeps to the TA contract's words**: the node's
+  `denied` is written `unresolved`, `no_guidance` is written empty. The raw value stays in
+  `agent_control_verdicts[].steer.outcome`, whose dict shape `test_agent_control.py` pins.
+- **[2026-12-03] The venv has no `markdown` module; the system `python3` does (markdown 3.9).** Render a
+  doc's `.html` twin with it and the `<style>` block of an existing twin. No pip install.
+
 ## NVIDIA stack (provider=nvidia, NeMo/NemoClaw toggles, blueprints) — 2026-09
 - **A local NIM on the A10G needs three knobs** (`/etc/pseudoco-assistant-nim.env`, all
   overridable when bootstrapping): `NIM_MAX_NUM_SEQS=8` (Nemotron Nano's hybrid-

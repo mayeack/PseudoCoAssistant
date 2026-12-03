@@ -19,6 +19,10 @@ only records control spans when the evaluation runs inside an open SDK trace
 `httpx` client already speaks the same server contract, so the backend is a mode
 of that client instead. Nothing new is installed.
 
+Since 4.32.0 a theme can hand facts the app computed to the Controls, a denying
+Control's own message is shown to the user it refuses, and the turn's event
+reports the outcome in flat fields: see `docs/agent-control-context.md`.
+
 ## What runs, and where
 
 | Stage | Node | Position | What it sends |
