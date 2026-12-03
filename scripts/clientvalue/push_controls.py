@@ -8,7 +8,9 @@
 
 The definitions are scripts/clientvalue/definitions/controls.json (generated
 from clients.json by build_definitions.py). Only the five Controls named
-there are ever created, changed, bound, unbound or deleted.
+there are ever created, changed, bound, unbound or deleted: a file passed
+with --definitions that names any other Control, or another project, Agent
+stream or probe stream, is refused (exit 2) before any call.
 
 --apply, in order:
   1. finds the project and the Agent stream "Client Value" (setup_stream.py
@@ -275,6 +277,27 @@ def rollback(ao, run: Run, defs: Dict[str, Any], delete: bool) -> int:
     return 0
 
 
+def foreign(defs: Any, committed: Dict[str, Any]) -> List[str]:
+    """Why a --definitions file may not be used (empty when it may): it must
+    name only Controls among the committed five, and the same project, Agent
+    stream, probe stream, agent and target type as the committed file, so no
+    other Control or stream can be created, bound, changed or deleted."""
+    if not isinstance(defs, dict) or not isinstance(defs.get("controls"), list) or not defs["controls"]:
+        return ["it holds no list of Controls"]
+    problems = []
+    allowed = {c["name"] for c in committed["controls"]}
+    names = [c.get("name") if isinstance(c, dict) else None for c in defs["controls"]]
+    outside = [str(n) for n in names if n not in allowed]
+    if outside:
+        problems.append(f"Control(s) outside the committed five: {', '.join(outside)}")
+    if len(set(names)) != len(names):
+        problems.append("a Control is named twice")
+    for key in ("project", "agent_stream", "probe_stream", "agent_name", "target_type"):
+        if defs.get(key) != committed.get(key):
+            problems.append(f"{key} {defs.get(key)!r} is not the committed {committed.get(key)!r}")
+    return problems
+
+
 def _left(defs: Dict[str, Any], left_disabled: List[str]) -> str:
     if not left_disabled:
         return ""
@@ -289,14 +312,29 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     mode.add_argument("--unbind", action="store_true", help="remove the five Controls' bindings")
     mode.add_argument("--delete", action="store_true", help="remove their bindings, delete them and the probe stream")
     ap.add_argument("--apply", action="store_true", help="change things (default: dry run)")
-    ap.add_argument("--definitions", type=Path, default=None, help="a controls.json other than the committed one")
+    ap.add_argument("--definitions", type=Path, default=None,
+                    help="a controls.json other than the committed one: only the committed five Controls, project "
+                         "and streams (anything else is refused before any call)")
     args = ap.parse_args(argv)
-    defs = json.loads(args.definitions.read_text()) if args.definitions else definition("controls.json")
     redactor = Redactor()
     left_disabled: List[str] = []
     mode_name = "delete" if args.delete else "unbind" if args.unbind else "push"
     out = reporter(SCRIPT, deps, redactor, mode_name + ("" if args.apply else "-dry-run"))
     run = Run(out=out, apply=args.apply)
+    committed = definition("controls.json")
+    defs = committed
+    if args.definitions:
+        try:
+            defs = json.loads(args.definitions.read_text(encoding="utf-8"))
+            problems = foreign(defs, committed)
+        except (OSError, ValueError) as exc:
+            problems = [f"cannot read it ({type(exc).__name__})"]
+        if problems:
+            # Refused before any connection: nothing is read or sent.
+            run.line(f"push_controls: --definitions {args.definitions} refused: {'; '.join(problems)}")
+            run.line(f"RESULT: {mode_name}: refused")
+            out.close()
+            return 2
     try:
         ao, where = connect(deps, redactor, args.apply)
         run.line(f"push_controls {mode_name}{'' if args.apply else ' (dry run)'}: {len(defs['controls'])} Control(s), "

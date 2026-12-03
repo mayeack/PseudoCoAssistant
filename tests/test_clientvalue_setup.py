@@ -462,6 +462,37 @@ check("--disable takes ours off and keeps the rest",
       [s["name"] for s in fake.metric[cv]["scorers"]] == ["already_there"] and fake.metric[med] == med_before)
 check("--disable: the entry it keeps is written back with every key it had", fake.metric[cv]["scorers"] == [RICH])
 
+# --definitions: a file that names a Control or stream outside the committed definitions is refused
+foreign_defs = {
+    "a Control outside the five": lambda x: x["controls"][0].update(name="PseudoCoAssistant-block-test-canary"),
+    "another Agent stream": lambda x: x.update(agent_stream="MedAdvice"),
+    "another probe stream": lambda x: x.update(probe_stream="MedAdvice"),
+}
+for label, change in foreign_defs.items():
+    for argv in (["--apply"], ["--delete", "--apply"], []):
+        bad_defs = copy.deepcopy(CONTROLS)
+        change(bad_defs)
+        path = TMP / "foreign-controls.json"
+        path.write_text(json.dumps(bad_defs))
+        fake = FakeAO(PRESETS, with_stream=True)
+        before = fake.snapshot()
+        d, out = deps(fake)
+        rc = push_controls.main(argv + ["--definitions", str(path)], d)
+        check(f"--definitions with {label} ({' '.join(argv) or 'dry run'}): exit 2, no request",
+              rc == 2 and not fake.requests and fake.snapshot() == before
+              and "RESULT: " in out.getvalue() and "refused" in out.getvalue(), out.getvalue()[-300:])
+subset_defs = copy.deepcopy(CONTROLS)
+subset_defs["controls"] = subset_defs["controls"][:2]
+path = TMP / "subset-controls.json"
+path.write_text(json.dumps(subset_defs))
+fake = FakeAO(PRESETS, with_stream=True)
+d, out = deps(fake)
+check("--definitions with a subset of the five is accepted", push_controls.main(["--definitions", str(path)], d) == 0,
+      out.getvalue()[-300:])
+path.write_text("{not json")
+d, out = deps(FakeAO(PRESETS, with_stream=True))
+check("--definitions with a file that is not JSON: exit 2", push_controls.main(["--definitions", str(path)], d) == 2)
+
 # an error body that echoes the token is scrubbed
 fake = FakeAO(PRESETS, with_stream=True)
 fake.error_echo = "/ao/agent-control/api/v1/controls"
