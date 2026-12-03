@@ -12,7 +12,7 @@ import time
 from typing import Any, Dict
 
 from backend.agents.nodes.shared import clarifying_service, escalation_rules
-from backend.agents.nodes.client_workspace import workspace_governance_fields
+from backend.agents.nodes.client_workspace import citations, workspace_governance_fields
 from backend.agents.state import control_turn_fields, governance_identity_overrides, identity_turn_fields
 from backend.agents.token_usage import governance_usage_data
 from backend.config import settings
@@ -208,4 +208,11 @@ def governance_node(state: Dict[str, Any]) -> Dict[str, Any]:
     if scheduling:
         result["scheduling"] = scheduling
         result["metadata"]["scheduling"] = scheduling
+    # A client-workspace turn (since 4.34.0, docs/client-value-workspace.md):
+    # the files the answer was grounded on, for the API's ``citations`` and the
+    # chat page's chips; persisted with the message so a reloaded session
+    # shows them again. Absent on every other theme (no client_workspace).
+    if isinstance(state.get("client_workspace"), dict):
+        result["citations"] = citations(state["client_workspace"])
+        result["metadata"]["citations"] = result["citations"]
     return {"terminal": True, "result": result}

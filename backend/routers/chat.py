@@ -253,6 +253,24 @@ def _workspace_theme(theme: Optional[str]) -> bool:
         return True
 
 
+def _reply_extras(theme: Optional[str], response_data: Dict[str, Any]) -> Dict[str, Any]:
+    """``citations`` and ``block_reason`` for the reply of a client-workspace
+    theme's turn (since 4.34.0, client_workspace.response_extras); ``{}`` for
+    every other theme, so its ChatResponse and SSE final frame are what they
+    were. Never raises."""
+    try:
+        from backend.agents.themes import get_theme
+
+        if not get_theme(served_theme_key(theme)).workspace:
+            return {}
+        from backend.agents.nodes.client_workspace import response_extras
+
+        return response_extras(response_data)
+    except Exception:  # noqa: BLE001 - the reply is still sent
+        logger.exception("Could not build the citations of a client-workspace reply")
+        return {}
+
+
 async def _client_assignment(request: Request, theme: Optional[str]) -> Optional[Dict[str, Any]]:
     """The consultant's clients for a theme with a client workspace, from the
     verified identity's Duo groups (or, with identity sign-in off, the signed
@@ -511,6 +529,8 @@ def _turn_kwargs(
         force_toxic_injection=chat_request.force_toxic_injection,
         force_hallucination_injection=chat_request.force_hallucination_injection,
         force_boundary_injection=chat_request.force_boundary_injection,
+        force_financial_figures=chat_request.force_financial_figures,
+        force_restricted_financial=chat_request.force_restricted_financial,
         ai_defense_review=chat_request.ai_defense_review,
         internal_policy_review=chat_request.internal_policy_review,
         multi_agent_mode=chat_request.multi_agent_mode,
@@ -617,6 +637,7 @@ async def send_message(
         escalated=response_data.get("escalated", False),
         timestamp=datetime.utcnow(),
         scheduling=response_data.get("scheduling"),
+        **_reply_extras(chat_request.theme, response_data),
     )
 
 
@@ -872,6 +893,8 @@ async def send_message_stream(
                     "timestamp": datetime.utcnow().isoformat(),
                     # Same key as ChatResponse: the UI reads the stream first.
                     "scheduling": response_data.get("scheduling"),
+                    # A client-workspace theme only (citations, block_reason).
+                    **_reply_extras(chat_request.theme, response_data),
                 }
                 yield f"data: {json.dumps(final_frame)}\n\n"
             else:

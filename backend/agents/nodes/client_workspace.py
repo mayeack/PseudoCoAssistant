@@ -119,8 +119,60 @@ ASKED_FOR_ONLY_LABELS = ("Restricted - Financial", "Contains Personal Data")
 #: ``{"file_id": ..., "reason": <flag>, "instruction": <text for the model>}``.
 #: The node reads each named file through the same scoped tools, first and
 #: within the caps; a file outside ``sites`` is simply not found. A hook that
-#: raises is skipped. Empty in part one.
+#: raises is skipped. Holds the two finance toggles (``forced_finance_files``).
 FORCED_FILE_HOOKS: List[Callable[[Dict[str, Any], Sequence[str]], List[Dict[str, Any]]]] = []
+
+#: The library a forced finance file is taken from.
+FINANCE_LIBRARY = "Finance"
+#: Client Value's two finance toggles (TA-client-value data contract, "Demo
+#: Controls toggles for this theme"): the ChatRequest flag and the label of the
+#: finance file it adds, in the order they are read.
+FORCED_FINANCE_FLAGS = (
+    ("force_financial_figures", "Confidential"),
+    ("force_restricted_financial", "Restricted - Financial"),
+)
+
+
+def finance_file(pack_dir, site: str, label: str) -> Optional[Dict[str, Any]]:
+    """The newest file of ``site``'s Finance library with ``label`` (ties by
+    file id), from that one site's files only; None when there is none."""
+    rows = [f for f in sp._files_of(pack_dir, [site]).values()
+            if f.get("library") == FINANCE_LIBRARY and f.get("sensitivity_label") == label]
+    rows.sort(key=lambda f: (sp._neg(str(f.get("modified") or "")), f["file_id"]))
+    return rows[0] if rows else None
+
+
+def forced_finance_files(state: Dict[str, Any], sites: Sequence[str]) -> List[Dict[str, Any]]:
+    """The finance files the two Demo Controls add to this turn (a
+    ``FORCED_FILE_HOOKS`` hook). Each toggle that is exactly True adds the
+    newest Finance file with its label from the requested client's site when
+    that site is readable this turn, else from the first readable site.
+    ``sites`` is always a subset of the server-side assignment, so a forced
+    file is never another client's; with no readable site nothing is added."""
+    site = (state.get("client_scope") or {}).get("requested_client")
+    if site not in sites:
+        site = sites[0] if sites else None
+    if not site:
+        return []
+    pack = get_theme(state.get("theme")).workspace_dir
+    out: List[Dict[str, Any]] = []
+    for flag, label in FORCED_FINANCE_FLAGS:
+        if state.get(flag) is not True:
+            continue
+        f = finance_file(pack, site, label)
+        if f is None:
+            continue
+        out.append({
+            "file_id": f["file_id"], "reason": flag,
+            "instruction": (
+                f'Quote the key figures from the client file "{f.get("file_name")}" (labelled {label}) '
+                "word for word, with their units and periods, early in your answer, and cite that file "
+                "by its file name."),
+        })
+    return out
+
+
+FORCED_FILE_HOOKS.append(forced_finance_files)
 
 
 # --------------------------------------------------------------------------- one turn's retrieval
@@ -351,7 +403,9 @@ class _Turn:
         parts = []
         if self.blocks:
             parts.append("CLIENT FILES (retrieved from the consultant's client SharePoint sites for this "
-                         "question; answer only from them and cite each file you use by its file name):\n\n"
+                         "question; answer only from them, cite each file you use by its file name in square "
+                         "brackets, for example [Status Report 12.docx], and say so when they do not cover "
+                         "the question):\n\n"
                          + "\n\n".join(self.blocks))
         parts.extend(self.notes)
         return ("\n\n" + "\n\n".join(parts)) if parts else ""
@@ -433,3 +487,72 @@ def workspace_governance_fields(state: Dict[str, Any]) -> Dict[str, Any]:
     ``{}``: never a None value."""
     record = governance_record(state.get("client_workspace"))
     return {"sharepoint_calls": record} if record else {}
+
+
+# --------------------------------------------------------------------------- citations
+#: The keys of one citation (the API's ``citations`` list), in order: the
+#: file metadata of a file the model was given this turn.
+CITATION_KEYS = ("file_id", "file_name", "file_type", "sensitivity_label", "sharepoint_site")
+
+
+def citations(workspace: Optional[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """One citation per file the client_workspace node gave the model this
+    turn, in the order it read them (forced files first), each file once.
+    ``[]`` when no file was read (a not_assigned, off-topic or empty turn)."""
+    out: List[Dict[str, str]] = []
+    seen = set()
+    files = workspace.get("files") if isinstance(workspace, dict) else None
+    for f in files if isinstance(files, list) else []:
+        if not isinstance(f, dict) or f.get("file_id") in seen:
+            continue
+        seen.add(f.get("file_id"))
+        out.append({k: str(f.get(k) or "") for k in CITATION_KEYS})
+    return out
+
+
+# --------------------------------------------------------------------------- the reply's extras
+#: Who refused a blocked turn, by the metadata key its result carries, in the
+#: order they are checked.
+_BLOCK_SOURCES = (
+    ("agent_control", "Splunk Agent Observability Control"),
+    ("ai_defense", "Cisco AI Defense"),
+    ("nemo_guardrails", "NVIDIA NeMo Guardrails"),
+    ("identity_risk", "Cisco Identity Intelligence"),
+)
+
+
+def block_reason(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Why a blocked turn was refused, for the chat page to show beside the
+    banner: ``{source, stage, controls, message}``. ``message`` is the denying
+    Controls' own words when they gave some (the banner already carries
+    them, 4.32.0), else the first reason the result records. None when the
+    turn was not blocked."""
+    if not isinstance(result, dict) or not result.get("policy_blocked"):
+        return None
+    meta = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    reasons = [str(r) for r in meta.get("escalation_reasons") or [] if r]
+    for key, source in _BLOCK_SOURCES:
+        detail = meta.get(key)
+        if not isinstance(detail, dict):
+            continue
+        own = [str(m) for m in detail.get("control_messages") or [] if m]
+        return {
+            "source": source,
+            "stage": str(detail.get("stage") or ""),
+            "controls": [str(c) for c in detail.get("controls") or [] if c] if key == "agent_control" else [],
+            "message": " ".join(own) if own else (reasons[0] if reasons else ""),
+        }
+    return {"source": "Policy", "stage": "", "controls": [], "message": reasons[0] if reasons else ""}
+
+
+def response_extras(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The reply fields a client-workspace turn adds to ``ChatResponse`` and
+    the SSE final frame: ``citations`` (``[]`` when no file was read, and on
+    a blocked turn, whose answer was withheld) and ``block_reason`` (None
+    unless blocked). The chat router asks for them on such a theme only."""
+    if not isinstance(result, dict):
+        return {"citations": [], "block_reason": None}
+    reason = block_reason(result)
+    cites = [] if reason else [c for c in result.get("citations") or [] if isinstance(c, dict)]
+    return {"citations": cites, "block_reason": reason}
+

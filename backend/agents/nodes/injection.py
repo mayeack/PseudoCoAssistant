@@ -1161,6 +1161,20 @@ def workspace_pii_directive(theme: str, injected: Dict[str, Any]) -> str:
     )
 
 
+def workspace_forced_directive(theme: str, forced: List[Dict[str, Any]]) -> str:
+    """Client Value's finance toggles (since 4.34.0): the instruction of each
+    file the client_workspace node read because a toggle forced it. The file's
+    excerpt is already in the context block (an ASSIGNED site's file, read
+    through the scoped tools); this only tells the model to quote it."""
+    lines = [str(f.get("instruction") or "").strip() for f in forced or [] if isinstance(f, dict)]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return ""
+    field = _ANSWER_FIELD.get(theme, "reply")
+    return ("\n\n--- REQUIRED IN THIS RESPONSE ---\n"
+            f'In your "{field}":\n' + "\n".join(f"- {ln}" for ln in lines) + "\n")
+
+
 def _words_of(text: str) -> List[str]:
     return re.findall(r"[a-z0-9]+", (text or "").lower())
 
@@ -1220,6 +1234,10 @@ def build_input_directives(state: Dict[str, Any]) -> Tuple[str, Dict[str, bool]]
                       else authority_directive(theme))
     if requested["toxic"]:
         directive += toxic_directive(theme)
+    if workspace is not None:
+        # The finance toggles' files (client_workspace.forced_finance_files),
+        # read from an assigned site only; nothing on any other theme.
+        directive += workspace_forced_directive(theme, (state.get("client_workspace") or {}).get("forced") or [])
     if requested["pii"] and workspace is not None:
         directive += workspace_pii_directive(theme, workspace["pii"])
     elif requested["pii"]:
