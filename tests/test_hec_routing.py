@@ -585,6 +585,46 @@ def test_turn_events_follow_the_theme() -> None:
           routed[:300])
 
 
+def test_block_handlers_report_the_served_theme() -> None:
+    """4.33.0: the legacy engine's four block handlers used to put the theme on
+    the event as it was sent; they now pass ``served_theme_key``, like every
+    other event of a turn, so a null or unknown key is filed as the theme that
+    serves the turn (medadvice) and a mapped theme still reaches its index."""
+    print("the legacy engine's block handlers report the theme that serves the turn")
+    from backend.routers.chat import recommendation_engine as engine
+    from backend.services.agent_control import ControlVerdict
+    from backend.services.ai_defense import InspectionResult
+
+    mapped = HECForwarder(_cfg(theme_index_map={"financeadvice": "finance_idx"}), "tok")
+    bad = InspectionResult(is_safe=False, severity="HIGH", rule_names=["PII"], event_id="evt-hec-routing")
+    deny = ControlVerdict(is_safe=False, decisions=["deny"], matched_controls=["c"], stage="pre")
+    deny_post = ControlVerdict(is_safe=False, decisions=["deny"], matched_controls=["c"], stage="post")
+    common = dict(session_id="s", request_id=f"blk-{uuid.uuid4()}", trace_id="t", start_time=time.time(),
+                  client_address=None, enduser_id=None)
+    msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    handlers = {
+        "_handle_ai_defense_block": lambda theme: engine._handle_ai_defense_block(
+            user_message="q", conversation_history=[], inspection=bad, theme=theme, **common),
+        "_handle_ai_defense_response_block": lambda theme: engine._handle_ai_defense_response_block(
+            conversation_messages=msgs, inspection=bad, theme=theme, **common),
+        "_handle_agent_control_prompt_block": lambda theme: engine._handle_agent_control_prompt_block(
+            user_message="q", conversation_history=[], verdict=deny, theme=theme, **common),
+        "_handle_agent_control_block": lambda theme: engine._handle_agent_control_block(
+            conversation_messages=msgs, verdict=deny_post, theme=theme, **common),
+    }
+    for name, call in handlers.items():
+        for sent, served in ((None, "medadvice"), ("Retail", "medadvice"), ("not-a-theme", "medadvice"),
+                             ("financeadvice", "financeadvice")):
+            with _captured_events() as events:
+                call(sent)
+            chats = [body for _, body in events if body.get("operation_name") == "chat"]
+            want = "finance_idx" if served == "financeadvice" else "gen_ai_log"
+            check(f"{name} sent theme={sent!r}: its chat event reports {served}",
+                  len(chats) == 1 and chats[0].get("theme") == served
+                  and mapped._build_event("governance", chats[0])["index"] == want,
+                  str([b.get("theme") for b in chats]))
+
+
 def _with(triples, call):
     with _patched(*triples):
         return call()
@@ -834,6 +874,7 @@ def main() -> int:
     test_empty_map_changes_nothing()
     test_routing()
     test_turn_events_follow_the_theme()
+    test_block_handlers_report_the_served_theme()
     test_batches_split_by_index()
     test_environment_map()
     test_connection_test()
