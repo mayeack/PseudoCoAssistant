@@ -51,7 +51,7 @@ This script handles seven LLM evaluators (judge model Claude Haiku 4.5) and six 
 - **`client_topic`**: categorical. It is added only with `--include-categorical`.
 - **SLM presets**: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.
 
-The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators. Only the Client Value stream's settings are written.
+The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators and moves the stream's entries to it, printing the old and new version of each. Only the Client Value stream's settings are written.
 
 To roll back, run `--disable --apply`. It takes these evaluators off the stream and keeps the evaluators themselves.
 
@@ -67,7 +67,7 @@ The five Controls are:
 
 The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. With `--apply`, each Control goes through these steps:
 
-1. It is created, or its data is updated in place. If its binding on Client Value was enabled, the binding is disabled first.
+1. It is created, or its data is updated in place. A Control whose data already equals the definition is left unchanged. If an updated Control's binding on Client Value was enabled, the binding is disabled first.
 2. It is bound to the probe stream (enabled) and to Client Value (disabled).
 3. It is probed with the fixtures in `controls.json`: at least one must-match and two must-not-match.
 
