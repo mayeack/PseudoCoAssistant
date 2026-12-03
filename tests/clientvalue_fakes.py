@@ -73,6 +73,13 @@ class FakeAO:
         self.error_echo: Optional[str] = None   # a path prefix answered 400 with the token echoed
         self.refuse_data: set = set()            # Control names whose PUT .../data is answered 422
         self.views_unfiltered = False            # GET /views answers every view, whatever run_id asks
+        # hydrate: like the live server (ao-probe metric_settings_medadvice.json), a
+        # metric_settings entry is stored with a hydrated "scorer_version" object and
+        # "chainpoll_template" for its scorer_version_id, unless the PATCH sent them
+        # (then what was sent is kept). hydrate_stuck maps a scorer id to the version
+        # its hydrated scorer_version keeps naming whatever is sent.
+        self.hydrate = False
+        self.hydrate_stuck: Dict[str, str] = {}
         med = self.add_stream("MedAdvice")
         # MedAdvice runs the first three presets; the rest only exist as scorers.
         self.metric[med]["scorers"] = [
@@ -119,6 +126,22 @@ class FakeAO:
     def control_named(self, name: str) -> Optional[Dict[str, Any]]:
         return next((c for c in self.controls.values() if c["name"] == name), None)
 
+    def _hydrate(self, e: Dict[str, Any]) -> None:
+        vid = e.get("scorer_version_id")
+        if not vid:
+            return
+        vid = self.hydrate_stuck.get(e.get("id"), vid)
+        prompt = {"metric_system_prompt": f"prompt of {vid}"}
+        if "scorer_version" not in e or e.get("id") in self.hydrate_stuck:
+            e["scorer_version"] = {"id": vid, "version": 1, "scorer_id": e.get("id"), "code_sha256": None,
+                                   "generated_scorer": {"id": "gen-" + str(vid), "chain_poll_template": prompt},
+                                   "registered_scorer": None, "finetuned_scorer": None, "luna3_scorer": None,
+                                   "decision_scorer": None, "model_name": e.get("model_name"),
+                                   "num_judges": e.get("num_judges"), "cot_enabled": e.get("cot_enabled"),
+                                   "runtime": None}
+        if "chainpoll_template" not in e or e.get("id") in self.hydrate_stuck:
+            e["chainpoll_template"] = prompt
+
     # ------------------------------------------------------------------ transport
     def __call__(self):
         return self
@@ -153,6 +176,9 @@ class FakeAO:
                     return Resp(200, copy.deepcopy(self.metric[rest[1]]))
                 assert method == "PATCH"
                 self.metric[rest[1]] = copy.deepcopy(body)
+                if self.hydrate:
+                    for e in self.metric[rest[1]].get("scorers") or []:
+                        self._hydrate(e)
                 return Resp(200, body)
             if rest == ["views"] and method == "GET":
                 return Resp(200, [dict(v) for v in self.views

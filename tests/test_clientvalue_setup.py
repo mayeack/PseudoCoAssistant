@@ -620,6 +620,79 @@ check("--disable takes ours off and keeps the rest",
       [s["name"] for s in fake.metric[cv]["scorers"]] == ["already_there"] and fake.metric[med] == med_before)
 check("--disable: the entry it keeps is written back with every key it had", fake.metric[cv]["scorers"] == [RICH])
 
+# Hydrated entries, shaped like the saved real GET metric_settings response: the
+# server returns each entry with a "scorer_version" object (whose id is the pinned
+# version, holding the prompt) and a "chainpoll_template". A move must not send
+# the old copies back, and the read-back checks scorer_version.id too.
+fake = FakeAO(PRESETS, with_stream=True)
+fake.hydrate = True
+cv = fake.sid("Client Value")
+d, out = deps(fake)
+push_evaluators.main(["--apply"], d)
+ours = {x["id"]: x for x in fake.metric[cv]["scorers"] if x.get("model_name") == "Claude Haiku 4.5"}
+check("hydrated fake: every entry carries scorer_version and chainpoll_template, as the live server returns",
+      len(ours) == 6 and all(x["scorer_version"]["id"] == x["scorer_version_id"] and x["chainpoll_template"]
+                             for x in ours.values()))
+read_before = copy.deepcopy(fake.metric[cv]["scorers"])
+# dry run with --new-version: a "would move" line per evaluator, never "already enabled"
+n = len(fake.requests)
+d, out = deps(fake)
+check("dry run --new-version: exit 0", push_evaluators.main(["--new-version"], d) == 0, out.getvalue()[-400:])
+check("dry run --new-version: a 'would move' line per evaluator on the stream",
+      all(re.search(rf"would move\s+{re.escape(x['name'])}: version {re.escape(x['scorer_version_id'])} -> "
+                    r"\(new version\)", out.getvalue()) for x in ours.values()), out.getvalue()[-800:])
+check("dry run --new-version: never 'already enabled', nothing written",
+      "already enabled" not in out.getvalue() and "Dry run: nothing changed." in out.getvalue()
+      and not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")])
+# --apply --new-version: the PATCH sends moved entries without the old hydrated copies
+n = len(fake.requests)
+d, out = deps(fake)
+check("hydrated --apply --new-version: exit 0", push_evaluators.main(["--apply", "--new-version"], d) == 0,
+      out.getvalue()[-600:])
+sent = next(b_ for m, p_, b_ in fake.requests[n:] if m == "PATCH")["scorers"]
+sent_ours = [x for x in sent if x["id"] in ours]
+check("a moved entry is sent with the new scorer_version_id and without scorer_version or chainpoll_template",
+      len(sent_ours) == 6 and all("scorer_version" not in x and "chainpoll_template" not in x
+                                  and x["scorer_version_id"] != ours[x["id"]]["scorer_version_id"] for x in sent_ours),
+      json.dumps(sent_ours[:1])[:400])
+check("a moved entry keeps every other key as read",
+      all({k: v for k, v in x.items() if k != "scorer_version_id"}
+          == {k: v for k, v in ours[x["id"]].items() if k not in ("scorer_version_id", "scorer_version",
+                                                                   "chainpoll_template")} for x in sent_ours))
+check("an entry that is not moved (a preset) is written back as read, hydrated keys included",
+      [x for x in sent if x["id"] not in ours] == [x for x in read_before if x["id"] not in ours])
+after = {x["id"]: x for x in fake.metric[cv]["scorers"] if x["id"] in ours}
+check("after the move the server's scorer_version names the new version",
+      all(x["scorer_version"]["id"] == x["scorer_version_id"] != ours[i]["scorer_version_id"] for i, x in after.items()))
+# a server whose hydrated scorer_version keeps the old version: the read-back reports it
+stuck_id = next(iter(ours))
+stuck_name = ours[stuck_id]["name"]
+fake.hydrate_stuck = {stuck_id: "ver-old-stuck"}
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply", "--new-version"], d)
+check("read-back: scorer_version.id still on another version is a FAIL, exit 1",
+      rc == 1 and re.search(rf"still on another version after the PATCH: .*{re.escape(stuck_name)} \(.*ver-old-stuck",
+                            out.getvalue()) is not None, out.getvalue()[-600:])
+# an entry whose scorer_version_id is right but whose hydrated scorer_version is stale is moved
+fake.hydrate_stuck = {}
+fake.metric[cv]["scorers"] = [dict(x, scorer_version=dict(x["scorer_version"], id="ver-left-behind"))
+                              if x["id"] == stuck_id else x for x in fake.metric[cv]["scorers"]]
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+fixed = next(x for x in fake.metric[cv]["scorers"] if x["id"] == stuck_id)
+check("a stale hydrated scorer_version is moved and then reads back right",
+      rc == 0 and fixed["scorer_version"]["id"] == fixed["scorer_version_id"]
+      and f"ver-left-behind" in out.getvalue(), out.getvalue()[-500:])
+# a dry run whose evaluators do not exist yet does not say "already enabled"
+fake = FakeAO(PRESETS, with_stream=True)
+cv = fake.sid("Client Value")
+fake.metric[cv]["scorers"] = [dict(e) for e in fake.metric[fake.sid("MedAdvice")]["scorers"]]
+d, out = deps(fake)
+push_evaluators.main([], d)
+check("dry run, evaluators not created yet: 'Would enable' names them, never 'already enabled'",
+      "already enabled" not in out.getvalue() and "work_relevance" in out.getvalue().split("Would enable")[-1],
+      out.getvalue()[-500:])
+
 # --definitions: a file that names a Control or stream outside the committed definitions is refused
 foreign_defs = {
     "a Control outside the five": lambda x: x["controls"][0].update(name="PseudoCoAssistant-block-test-canary"),
