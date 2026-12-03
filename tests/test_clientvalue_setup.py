@@ -766,6 +766,28 @@ fake = FakeAO(PRESETS, with_stream=True)
 d, out = deps(fake)
 check("--definitions with a subset of the five is accepted", push_controls.main(["--definitions", str(path)], d) == 0,
       out.getvalue()[-300:])
+# a stopped run with a subset file still names every one of the committed five
+# whose Client Value binding is disabled, also one the file leaves out
+fake = FakeAO(PRESETS, with_stream=True)
+cv = fake.sid("Client Value")
+d, out = deps(fake)
+push_controls.main(["--apply"], d)
+left_out = CONTROLS["controls"][4]["name"]
+fake.binding_of(fake.control_named(left_out)["id"], cv)["enabled"] = False
+in_file = subset_defs["controls"][0]["name"]
+fake.control_named(in_file)["data"]["description"] = "an older description"
+fake.refuse_data = {in_file}
+d, out = deps(fake)
+rc = push_controls.main(["--apply", "--definitions", str(path)], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+disabled_now = sorted(c["name"] for c in CONTROLS["controls"]
+                      if not fake.binding_of(fake.control_named(c["name"])["id"], cv)["enabled"])
+check("--definitions subset, stopped run: the RESULT line names a disabled binding the file leaves out",
+      rc == 2 and len(result) == 1 and "stopped" in result[0] and left_out in result[0], str(result))
+check("--definitions subset, stopped run: the RESULT line names exactly the bindings disabled on Client Value",
+      len(result) == 1 and sorted(c["name"] for c in CONTROLS["controls"] if c["name"] in result[0]) == disabled_now,
+      f"{result} vs {disabled_now}")
+fake.refuse_data = set()
 # a file with only the five names but a malformed Control is refused before any call, without a traceback
 malformed_defs = {
     "a Control without data": lambda x: x["controls"][0].pop("data"),
@@ -778,6 +800,10 @@ malformed_defs = {
     "a Control without probes": lambda x: x["controls"][4].pop("probes"),
     "an empty probes list": lambda x: x["controls"][4].update(probes=[]),
     "a probe without facts": lambda x: x["controls"][1]["probes"][0].pop("facts"),
+    "a probe fact that is a number": lambda x: x["controls"][1]["probes"][0]["facts"].update(files_returned=1),
+    "a probe fact that is an empty string": lambda x: x["controls"][2]["probes"][0]["facts"].update(client_scope=""),
+    "a probe fact that is null": lambda x: x["controls"][0]["probes"][0]["facts"].update(client_scope=None),
+    "a probe fact that is a list": lambda x: x["controls"][3]["probes"][0]["facts"].update(client_scope=["a"]),
     "a probe that is a string": lambda x: x["controls"][1]["probes"].append("probe"),
     "a Control that is a string": lambda x: x["controls"].append("PseudoCoAssistant-block-off-topic"),
     "a name that is a list": lambda x: x["controls"][0].update(name=["x"]),

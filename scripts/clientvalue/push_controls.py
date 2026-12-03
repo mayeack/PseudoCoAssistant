@@ -11,8 +11,9 @@ from clients.json by build_definitions.py). Only the five Controls named
 there are ever created, changed, bound, unbound or deleted: a file passed
 with --definitions that names any other Control, or another project, Agent
 stream or probe stream, or holds a Control without a well-formed ``data``
-(scope, condition, action) or without a non-empty ``probes`` list, is
-refused (exit 2) before any call.
+(scope, condition, action) or without a non-empty ``probes`` list, or a
+probe fact that is not a non-empty string, is refused (exit 2) before any
+call.
 
 --apply, in order:
   1. finds the project and the Agent stream "Client Value" (setup_stream.py
@@ -33,11 +34,12 @@ refused (exit 2) before any call.
      Control fails the whole stage open). A failed probe leaves it disabled
      (and disables an unchanged one that was enabled).
 
-The RESULT line names every one of the five left disabled on the Client
-Value stream, also when the run stops half-way (an API error after a binding
-was held off): before the first change, the list starts with every Control
-whose Client Value binding is missing or disabled, and a Control leaves it
-only when its probes pass. A re-run that passes its probes enables them.
+The RESULT line names every one of the committed five left disabled on the
+Client Value stream, also when the run stops half-way (an API error after a
+binding was held off) and also one a --definitions file leaves out: before
+the first change, the list starts with every one of the five whose Client
+Value binding is missing or disabled, and a Control leaves it only when its
+probes pass. A re-run that passes its probes enables them.
 
 Credential: SPLUNK_AO_CONTROL_TOKEN (or SPLUNK_AO_O11Y_API_TOKEN) in the
 environment, else the Keychain item pseudoco-splunk-ao-control-token: an API
@@ -114,13 +116,16 @@ def offline_plan(run: Run, defs: Dict[str, Any], why: str) -> int:
     return 0
 
 
-def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] = None) -> int:
+def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] = None,
+         committed: Optional[Dict[str, Any]] = None) -> int:
     """Create or update, bind, probe, enable. ``left_disabled`` collects, as
-    the run goes, every one of the five whose binding on the Client Value
-    stream is disabled at that moment, so a run that stops half-way can name
-    them."""
+    the run goes, every one of the committed five whose binding on the
+    Client Value stream is disabled at that moment (also one a --definitions
+    file leaves out), so a run that stops half-way can name them."""
     left_disabled = left_disabled if left_disabled is not None else []
+    committed = committed or defs
     names = [c["name"] for c in defs["controls"]]
+    all_names = [c["name"] for c in committed["controls"]]
     pid = ao.project_id(defs["project"])
     streams = ao.streams(pid)
     sid = streams.get(defs["agent_stream"])
@@ -128,9 +133,11 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
         run.fail(f"Agent stream {defs['agent_stream']!r} does not exist: run setup_stream.py --apply first")
         return 1
     probe_sid = streams.get(defs["probe_stream"])
-    existing = {n: c for n, c in ao.controls_named("PseudoCoAssistant-").items() if n in names}
+    named = ao.controls_named("PseudoCoAssistant-")
+    existing = {n: c for n, c in named.items() if n in names}
     ours = {_cid(c): n for n, c in existing.items()}
-    real = _by_control(ao.bindings(sid), ours)
+    stream_bindings = ao.bindings(sid)
+    real = _by_control(stream_bindings, ours)
     probe_b = _by_control(ao.bindings(probe_sid), ours) if probe_sid else {}
 
     if not run.apply:
@@ -153,14 +160,17 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
         run.line("Dry run: nothing changed.")
         return 0
 
-    # Before any change: every Control whose binding on the Client Value
-    # stream is missing or disabled is left disabled until its probes pass,
-    # so a run that stops before reaching it still names it.
-    for c in defs["controls"]:
-        hit = existing.get(c["name"])
-        b = real.get(_cid(hit)) if hit else None
-        if not (b and b.get("enabled")) and c["name"] not in left_disabled:
-            left_disabled.append(c["name"])
+    # Before any change: every one of the committed five whose binding on the
+    # Client Value stream is missing or disabled is left disabled until its
+    # probes pass, so a run that stops before reaching it, or a --definitions
+    # file that leaves it out, still names it.
+    all_existing = {n: c for n, c in named.items() if n in all_names}
+    all_real = _by_control(stream_bindings, {_cid(c): n for n, c in all_existing.items()})
+    for name in all_names:
+        hit = all_existing.get(name)
+        b = all_real.get(_cid(hit)) if hit else None
+        if not (b and b.get("enabled")) and name not in left_disabled:
+            left_disabled.append(name)
     if not probe_sid:
         probe_sid = ao.create_stream(pid, defs["probe_stream"])
         run.line(f"created the probe stream {defs['probe_stream']!r}")
@@ -319,6 +329,9 @@ def malformed(c: Any) -> List[str]:
                  and isinstance(p.get("note", ""), str) and isinstance(p.get("output", ""), str)
                  for p in probes):
         out.append(f"{name}: a probe lacks a stage, expect, input or facts")
+    elif not all(isinstance(v, str) and v for p in probes for v in p["facts"].values()):
+        # Facts are scalar strings by contract (docs/agent-control-context.md).
+        out.append(f"{name}: a probe fact is not a non-empty string")
     return out
 
 
@@ -395,7 +408,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
         if args.unbind or args.delete:
             rc = rollback(ao, run, defs, delete=args.delete)
         else:
-            rc = push(ao, run, defs, left_disabled)
+            rc = push(ao, run, defs, left_disabled, committed)
         run.line(f"RESULT: {mode_name}: {run.failed} failed{_left(defs, left_disabled)}")
         return rc or (1 if run.failed else 0)
     except SetupError as exc:
