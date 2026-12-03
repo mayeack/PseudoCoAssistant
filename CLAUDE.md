@@ -1005,8 +1005,9 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   financial_information evaluator and the Splunk detection catch them), and
   so are its documented false positives, among them "N million <count
   noun>" and a dotted clock time followed by one of the words it accepts
-  after an amount ("prices at 10.30 in the boardroom"). A change keeps every positive matching for both, every negative clear for
-  the steer, the restricted pattern a superset of the steer on every corpus,
+  after an amount ("prices at 10.30 in the boardroom"). A change keeps
+  every positive matching for both, every negative clear for the steer,
+  the restricted pattern a superset of the steer on every corpus,
   and adds pinned examples for what it widens or narrows; update the module
   docstring and docs/client-value-operations.md with what is accepted.
 - **Evaluators** are written to the Client Value stream's metric_settings only.
