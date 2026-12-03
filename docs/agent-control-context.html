@@ -152,7 +152,7 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <p><code>backend/data/steer_corrections.json</code> lists the corrections by Control name. It is written by <code>scripts/clientvalue/build_definitions.py</code> from the same definition the Control is pushed from, so the app and the Control hold one pattern. There is one kind, <code>withhold_numbers</code>, and one entry, for <code>PseudoCoAssistant-steer-financial-figures</code>.</p>
 <p>When that Control steers an answer, the response-stage node does this (<code>backend/agents/nodes/agent_control.py</code>, <code>backend/services/steer_corrections.py</code>):</p>
 <ol>
-<li>It replaces every number the Control's pattern finds with <code>[figure withheld]</code>. A match is widened to the whole number it touches, with its currency sign and unit: <code>$4,497.2m</code> becomes one marker, and in <code>margin of 41.5%</code> only <code>41.5%</code> goes. Nothing else in the answer changes.</li>
+<li>It replaces every number the Control's pattern finds with <code>[figure withheld]</code>. A match is widened to the whole figure it touches: its sign, its currency sign or code, digits set apart by commas, points, apostrophes or spaces, its units, and both ends of a range. <code>$4,497.2m</code>, <code>USD1,234,567</code>, <code>1 250 000 USD</code> and <code>41.5%-42%</code> each become one marker, and in <code>margin of 41.5%</code> only <code>41.5%</code> goes. Nothing else in the answer changes. A figure is withheld whole because what is left of one tells its size, and the Control would no longer find it.</li>
 <li>It puts the Control's message under the answer, word for word, as a notice.</li>
 <li>It sends the result to the Controls again. They decide the outcome.</li>
 </ol>
@@ -181,20 +181,20 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <td>the corrected answer and the notice</td>
 </tr>
 <tr>
-<td>the same Control steers again, or the correction found nothing to take out</td>
+<td>any Control still steers, or the correction found nothing to take out</td>
 <td><code>unresolved</code></td>
-<td>the notice only: nothing of the answer</td>
+<td><code>This answer was withheld by a Control.</code> and the notice: nothing of the answer</td>
 </tr>
 </tbody>
 </table>
-<p>So an answer never reaches the user with what a corrected Control steered on. The corrected text cannot match the pattern again: every alternative of the pattern needs a digit, and neither the marker nor the message has one (the tests and a probe on the tenant check both).</p>
+<p>So an answer never reaches the user with what a corrected Control steered on. The corrected text cannot match the pattern again: every alternative of the pattern needs a digit, and neither the marker nor the message has one (the tests and a probe on the tenant check both). The app reads the answer the way the Control's evaluator does, including the two letters outside ASCII that it counts as <code>s</code> and <code>k</code>.</p>
 <p>What the turn records:</p>
 <ul>
-<li><code>agent_control_verdicts[].steer</code> gains <code>corrections</code> (the Control names), <code>withheld</code> (how many numbers) and <code>body_withheld</code> (true when only the notice was delivered). <code>attempts</code> counts model rewrites, so it is 0.</li>
+<li><code>agent_control_verdicts[].steer</code> gains <code>corrections</code> (the Control names), <code>withheld</code> (how many markers the correction put into the answer) and <code>body_withheld</code> (true when the answer was withheld). <code>attempts</code> counts model rewrites, so it is 0.</li>
 <li><code>model_call_count</code> does not count the correction, and the turn spends no further tokens.</li>
-<li><code>agent_trace</code> ends with a record named <code>&lt;theme&gt;_agent_control_correction</code>, role <code>correction</code>, with no model and no tokens, holding the answer as delivered. The Splunk Agent Observability trace gets an LLM span from it, marked <code>agent_control_correction: true</code>. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.</li>
+<li><code>agent_trace</code> ends with a record named <code>&lt;theme&gt;_agent_control_correction</code>, role <code>correction</code>, with no model and no tokens, holding the answer as delivered. Its duration is the correction's own; the re-check is timed on the Control stage. The Splunk Agent Observability trace gets an LLM span from it, marked <code>agent_control_correction: true</code> and naming <code>app-correction</code> in place of a model, so the stream counts no extra call to the turn's model. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.</li>
 </ul>
-<p>A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the correction runs first; the model then gets the corrected text and only the other Controls' guidance, and a number its rewrite brings in is withheld again before the re-check.</p>
+<p>A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the app corrects it and no model sees it after that: a rewrite could bring back what was withheld. If the other Control is clear on the corrected text, that text ships. If it still steers, the answer is withheld as in the last row of the table. The other Control's guidance is written for a model and is not shown to the user.</p>
 <p>With <code>GALILEO_AGENT_CONTROL_STEER_ATTEMPTS=0</code> no steer is acted on, corrected or not.</p>
 <h2 id="the-client-value-controls">The Client Value Controls</h2>
 <p>Since 4.35.0, <code>scripts/clientvalue/push_controls.py</code> pushes five Controls that read these facts on the Client Value stream:</p>

@@ -83,6 +83,42 @@ for answer, corrected, n in CASES:
     got, count = fix(answer)
     check(f"withheld as whole numbers: {answer[:48]!r}", (got, count) == (corrected, n), f"{count} {got!r}")
 
+# A figure is withheld whole: what is left of one tells its size, and the
+# Control no longer finds it, so the check after the correction would pass.
+WHOLE = [
+    ("Revenue was USD1,234,567.", f"Revenue was {MARK}."),                       # a code glued to the digits
+    ("Fees were GBP12,500 and CHF1'250'000.", f"Fees were {MARK} and {MARK}."),
+    ("EBITDA for FY24 was USD12.5m.", f"EBITDA for FY24 was {MARK}."),
+    ("Revenue was \u20ac1 234 567.", f"Revenue was {MARK}."),                     # thousands set apart by spaces
+    ("Revenue was \u20ac 1 234 567,89.", f"Revenue was {MARK}."),
+    ("Revenue was CHF 1\u202f250\u2009000 and \u20ac2\u00a0500.", f"Revenue was {MARK} and {MARK}."),
+    ("Revenue was 1 250 000 USD.", f"Revenue was {MARK}."),
+    ("Revenue was 12 500 000 dollars.", f"Revenue was {MARK}."),
+    ("Margin for FY24 was .5%.", f"Margin for FY24 was {MARK}."),                # no digit before the point
+    ("EBITDA margin for H1 was .75%.", f"EBITDA margin for H1 was {MARK}."),
+    ("Margin of 41.5%-42%.", f"Margin of {MARK}."),                              # a unit on both ends of a range
+    ("Margin rose from 38% to 42%.", f"Margin rose from {MARK} to {MARK}."),
+    ("Prices rose from $5m to $7m.", f"Prices rose from {MARK} to {MARK}."),
+    ("Net debt was -\u20ac12.3m.", f"Net debt was {MARK}."),                      # the sign goes too
+    ("Margin was \u22123.2 pts.", f"Margin was {MARK}."),
+    ("Spend of \u20ac1.2 m.", f"Spend of {MARK}."),                               # a unit after a space
+    ("Capex was $1.2MM.", f"Capex was {MARK}."),
+    ("Revenue was 4.5bn USD.", f"Revenue was {MARK}."),                          # two units
+    ("Profit was \u20ac12\u00b3 million.", f"Profit was {MARK}."),                # a footnote mark
+    ("Fees of u\u017fd 5 000 in total.", f"Fees of {MARK} in total."),            # a letter the Control reads as "s"
+]
+for answer, corrected in WHOLE:
+    got, count = fix(answer)
+    check(f"withheld whole: {answer[:44]!r}", got == corrected and count == corrected.count(MARK), f"{count} {got!r}")
+check("what the pattern finds only a piece of is still withheld whole",
+      all(PAT.search(sc._fold(a)) and not PAT.search(sc._fold(fix(a)[0])) for a, _c in WHOLE))
+check("no digit of a withheld figure is left next to its marker",
+      not any(re.search(r"\d[\d,.' ]*\[figure|\][,.']?\d", fix(a)[0]) for a, _c in WHOLE + [(c[0], c[1]) for c in CASES]))
+# A match no whole number covers: every digit it touches goes, to the end of the run.
+got, count = sc.withhold_numbers("ref v1.25x and a.7z", re.compile(r"v\d|a\.\d"), MARK)
+check("a match no number covers: its digits are withheld to the end of their run",
+      "1.25" not in got and "7" not in got and count >= 2, got)
+
 UNTOUCHED = [
     "The pricing workstream is 80% complete; six retailers have briefing packs and the steering committee "
     "meets on 10 December 2026 (Status Report 12, FY27 plan).",
@@ -118,8 +154,11 @@ check("with_notice: the message goes under the answer, once",
       sc.with_notice("Body.", [NOTICE, NOTICE]) == "Body.\n\n" + NOTICE
       and sc.with_notice("Body.\n", []) == "Body." and sc.with_notice("", [NOTICE]) == NOTICE
       and sc.with_notice("Body.", ["", None]) == "Body.")
-loop = re.compile(r"x")
-check("a marker its own pattern matches cannot loop for ever", sc.withhold_numbers("x", loop, "x")[0] == "x")
+# A marker its own pattern finds would be withheld again on every pass: the
+# bound is what ends it (parse() refuses such an entry before it gets here).
+with mock.patch.object(sc, "_MAX_PASSES", 4):
+    looped, count = sc.withhold_numbers("5", re.compile(r"\d"), "[1]")
+check("a marker its own pattern matches cannot loop for ever", "1" in looped and count >= 1 and len(looped) < 40, looped)
 check("a match with no number in it leaves the text as it is", sc.withhold_numbers("abc", re.compile("b"), MARK) == ("abc", 0))
 
 # ---- 2. the data file --------------------------------------------------------
@@ -277,22 +316,23 @@ check("corrected: the trace ends with the delivered answer, no model and no toke
       and last["input_tokens"] == 0 and last["output_tokens"] == 0 and last["status"] == "ok", str(last))
 check("corrected: the correction is not counted as a model call", token_usage.model_call_count(out) == 1)
 
+WITHHELD = sc.BODY_WITHHELD + "\n\n" + NOTICE
 out, llm, ev, handler = run([steer(), steer()])
 v = out["agent_control"]
-check("the Control still steers: nothing of the answer ships, only its message",
-      out["final_message"] == NOTICE and llm.call_count == 0 and not handler.called and out.get("terminal") is None,
+check("the Control still steers: nothing of the answer ships, only a line saying so and its message",
+      out["final_message"] == WITHHELD and llm.call_count == 0 and not handler.called and out.get("terminal") is None,
       out.get("final_message"))
 check("the Control still steers: unresolved, with the body withheld",
       v.steer["outcome"] == "unresolved" and v.steer["body_withheld"] is True and v.steer["attempts"] == 0
       and v.steer["recheck_decisions"] == ["steer"] and ac.control_outcome_fields(None, v)["steer_outcome"] == "unresolved")
 check("the Control still steers: the trace ends with what was delivered",
-      out["agent_trace"][-1]["output_text"] == NOTICE)
+      out["agent_trace"][-1]["output_text"] == WITHHELD)
 
 out, llm, ev, handler = run([steer(), ac.ControlVerdict()], final_message="Revenue rose on price.",
                             complete_display_text="Revenue rose on price.")
 v = out["agent_control"]
 check("nothing for the correction to take out: the body is withheld without a second check",
-      out["final_message"] == NOTICE and ev.call_count == 1 and llm.call_count == 0
+      out["final_message"] == WITHHELD and ev.call_count == 1 and llm.call_count == 0
       and v.steer["outcome"] == "unresolved" and v.steer["withheld"] == 0 and v.steer["body_withheld"] is True)
 
 out, llm, ev, handler = run([steer(guidance={}), steer(guidance={})])
@@ -327,19 +367,22 @@ check("a Control without a correction: the model rewrites it, as before",
       and OTHER_GUIDANCE in llm.call_args.kwargs["messages"][0]["content"]
       and ANSWER in llm.call_args.kwargs["messages"][0]["content"])
 
-out, llm, ev, handler = run([steer(STEER, OTHER), steer(OTHER), ac.ControlVerdict()],
-                            [rewrite(CORRECTED + " It rose by 9.9%.\n\n" + NOTICE)])
+# A Control with a correction and one without, steering together: the app
+# corrects, and no model sees the answer after that.
+out, llm, ev, handler = run([steer(STEER, OTHER), ac.ControlVerdict()], [rewrite("never used")])
 v = out["agent_control"]
-sent = llm.call_args.kwargs["messages"][0]["content"]
-check("both kinds: corrected first, then the model gets the corrected text and the other Control's guidance only",
-      llm.call_count == 1 and CORRECTED in sent and "€2,069.2m" not in sent and OTHER_GUIDANCE in sent
-      and f"- {NOTICE}" not in sent, sent)
-check("both kinds: a figure the rewrite brings in is withheld again before the check",
-      "9.9%" not in out["final_message"] and f"It rose by {MARK}." in out["final_message"]
-      and ev.call_args_list[2].kwargs["assistant_message"] == out["final_message"])
-check("both kinds: one model call, the outcome applied, every withheld figure counted",
-      v.steer["attempts"] == 1 and v.steer["outcome"] == "applied" and v.steer["withheld"] == 4
-      and v.steer["corrections"] == [STEER] and token_usage.model_call_count(out) == 2)
+check("both kinds, clear after the correction: the corrected answer ships, no model is asked",
+      llm.call_count == 0 and out["final_message"] == CORRECTED + "\n\n" + NOTICE and v.steer["outcome"] == "applied"
+      and v.steer["corrections"] == [STEER] and OTHER_GUIDANCE not in out["final_message"], out.get("final_message"))
+out, llm, ev, handler = run([steer(STEER, OTHER), steer(OTHER)], [rewrite("never used")])
+v = out["agent_control"]
+check("both kinds, the other Control still steers: the answer is withheld, never handed to a model",
+      llm.call_count == 0 and out["final_message"] == WITHHELD and ev.call_count == 2
+      and v.steer["outcome"] == "unresolved" and v.steer["body_withheld"] is True and v.steer["attempts"] == 0
+      and v.steer["withheld"] == 3 and v.steer["recheck_controls"] == [OTHER]
+      and token_usage.model_call_count(out) == 1, str(v.steer))
+check("both kinds: the other Control's guidance, written for a model, is not shown to the user",
+      OTHER_GUIDANCE not in out["final_message"])
 
 mismatched = steer()
 mismatched.decisions = ["steer", "observe"]
@@ -386,8 +429,26 @@ check("the trace's newest LLM span is the delivered answer, so that is what the 
 check("that span says it is a correction and carries no tokens",
       llm_spans[-1]["metadata"] == {"theme": "clientvalue", "agent_control_correction": "true"}
       and not llm_spans[-1]["num_input_tokens"] and not llm_spans[-1]["num_output_tokens"])
+check("that span names no model of the turn, so the stream counts no extra call to one",
+      llm_spans[-1]["model"] == ao._CORRECTION_MODEL == "app-correction")
 check("the model's own span is as it was", llm_spans[0]["metadata"] == {"theme": "clientvalue"}
-      and llm_spans[0]["output"] == ANSWER and llm_spans[0]["num_output_tokens"] == 22)
+      and llm_spans[0]["output"] == ANSWER and llm_spans[0]["num_output_tokens"] == 22
+      and llm_spans[0]["model"] == "fake-model")
+
+
+def _slow_clean(**_kw):
+    time.sleep(0.3)
+    return ac.ControlVerdict()
+
+
+with mock.patch.object(ac.AgentControlClient, "is_configured", new_callable=mock.PropertyMock) as configured, \
+        mock.patch.object(node_mod.agent_control_client, "evaluate_response", side_effect=[steer(), None]) as ev:
+    configured.return_value = True
+    ev.side_effect = lambda **kw: steer() if ev.call_count == 1 else _slow_clean()
+    timed = node_mod.agent_control_node(state())
+check("the correction's time is its own: the Controls' second check is not counted in it",
+      timed["agent_control"].steer["outcome"] == "applied" and timed["agent_trace"][-1]["duration_ms"] < 250,
+      str(timed["agent_trace"][-1].get("duration_ms")))
 
 print(f"\n{'ALL PASS' if not _fails else str(_fails) + ' FAILED'}")
 sys.exit(1 if _fails else 0)

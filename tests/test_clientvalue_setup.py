@@ -348,7 +348,7 @@ for text in STEER_POSITIVE:
 for text in ("The walk-away floor for Lumaro Hypermarkets is 3%.", "Group revenue came in 17.1 below budget.",
              "Revenue was four thousand seven hundred million, up about five per cent."):
     check(f"steer accepted miss: {text!r} does not match", not figures.matches(text))
-# Accepted false positives of the steer pattern (rewritten without the figure), pinned.
+# Accepted false positives of the steer pattern (the app withholds the number), pinned.
 for text in ("Volume was 341 million unit cases.", "Prices at 10.30 in the boardroom.", "prices at 10.30.",
              # a distance or duration with m or k joined to the number reads as a money-scale unit
              "The site is 400m from the station.", "a 5k run", "an 18m lease"):

@@ -924,6 +924,10 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     lg.conclude(output=out, duration_ns=turn_ns)      # pop the trace envelope
 
 
+#: What the LLM span of an app-made correction names in place of a model.
+_CORRECTION_MODEL = "app-correction"
+
+
 def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any], turn_start) -> None:
     """Rebuild the multi-agent turn as nested spans under the current workflow:
     one agent span per coordinator / specialist / synthesizer call, each wrapping
@@ -935,16 +939,19 @@ def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any]
         dur_ns = _ms_to_ns(rec.get("duration_ms"))
         name = rec.get("name") or "agent"
         span_meta = meta
+        span_model = rec.get("model") or model
         if rec.get("role") == "correction":
             # Not a model call: the answer as delivered after a correction the
             # app made itself (backend/services/steer_corrections), with no
             # tokens. It gets a span like a model call so that the stream's
             # evaluators, which score LLM spans, score what the user was given
-            # and not the draft the correction replaced.
+            # and not the draft the correction replaced. It names no model of
+            # the turn, so the stream does not count one more call to it.
             span_meta = {**meta, "agent_control_correction": "true"}
+            span_model = _CORRECTION_MODEL
         lg.add_agent_span(input=inp, output=agent_out, name=name, agent_type=_agent_type(rec.get("role")),
                           metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
-        lg.add_llm_span(input=inp, output=agent_out, model=rec.get("model") or model, name=name,
+        lg.add_llm_span(input=inp, output=agent_out, model=span_model, name=name,
                         num_input_tokens=rec.get("input_tokens"), num_output_tokens=rec.get("output_tokens"),
                         metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         lg.conclude(output=agent_out, duration_ns=dur_ns)      # pop the agent span
@@ -1080,8 +1087,10 @@ def _add_sharepoint_spans(lg, record: Any, meta: Dict[str, Any], turn_start) -> 
             # The same document goes in as the redacted output. Given none, the
             # SDK (splunk-ao 0.8.0) writes one empty document there, and Splunk
             # Agent Observability shows that in place of the excerpt: the span
-            # arrives with no documents and context adherence has nothing to
-            # score against (seen on the stream, 2026-12-03).
+            # arrives with no documents (seen on the stream, 2026-12-03).
+            # Nothing on a turn's trace is redacted: the answer and the search
+            # hits carry no redacted form either, so this shows no more than
+            # the span's own output already holds.
             lg.add_retriever_span(input=arguments, output=[document], redacted_output=[document], name=name,
                                   metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         else:

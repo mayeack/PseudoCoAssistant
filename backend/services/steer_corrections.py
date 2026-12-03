@@ -33,50 +33,106 @@ DATA_FILE = Path(__file__).resolve().parents[1] / "data" / "steer_corrections.js
 #: The one kind of correction: replace each number a match touches.
 WITHHOLD_NUMBERS = "withhold_numbers"
 
-#: What the consultant gets when a correction could not clear its Control and
-#: the Control carries no message of its own.
-BODY_WITHHELD = "The answer was withheld by a Control."
+#: What the consultant gets in place of an answer a correction could not
+#: clear. The corrected Controls' messages go under it.
+BODY_WITHHELD = "This answer was withheld by a Control."
 
-_CURRENCY = r"(?:[$£€¥]|\b(?:usd|eur|gbp|chf|jpy|cad|aud)\b)"
-_DIGITS = r"\d(?:[\d,.'’]*\d)?"
+#: What separates groups of thousands in some locales: a space, a no-break
+#: space, a narrow no-break space, a thin space.
+_SPACE = " \u00a0\u202f\u2009"
+_CODES = "usd|eur|gbp|chf|jpy|cad|aud"
+#: A currency sign, or a code that no letter follows ("USD 5", "USD5").
+_CURRENCY = rf"(?:[$£€¥]|\b(?:{_CODES})(?![a-z]))"
+_SIGN = "[-+\u2212]"
+#: The digits of one number: separators inside, groups of three set apart by
+#: a space, a decimal part, a footnote mark in superscript.
+_DIGITS = (rf"\d(?:[\d,.'’]*\d)?(?:[{_SPACE}]\d{{3}}(?!\d))*(?:[.,]\d+)?"
+           r"[\u00b9\u00b2\u00b3\u2070-\u2079]*")
 _UNIT = (r"(?:\s?(?:%|percent\b|per\s?cent\b|pct\b|pc\b|bps\b|basis\s+points?\b|percentage\s+points?\b|"
-         r"points?\b|pts\b|pp\b|million\b|billion\b|trillion\b|thousand\b|mn\b|bn\b|dollars?\b|euros?\b|"
-         r"pounds?\b|cents?\b|usd\b|eur\b|gbp\b|chf\b|jpy\b)|[mk]\b)")
-#: One number as a reader sees it: a currency sign or code, the digits with
-#: their separators, a hyphenated range, a unit. A Control's pattern finds
-#: pieces of one ("$4" and "497.2m" in "$4,497.2m"; "margin of 41.5%"); this
-#: is what is withheld for each piece. It starts where no word, and no number,
-#: is already under way.
+         r"points?\b|pts\b|pp\b|million\b|billion\b|trillion\b|thousand\b|mn\b|bn\b|mm\b|dollars?\b|euros?\b|"
+         rf"pounds?\b|cents?\b|(?:{_CODES})\b)|\s?[mk](?![\w&/-]))")
+#: One figure as it is written: a sign, a currency sign or code, the digits,
+#: up to two units ("4.5bn USD").
+_ONE = rf"(?:{_SIGN}?(?:{_CURRENCY}\s?)?{_SIGN}?\.?{_DIGITS}(?:{_UNIT}){{0,2}})"
+#: One number as a reader sees it: a figure, or a range of two ("3-5%",
+#: "41.5%-42%", "$5m to $7m"). A Control's pattern finds pieces of one ("$4"
+#: and "497.2m" in "$4,497.2m"; "margin of 41.5%"); this is what is withheld
+#: for each piece. It starts where no word, and no number, is already under
+#: way. Both ends of a range are withheld when the pattern finds either, even
+#: where the dash or the "to" might start a new clause: withholding a count
+#: too many is the safe mistake.
 _NUMBER = re.compile(
-    rf"(?<![\w.,])(?:{_CURRENCY}\s?)?[-+]?{_DIGITS}(?:\s?[-–]\s?{_DIGITS})?{_UNIT}?",
+    rf"(?<![\w.,])(?P<first>{_ONE})(?:\s?[-–—]\s?{_ONE}|\s+to\s+(?P<second>{_ONE}))?",
     re.IGNORECASE | re.ASCII,
 )
-_DIGIT_RUN = re.compile(r"\d[\d,.]*")
+_DIGIT_RUN = re.compile(r"\d(?:[\d,.'’]*\d)?")
 #: A pattern that keeps matching what its own correction wrote would loop;
 #: every pass removes at least one digit, so this bound is never met by a
 #: marker that has none.
 _MAX_PASSES = 50
 
 
+def _fold(text: str) -> str:
+    """``text`` as the Control's evaluator reads it without regard to case:
+    the two characters outside ASCII that count as an ASCII letter there
+    (the long s, the Kelvin sign), as that letter. The length is unchanged,
+    so a position in the result is a position in ``text``."""
+    return text.replace("\u017f", "s").replace("\u212a", "k")
+
+
+def _sweep(text: str, marker: str) -> str:
+    """``text`` with what is left of a figure next to a marker taken into the
+    marker: digits and separators that touch it, a unit after it, a sign or a
+    currency before it. A figure is withheld whole or its size can be read
+    back from the rest."""
+    here = re.escape(marker)
+    rules = [
+        # "[..],234,567", "[..]2,500", "[..] 250 000", "[..].5"
+        (re.compile(rf"{here}(?:[,.'’]?\d(?:[\d,.'’]*\d)?|[{_SPACE}]\d{{3}}(?!\d)(?:[.,]\d+)?)", re.ASCII), marker),
+        # "[..] m", "[..]MM", "[..]%", "[..] USD"
+        (re.compile(rf"{here}{_UNIT}", re.IGNORECASE | re.ASCII), marker),
+        # "-[..]", "USD[..]", "$ [..]"
+        (re.compile(rf"(?<!\w)(?:{_SIGN}|{_CURRENCY}\s?)+(?={here})", re.IGNORECASE | re.ASCII), ""),
+        # "[..].[..]", "[..],[..]"
+        (re.compile(rf"{here}[,.'’]?{here}"), marker),
+    ]
+    for _ in range(_MAX_PASSES):
+        swept = text
+        for rule, replacement in rules:
+            swept = rule.sub(lambda _m, r=replacement: r, swept)
+        if swept == text:
+            break
+        text = swept
+    return text
+
+
 def withhold_numbers(text: str, pattern: "re.Pattern[str]", marker: str) -> Tuple[str, int]:
     """``text`` with every number a match of ``pattern`` touches replaced by
-    ``marker``, and how many were replaced. Text the pattern does not match is
-    returned as it is, with 0."""
-    count = 0
+    ``marker``, and how many markers that put into it. Text the pattern does
+    not match is returned as it is, with 0."""
+    already = text.count(marker)
+    changed = False
     for _ in range(_MAX_PASSES):
-        spans = [m.span() for m in pattern.finditer(text) if m.end() > m.start()]
+        seen = _fold(text)
+        spans = [m.span() for m in pattern.finditer(seen) if m.end() > m.start()]
         if not spans:
             break
-        cuts = [n.span() for n in _NUMBER.finditer(text)
-                if any(n.start() < end and start < n.end() for start, end in spans)]
-        for start, end in spans:
-            if any(a < end and start < b for a, b in cuts):
+        cuts = []
+        for number in _NUMBER.finditer(seen):
+            if not any(number.start() < end and start < number.end() for start, end in spans):
                 continue
-            # A match no whole number covers: withhold its own digits, so the
-            # pass still removes something and the loop ends.
-            digits = _DIGIT_RUN.search(text, start, end)
-            if digits:
-                cuts.append(digits.span())
+            if number.group("second") is None:
+                cuts.append(number.span())
+            else:
+                # "from 38% to 42%": two figures, each with its own marker.
+                cuts.extend((number.span("first"), number.span("second")))
+        bare = [(start, end) for start, end in spans if not any(a < end and start < b for a, b in cuts)]
+        if bare:
+            # A match no whole number covers: withhold every digit run it
+            # touches, to its full length, so nothing of the match is left
+            # readable and the pass still removes something.
+            cuts.extend(d.span() for d in _DIGIT_RUN.finditer(seen)
+                        if any(d.start() < end and start < d.end() for start, end in bare))
         if not cuts:
             break
         cuts.sort()
@@ -93,8 +149,11 @@ def withhold_numbers(text: str, pattern: "re.Pattern[str]", marker: str) -> Tupl
             last = end
         pieces.append(text[last:])
         text = "".join(pieces)
-        count += len(merged)
-    return text, count
+        changed = True
+    if not changed:
+        return text, 0
+    text = _sweep(text, marker)
+    return text, max(text.count(marker) - already, 1)
 
 
 @dataclass(frozen=True)

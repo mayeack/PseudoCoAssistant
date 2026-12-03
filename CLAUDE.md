@@ -526,14 +526,18 @@ the Control outcome as five flat fields:
   the definition the Control is pushed from, never edited by hand. For a
   listed Control the response-stage node withholds every number the
   Control's pattern finds, puts the Control's message under the answer, and
-  re-checks. If the Control still steers, only the message is delivered:
-  never fall back to delivering the answer. The message of such a Control is
-  read by the user, so it holds no number. The correction is an
+  re-checks. A figure is withheld whole (sign, currency, digit groups, units,
+  both ends of a range): what is left of one tells its size and passes the
+  re-check, so extend `_NUMBER` and `_sweep` with a test for any new written
+  form. If any Control still steers, only `BODY_WITHHELD` and the message
+  are delivered: never fall back to delivering the answer. The message of
+  such a Control is read by the user, so it holds no number. The correction is an
   `agent_trace` record with role `correction` and no tokens;
   `model_call_count` leaves it out, and the trace gets a span from it so
   evaluators score the delivered answer. A Control not in the file is
-  rewritten by the model as before; do not send a corrected Control to the
-  model.
+  rewritten by the model as before. An answer the app corrected is never
+  sent to a model, even when a second steer Control still steers: a rewrite
+  could bring back what was withheld.
 - **A missing fact fails open.** Set every fact a Control reads on every turn,
   with an explicit value such as `none`.
 - **A Control's refusal message is opt-in per theme**

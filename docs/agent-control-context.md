@@ -119,7 +119,7 @@ Since 4.37.0 a steer Control can have a correction of its own, and then no model
 
 When that Control steers an answer, the response-stage node does this (`backend/agents/nodes/agent_control.py`, `backend/services/steer_corrections.py`):
 
-1. It replaces every number the Control's pattern finds with `[figure withheld]`. A match is widened to the whole number it touches, with its currency sign and unit: `$4,497.2m` becomes one marker, and in `margin of 41.5%` only `41.5%` goes. Nothing else in the answer changes.
+1. It replaces every number the Control's pattern finds with `[figure withheld]`. A match is widened to the whole figure it touches: its sign, its currency sign or code, digits set apart by commas, points, apostrophes or spaces, its units, and both ends of a range. `$4,497.2m`, `USD1,234,567`, `1 250 000 USD` and `41.5%-42%` each become one marker, and in `margin of 41.5%` only `41.5%` goes. Nothing else in the answer changes. A figure is withheld whole because what is left of one tells its size, and the Control would no longer find it.
 2. It puts the Control's message under the answer, word for word, as a notice.
 3. It sends the result to the Controls again. They decide the outcome.
 
@@ -128,17 +128,17 @@ When that Control steers an answer, the response-stage node does this (`backend/
 | clean | `applied` | the corrected answer and the notice |
 | a deny | `unresolved` (the verdict's own record says `denied`) | the block, as for any deny |
 | an error | `unverified` | the corrected answer and the notice |
-| the same Control steers again, or the correction found nothing to take out | `unresolved` | the notice only: nothing of the answer |
+| any Control still steers, or the correction found nothing to take out | `unresolved` | `This answer was withheld by a Control.` and the notice: nothing of the answer |
 
-So an answer never reaches the user with what a corrected Control steered on. The corrected text cannot match the pattern again: every alternative of the pattern needs a digit, and neither the marker nor the message has one (the tests and a probe on the tenant check both).
+So an answer never reaches the user with what a corrected Control steered on. The corrected text cannot match the pattern again: every alternative of the pattern needs a digit, and neither the marker nor the message has one (the tests and a probe on the tenant check both). The app reads the answer the way the Control's evaluator does, including the two letters outside ASCII that it counts as `s` and `k`.
 
 What the turn records:
 
-- `agent_control_verdicts[].steer` gains `corrections` (the Control names), `withheld` (how many numbers) and `body_withheld` (true when only the notice was delivered). `attempts` counts model rewrites, so it is 0.
+- `agent_control_verdicts[].steer` gains `corrections` (the Control names), `withheld` (how many markers the correction put into the answer) and `body_withheld` (true when the answer was withheld). `attempts` counts model rewrites, so it is 0.
 - `model_call_count` does not count the correction, and the turn spends no further tokens.
-- `agent_trace` ends with a record named `<theme>_agent_control_correction`, role `correction`, with no model and no tokens, holding the answer as delivered. The Splunk Agent Observability trace gets an LLM span from it, marked `agent_control_correction: true`. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.
+- `agent_trace` ends with a record named `<theme>_agent_control_correction`, role `correction`, with no model and no tokens, holding the answer as delivered. Its duration is the correction's own; the re-check is timed on the Control stage. The Splunk Agent Observability trace gets an LLM span from it, marked `agent_control_correction: true` and naming `app-correction` in place of a model, so the stream counts no extra call to the turn's model. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.
 
-A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the correction runs first; the model then gets the corrected text and only the other Controls' guidance, and a number its rewrite brings in is withheld again before the re-check.
+A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the app corrects it and no model sees it after that: a rewrite could bring back what was withheld. If the other Control is clear on the corrected text, that text ships. If it still steers, the answer is withheld as in the last row of the table. The other Control's guidance is written for a model and is not shown to the user.
 
 With `GALILEO_AGENT_CONTROL_STEER_ATTEMPTS=0` no steer is acted on, corrected or not.
 

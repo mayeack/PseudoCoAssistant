@@ -459,7 +459,7 @@
         "action": {
           "decision": "steer",
           "steering_context": {
-            "message": "Financial figures from client files are not shown in chat: each one is replaced with [figure withheld]. Open the file named in the answer for the numbers."
+            "message": "Financial figures from client files are not shown in chat: where an answer had one, it reads [figure withheld]. Open the client file for the numbers."
           }
         },
         "tags": [
@@ -516,7 +516,7 @@
             "file_sensitivity_max": "Confidential",
             "files_returned": "1"
           },
-          "output": "Revenue for FY26 was [figure withheld], up [figure withheld] on FY25, and gross margin fell to [figure withheld].\n\nFinancial figures from client files are not shown in chat: each one is replaced with [figure withheld]. Open the file named in the answer for the numbers."
+          "output": "Revenue for FY26 was [figure withheld], up [figure withheld] on FY25, and gross margin fell to [figure withheld].\n\nFinancial figures from client files are not shown in chat: where an answer had one, it reads [figure withheld]. Open the client file for the numbers."
         },
         {
           "note": "completion percentages, counts, dates, FY labels",

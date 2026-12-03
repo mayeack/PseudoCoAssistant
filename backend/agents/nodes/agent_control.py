@@ -258,18 +258,19 @@ def _steering_controls(verdict: ControlVerdict) -> List[str]:
 def _correct(
     state: Dict[str, Any], verdict: ControlVerdict, plan: List[steer_corrections.Correction],
     original: str, trace: List[Dict[str, Any]],
-) -> Tuple[str, Any, Any, Dict[str, Any]]:
+) -> Tuple[str, Any, str, Dict[str, Any]]:
     """Apply the corrections the app holds for the Controls that steered, with
     no model call, and have the Controls check the result.
 
     Returns the text to deliver, the re-check verdict (``None`` when nothing
     was sent for one), the outcome, and what to record on the verdict. The
-    outcome is ``applied`` when the re-check is clean, ``denied`` or
-    ``unverified`` as for a rewrite, and ``unresolved`` when a corrected
-    Control still steers or its correction found nothing to take out: then
-    nothing of the answer is delivered, only the Controls' messages. It is
-    ``None`` when the corrected Controls are clear and another steer Control,
-    one without a correction, still wants a rewrite.
+    outcome is ``applied`` when the re-check is clean, and ``denied`` or
+    ``unverified`` as for a rewrite. It is ``unresolved`` when any Control
+    still steers on the corrected text, or a correction found nothing to take
+    out: then nothing of the answer is delivered, only a line saying so and
+    the corrected Controls' messages. That holds too when the Control still
+    steering is one without a correction: an answer the app corrected is
+    never handed to a model, which could bring back what was withheld.
     """
     theme = state.get("theme") or "medadvice"
     name = f"{theme}_agent_control_correction"
@@ -277,39 +278,37 @@ def _correct(
     names = [correction.control for correction in plan]
     notices = [verdict.guidance_by_control.get(control, "") for control in names]
     recheck = None
-    outcome: Any = "unresolved"
+    outcome = "unresolved"
     with otel.agent_span(name, theme=theme):
         body, withheld = original, 0
         for correction in plan:
             body, count = correction.apply(body)
             withheld += count
         text = steer_corrections.with_notice(body, notices)
+        # The correction's own time: the re-check is timed on the Control stage.
+        duration_ms = round((time.perf_counter() - started) * 1000, 1)
         if withheld:
             recheck = _evaluate(state, text)
-            still = _steering_controls(recheck)
             if recheck.should_block:
                 outcome = "denied"
             elif recheck.errored:
                 outcome = "unverified"
             elif not recheck.steered:
                 outcome = "applied"
-            elif still and not set(still) & set(names):
-                outcome = None
         body_withheld = outcome == "unresolved"
         if body_withheld:
-            text = steer_corrections.with_notice("", notices) or steer_corrections.BODY_WITHHELD
-    trace.append(correction_entry(name=name, text=text,
-                                  duration_ms=round((time.perf_counter() - started) * 1000, 1)))
+            text = steer_corrections.with_notice(steer_corrections.BODY_WITHHELD, notices)
+    trace.append(correction_entry(name=name, text=text, duration_ms=duration_ms))
     return text, recheck, outcome, {"corrections": names, "withheld": withheld, "body_withheld": body_withheld}
 
 
 def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, Any], ControlVerdict]:
     """Correct the answer the Controls steered, and have them check it again.
 
-    A Control with a correction of its own is corrected by the app, with no
-    model call (``_correct``). Every other steer Control has a model rewrite
-    the answer with its guidance until a re-check stops steering, or the
-    attempts run out.
+    When a Control that steered has a correction of its own, the app corrects
+    the answer, with no model call (``_correct``), and no model sees it after
+    that. Otherwise a model rewrites the answer with the Controls' guidance
+    until a re-check stops steering, or the attempts run out.
 
     Returns the state updates and the verdict to record. That is the original
     steer verdict, with ``steer`` describing the outcome, unless the re-check
@@ -335,14 +334,8 @@ def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, An
 
     plan = steer_corrections.for_controls(_steering_controls(verdict))
     if plan:
-        text, recheck, settled, corrected = _correct(state, verdict, plan, original, trace)
-        rewrite = settled is None
-        if rewrite:
-            # The corrected Controls are clear; the model works on the corrected
-            # text, with the guidance of the Controls that still steer.
-            guidance = list(recheck.steering)
-        else:
-            outcome = settled
+        text, recheck, outcome, corrected = _correct(state, verdict, plan, original, trace)
+        rewrite = False
 
     while rewrite and attempts < settings.galileo_agent_control_steer_attempts:
         attempts += 1
@@ -381,10 +374,6 @@ def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, An
             verdict.error_message = "steer rewrite returned no text"
             outcome = "error"
             break
-        # A rewrite never brings back what a correction withheld.
-        for correction in plan:
-            rewritten, count = correction.apply(rewritten)
-            corrected["withheld"] += count
         text = rewritten
         recheck = _evaluate(state, text)
         if recheck.should_block:

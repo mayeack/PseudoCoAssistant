@@ -60,8 +60,8 @@ MESSAGES = {
     # The app corrects this steer itself (backend/services/steer_corrections.py):
     # it replaces each figure with the marker and shows this message under the
     # answer, word for word. It must hold nothing the steer pattern matches.
-    STEER_FIGURES: (f"Financial figures from client files are not shown in chat: each one is replaced with "
-                    f"{FIGURE_MARKER}. Open the file named in the answer for the numbers."),
+    STEER_FIGURES: (f"Financial figures from client files are not shown in chat: where an answer had one, it reads "
+                    f"{FIGURE_MARKER}. Open the client file for the numbers."),
 }
 
 DESCRIPTIONS = {

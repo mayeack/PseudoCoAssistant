@@ -159,7 +159,7 @@ The Splunk Agent Observability trace metadata gains `tools_used` and `file_sensi
 
 - **OTel:** one `execute_tool` span per SharePoint call (`pseudoco-assistant.agent_surface` `sharepoint`).
 - **Splunk Agent Observability:** one span per call on the turn's trace, in call order. A read is a retriever span whose document is the excerpt the model got, with the file's name, type, label and site as metadata, so context adherence can score the answer against it. The excerpt is sent as the span's redacted output too: without one the SDK writes an empty document there, and the stream shows that in place of the excerpt. A search or a listing is a tool span. A refused call has status 403. The chat event's `sharepoint_calls` record carries them, so a turn blocked at the response stage keeps them too.
-- One LLM span per model call, as before. A steered answer adds one more, with no tokens: the answer as delivered after the app's own correction (since 4.37.0), so the evaluators score that and not the draft.
+- One LLM span per model call, as before. A steered answer adds one more, with no tokens: the answer as delivered after the app's own correction (since 4.37.0), so the evaluators score that and not the draft. That span names `app-correction` in place of a model.
 
 ## Token efficiency
 
