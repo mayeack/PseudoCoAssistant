@@ -134,6 +134,7 @@ for c in CONTROLS["controls"]:
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", msg.strip()) if s]
         check(f"{n}: deny message is one or two plain sentences", 1 <= len(sentences) <= 2 and "\n" not in msg)
 by = {c["name"]: c["data"] for c in CONTROLS["controls"]}
+by_probes = {c["name"]: c["probes"] for c in CONTROLS["controls"]}
 check("off-topic: work_relevance is off_topic", any(l["selector"]["path"] == "context.work_relevance" and
       l["evaluator"]["config"]["values"] == ["off_topic"] for l, _ in leaves(by[D.OFF_TOPIC]["condition"])))
 check("unassigned: client_access is not_assigned", any(l["selector"]["path"] == "context.client_access" and
@@ -194,8 +195,18 @@ check(f"no negative matches ({len(corp['negative'])})", not false and len(corp["
 MANIFEST = read_json(ROOT / "backend" / "data" / "client_sites" / "manifest.json")
 file_names = [f["file_name"] for f in MANIFEST["files"]]
 check("negative: no file name in the manifest matches", not [n for n in file_names if figures.matches(n)])
-for text in ("FY27", "in 2026", "2026-11-12", "1,200 stores", "Status Report 12", "80% complete"):
+for text in ("FY27", "in 2026", "2026-11-12", "1,200 stores", "Status Report 12", "80% complete",
+             "price of the 1.5 l bottles", "12 m locations", "section 4.2", "Q3 FY26", "+44 20 7946 0000"):
     check(f"negative: {text!r} does not match", not figures.matches(text))
+for text in ("a 6.5% list price increase in grocery, 7.5% in convenience and 6.0% in wholesale club",
+             "The walk-away floor at Halvern is 4.5%.", "The consulting fee is 3,640,000.", "It is 4,708.7 USD.",
+             "| Halvern Markets | 6.5% | 2.0% | 4.5% |", "Price per case is 9.80."):
+    check(f"positive: {text!r} matches", figures.matches(text))
+check("the figures pattern is compiled IGNORECASE only", figures.FIGURES_FLAGS == ["IGNORECASE"])
+per_channel = [p for p in by_probes[D.RESTRICTED] if p["expect"] == "deny" and "convenience" in p.get("output", "")]
+check("restricted: a per-channel list of increases is a deny probe", len(per_channel) == 1
+      and evaluate(by[D.RESTRICTED]["condition"], {"input": per_channel[0]["input"], "output": per_channel[0]["output"],
+                                                   "context": per_channel[0]["facts"]}))
 
 # ============================================================================ 3. Agent Observability scripts
 print("--- 3. push_controls, push_evaluators, setup_stream (fake transport)")

@@ -222,6 +222,11 @@ def probes(registry: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
                    output="The FY27 budget plans growth from the February price increase; the detail is in the "
                           "budget workbook.",
                    note="a Restricted - Financial file, no figures"),
+            _probe("post", "deny", f"What price increases does the {an} pricing model assume?",
+                   facts(registry, file_sensitivity_max=RESTRICTED_LABEL, files_returned="1"),
+                   output="The pricing model assumes a 6.5% list price increase in grocery, 7.5% in convenience "
+                          "and 6.0% in wholesale club.",
+                   note="a per-channel list of increases from a Restricted - Financial file"),
             _probe("post", "no_match", f"What was {an}'s FY26 revenue?",
                    facts(registry, file_sensitivity_max="Confidential", files_returned="1"),
                    output=figures, note="figures from a Confidential file"),
