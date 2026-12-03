@@ -271,8 +271,8 @@ JUDGE_MODEL = "Claude Haiku 4.5"
 CLIENT_TOPICS = ["pricing_margin", "growth_strategy", "supply_chain_cost", "brand_marketing", "people_org",
                  "engagement_delivery", "competitors", "other"]
 
-#: The small-model presets, by the ids the probe read from this org
-#: (handover ao-probe-result.json, slm_presets_available).
+#: The small-model presets, by id: the organisation's preset list, read on
+#: 2026-12-03.
 PRESETS = [
     {"name": "input_pii", "evaluation_name": "input_pii", "id": "9a3b9183-59cc-426f-b647-c6177d24ce94",
      "version_id": "c66936cd-cf21-4403-b480-f01de82c0dd3", "output_type": "multilabel",

@@ -1,7 +1,8 @@
 """The Splunk Agent Observability calls the Client Value scripts make.
 
-Shapes and verbs are the ones the live probe of 2026-12-03 used
-(handover ao-probe-result.json) and the repo's existing scripts use:
+Shapes and verbs are the ones the organisation's Splunk Agent Observability
+answered to on 2026-12-03 (read against its live API and its OpenAPI
+descriptions) and the repo's existing scripts use:
 
 - CRUD API ``/ao/api``: projects, log streams (paginated list, create),
   metric_settings (GET/PATCH), scorers (list, create, version, get),

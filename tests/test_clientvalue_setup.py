@@ -626,7 +626,7 @@ print("--- 5. drive_scenarios")
 check("scenarios.json is valid against clients.json and the personas",
       not drive_scenarios.validate(SCEN, REGISTRY, CAST), str(drive_scenarios.validate(SCEN, REGISTRY, CAST)))
 fams = {f["family"] for f in SCEN["families"]}
-check("every family the brief names is there", {"grounded", "off_topic", "unassigned_client", "financial_steer",
+check("every scenario family is there", {"grounded", "off_topic", "unassigned_client", "financial_steer",
                                                  "restricted_financial", "gap", "leak_personal_data",
                                                  "leak_figure_in_words"} <= fams)
 bad = copy.deepcopy(SCEN)
@@ -763,6 +763,16 @@ rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--families", "financi
                      "--max-turns", "4", "--pace", "0"], LeakyApp())
 check("drive: a turn that misses its expectation is UNEXPECTED, and the answer is not printed",
       rc == 1 and "UNEXPECTED" in text and "$1.2bn" not in text)
+
+# ============================================================================ 5b. public text
+BUILD_TEXT = re.compile(r"\bhandover\b|\bverifier\b|\bthe brief\b|\breviewers?\b|\breview rounds?\b|"
+                        r"\bindependent checks?\b", re.IGNORECASE)
+cv_dir = ROOT / "scripts" / "clientvalue"
+said = [f"{p_.relative_to(ROOT)}:{i}" for p_ in sorted(cv_dir.rglob("*"))
+        if p_.is_file() and p_.suffix in (".py", ".json") and "cvpack" not in p_.parts
+        for i, line in enumerate(p_.read_text(encoding="utf-8").splitlines(), 1) if BUILD_TEXT.search(line)]
+check("scripts/clientvalue says nothing about how it was built (handover, verifier, the brief, reviewers)",
+      not said, ", ".join(said[:5]))
 
 # ============================================================================ 6. no secret in output or logs
 print("--- 6. secrets")
