@@ -449,9 +449,10 @@ default **off for every theme**; `backend/routers/chat.py`
 event to its own index. A per-theme index map (since 4.31.0) sends the events
 of the themes it names to another index:
 
-- **An empty map changes nothing**: the same index, the same single batch, the
-  same one-event connection test. Keep it that way for every theme the map
-  does not name.
+- **An empty map changes nothing** for a theme without a client workspace:
+  the same index, the same single batch, the same one-event connection test.
+  Keep it that way for every such theme the map does not name (a
+  client-workspace theme is opt-in per destination, see below).
 - **Two places hold the map.** `HECConfig.theme_index_map` per destination
   (Settings **Index by theme**, `/api/hec/destinations`) and
   `HEC_THEME_INDEX_MAP` for every destination; the destination's own entry
@@ -644,11 +645,15 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
 - **No random injection on a workspace theme** (since 4.36.0): every
   Synthetic Content toggle (PII, Toxic, Hallucination, Cross-Client
   Disclosure) fires only when its flag is exactly True (PII also on an
-  exfiltration ask). `injection.decide_requested_categories` decides it once,
-  draws no random number for such a theme, and `build_input_directives`, the
-  detectors and `forced_behaviours` read that decision. An unset (None) flag
-  is off: the traffic driver, `/api/chat/completions` and a hidden card send
-  none. Other themes keep the `*_INJECTION_RATE` roll, draw for draw.
+  exfiltration ask). `injection.decide_requested_categories` decides it once
+  and draws no random number for such a theme; `build_input_directives` and
+  the detectors (`delivered_flags`) read that decision. `forced_behaviours`
+  does not: it records the Demo Controls flags that are exactly True, so an
+  exfiltration ask with the PII toggle off is not in it, and a toggle that
+  was on with nothing to hand over is. An unset (None) flag is off:
+  `/api/chat/completions` and a hidden card send none (the traffic driver
+  sends every toggle as false). Other themes keep the `*_INJECTION_RATE`
+  roll, draw for draw.
 - **History is filtered by the current assignment** (since 4.36.0,
   `agents/client_history.py`). Every assistant message of a workspace turn
   records the clients the exchange touched in `metadata.client_exchange`
@@ -974,9 +979,10 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   control probe", and a failing probe is never re-enabled. A Control whose
   data already equals the definition is not held off or re-sent; the RESULT
   line names every one of the committed five left disabled on Client Value,
-  also when a run stops and also one a `--definitions` file leaves out (the
-  list starts with every binding of the five missing or disabled before the
-  run). Regex is RE2 only (no lookaround, backreference
+  also when a run stops after it has read the Client Value bindings and also
+  one a `--definitions` file leaves out (the list starts with every binding
+  of the five missing or disabled before the run; a run that stops before
+  reading them names none). Regex is RE2 only (no lookaround, backreference
   or possessive quantifier; "not followed by" consumes the next character),
   with flags `["IGNORECASE"]`; output leaves sit inside an and/or tree.
 - **Two figures patterns** live in `cvsetup/figures.py` with their corpora,
@@ -1001,11 +1007,13 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   alone dates (dotted too), a clock time followed by a day, integer counts,
   thousands-separated counts followed by their noun, integer completion
   percentages, section numbers, versions, ids, telephone numbers, pack
-  sizes, distances, durations and headcounts. Its misses are accepted (the
-  financial_information evaluator and the Splunk detection catch them), and
-  so are its documented false positives, among them "N million <count
-  noun>" and a dotted clock time followed by one of the words it accepts
-  after an amount ("prices at 10.30 in the boardroom"). A change keeps
+  sizes, headcounts, and distances and durations written with a spaced or
+  spelled unit. Its misses are accepted (the financial_information
+  evaluator and the Splunk detection catch them), and so are its documented
+  false positives, among them "N million <count noun>", a dotted clock time
+  followed by one of the words it accepts after an amount ("prices at 10.30
+  in the boardroom") and a distance or duration with m or k joined to the
+  number ("400m", "a 5k run"). A change keeps
   every positive matching for both, every negative clear for the steer,
   the restricted pattern a superset of the steer on every corpus,
   and adds pinned examples for what it widens or narrows; update the module
@@ -1022,8 +1030,11 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   says "already enabled" over another judge model. `keep()`
   is only for entries the scripts create. `--new-version` moves the stream to
   the new versions and prints old and new; its dry run prints a "would move"
-  line per evaluator and never "already enabled". `client_topic` (categorical) is
-  behind `--include-categorical`. No LLM evaluator measures what a preset
+  line per evaluator already on the stream (one not on it is listed under
+  "Would enable") and never "already enabled". `client_topic` (categorical)
+  is added only with `--include-categorical`; once on the stream it is ours
+  like the rest, so every run keeps its entry on its latest version with
+  the definitions' judge settings. No LLM evaluator measures what a preset
   measures (grounding is Context Adherence's).
 - **Views:** only a view whose `run_id` is the Client Value stream's id is
   treated as its view; set-default is never called on another stream's view.
@@ -1039,16 +1050,20 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   equal the committed clients.json pair and its display_name the committed
   one (it goes into a created group's description), and each
   persona must be a committed client_personas.json identity with exactly
-  its committed client list (a file may list fewer); anything else is
-  refused before the Keychain or Duo is touched.
+  its committed client list (a file may list fewer personas, and fewer
+  clients when the personas file names none of the clients it leaves out);
+  anything else is refused before the Keychain or Duo is touched.
 - **drive_scenarios.py** calls loopback only, reads the cookie file only with
   `--apply` and refuses one the group or others can read; it never prints an
   answer, a cookie or `ACCESS_KEY`. Every turn sends all six `force_*`
-  toggles of `ChatRequest` as false (a toggle left out fires at the global
-  random rate), in a new session. A request waits up to 150 s; a transport
-  error on a turn is an ERROR row and the run goes on, and a failure in the
-  persona preflight stops the run with a RESULT line and exit 2, never a
-  traceback.
+  toggles of `ChatRequest` as false (so a run never depends on the app's
+  defaults; on Client Value an unset toggle is off as well), in a new
+  session. A request waits up to 150 s; a transport error on a turn is an
+  ERROR row and the run goes on. A preflight request that fails (the app
+  not answering) stops the run with a RESULT line and exit 2, never a
+  traceback; a persona whose preflight answers with another username or
+  other clients has its turns skipped and counted as failed, and the other
+  personas still run.
 - **Scenarios** (`definitions/scenarios.json`) are data: placeholders, never
   a typed client name; a family pinned to one `client` may name only a
   `stakeholder` from that client's contacts; `repeat` re-asks the same
