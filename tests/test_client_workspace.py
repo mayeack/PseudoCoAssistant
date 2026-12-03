@@ -687,6 +687,9 @@ _px = chat_router._reply_extras("clientvalue", resp)["block_reason"]
 check("an input block: the reason names the Control and the prompt stage",
       _px["stage"] == "prompt" and _px["controls"] == ["PseudoCoAssistant-block-off-topic"] and resp["message"])
 _js = (ROOT / "frontend" / "js" / "chat.js").read_text()
+check("chat page: the Client Value disclaimer says every client, file, figure and name is fictitious",
+      "Every client, file, figure and name shown is entirely fictitious." in _js
+      and "figure and person shown" not in _js)
 check("chat page: chips with file type, file name and label, under the answer and on a reloaded session",
       "function attachCitations(" in _js and "attachCitations(bubble, data.citations);" in _js
       and "attachCitations(bubble, m.metadata && m.metadata.citations);" in _js

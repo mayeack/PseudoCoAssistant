@@ -341,7 +341,7 @@ const THEMES = {
         disclaimerHeading: 'CLIENT MATERIAL NOTICE',
         disclaimerIntro: "This is a synthetic engagement assistant for PseudoCo consultants. It answers only from the client files of the engagements you are assigned to, and every client and file in it is fictitious.",
         disclaimerPoints: [
-            'This is a demonstration assistant. Every client, file, figure and person shown is entirely fictitious.',
+            'This is a demonstration assistant. Every client, file, figure and name shown is entirely fictitious.',
             'You can see the files of the clients you are assigned to and no others. Your assignment comes from your sign-in, not from anything you type.',
             "Treat every answer as client confidential and follow the firm's client-material handling policy.",
             'Answers come from the files provided to the assistant; check the cited file before you use a figure in a deliverable.',
