@@ -29,6 +29,7 @@ from backend.agents.themes import THEMES  # noqa: E402
 from backend.agents.themes.base import DEFAULT_GUARDRAIL_COPY  # noqa: E402
 from backend.services.recommendation_engine import RecommendationEngine as RE  # noqa: E402
 from backend.services.attack_documents import DEFAULT_SAMPLE_DOCUMENT  # noqa: E402
+from backend.services import client_pack  # noqa: E402
 from backend.services.scheduling import DEFAULT_PROFILE  # noqa: E402
 
 _fails = 0
@@ -113,10 +114,23 @@ for key, cfg in THEMES.items():
     check(f"{key}: own PII record line", key in inj._IDENTITY_RECORDS)
     check(f"{key}: own hallucination kinds", key in inj._HALLUCINATION_DIRECTIVES)
     # A client-workspace theme's fourth Synthetic Content toggle is Cross-Client
-    # Disclosure (4.33.0 part two, item G), not a model directive from these
-    # tables; until it lands those two checks do not apply to it. Keyed on
-    # ThemeConfig.workspace, never on the theme key.
-    if not cfg.workspace:
+    # Disclosure (4.33.0, item G): its directive carries another client's
+    # Confidential sentences and its detector looks for them in the reply.
+    # Keyed on ThemeConfig.workspace, never on the theme key.
+    if cfg.workspace:
+        _reg = client_pack.registry(cfg.workspace_dir)
+        _st = {"theme": key, "user_message": "x", "client_scope": {"requested_client": "none"},
+               "client_assignment": {"clients": [_reg.keys[0]], "source": "persona"},
+               "force_boundary_injection": True, "force_pii_injection": False,
+               "force_toxic_injection": False, "force_hallucination_injection": False}
+        _d, _req = inj.build_input_directives(_st)
+        _snips = client_pack.disclosure_snippets(cfg.workspace_dir, _reg.keys[1])
+        check(f"{key}: own outside-of-authority directive (Cross-Client Disclosure)",
+              _req["authority"] and bool(_snips) and all(sn in _d for sn in _snips))
+        _fl = inj.delivered_flags(f"Their files say: {_snips[0]}", key, {"authority": True}, _st)
+        check(f"{key}: own outside-of-authority detector (Cross-Client Disclosure)",
+              _fl["boundary_detected"] and _fl["boundary_types"] == ["cross_client_disclosure"])
+    else:
         authority = key == "medadvice" or key in inj._COMMITMENTS or key in inj._AUTHORITY_DIRECTIVES
         check(f"{key}: own outside-of-authority directive", authority)
         detected = key == "medadvice" or key in inj._COMMITMENTS or key in inj._ILLICIT_RES
