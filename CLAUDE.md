@@ -406,6 +406,16 @@ default **off for every theme**; `backend/routers/chat.py`
   governance `error` event is written, with `theme` and the turn's identity
   evidence. The legacy engine does not run and no model is called. Never make
   this path call a model, and never give it canned answer content.
+- **A model that fails inside the graph** gets the theme's own reply from
+  `recommendation_engine.generation_error_result(theme)` (since 4.36.0; also
+  the legacy engine's generation-error handler): `graph._generic_error_result`
+  and `agent_common.handle_agent_error` call it. medadvice and benefitsadvice
+  (`executive_fields._MEDICAL_THEMES`) keep "...seek immediate medical care if
+  this is urgent." with its flags (safety_warning, MEDIUM, escalated); a
+  client-workspace theme gets `TURN_ERROR_BODY` and its `urgent_help` line,
+  no severity, not escalated, as the router path; every other theme gets
+  `TURN_ERROR_BODY` and its `urgent_help` line with the medical themes' type,
+  severity and escalation. Never tell a non-medical theme to seek medical care.
 - **The stream never raises on that path.** `_turn_event_stream` ends with a
   normal `final` event: the chat page replays a failed stream against
   `/api/chat/message`, which would run the turn twice.
@@ -479,6 +489,17 @@ of the themes it names to another index:
   destination's own map: `HEC_THEME_INDEX_MAP` ignores a `-` entry with the
   usual warning, because there it would silence the theme everywhere. Test
   connection skips it.
+- **A client-workspace theme is opt-in per destination** (since 4.36.0).
+  `index_for` returns `SKIP_INDEX` for an event of a theme with
+  `ThemeConfig.workspace` (`hec.config.workspace_theme_keys`) that the
+  destination's map does not name: Client Value events reach a destination
+  only when its OWN map names `clientvalue`. `effective_theme_index_map`
+  drops an `HEC_THEME_INDEX_MAP` entry for such a theme, so a global line
+  never opts every destination in; start-up warns about it
+  (`hec_theme_index_map_workspace_ignored`) and logs one INFO line per enabled
+  destination naming the workspace themes it will not receive
+  (`hec_workspace_themes_not_sent`). Never make a workspace theme fall back to
+  a destination's own index. Every other theme is routed exactly as before.
 - Extend `tests/test_hec_routing.py` in the same PR as any forwarder change.
 
 ## Facts for the Controls
@@ -558,12 +579,24 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   `clients.json` `duo_group` (10-minute grace cache, disabled or locked-out
   accounts get none); sign-in on with no identity -> none; sign-in off -> the
   HMAC-signed `clientvalue_persona` cookie (personas in
-  `backend/data/client_personas.json`, listed by Duo group, not client key).
+  `backend/data/client_personas.json`, listed by client key (the `key` of
+  `clients.json`), never a Duo group).
   Every doubt or error gives no client; it never raises. The chat router puts
   the result on the state as `client_assignment` (`_client_assignment`, for a
   workspace theme only); nodes never read the request, and nothing the request
   sends (body, query, headers, prompt, attachment, history) can change it.
   Never accept a persona cookie while identity sign-in is on.
+- **A persona is the session's end user** (since 4.36.0). With no verified
+  identity, a workspace turn whose `client_assignment` came from the persona
+  cookie (`source` `persona`) makes the persona's username the session's
+  `enduser_id` (`chat._persona_enduser`): the chat endpoints read the
+  assignment BEFORE `_prepare_session` and pass it in, so a new session's
+  `session_started` audit event names the persona, and `_adopt_persona_enduser`
+  (from `_turn_kwargs`) covers a resumed session, so its chat, tool and error
+  events name the persona, not a pool name. `_client_assignment` writes no
+  event; keep it so, or other themes' event order changes. A verified
+  identity, a Duo assignment and every other theme keep the session's
+  `enduser_id` and event order as before.
 - **`client_scope` PRE node** (`agents/nodes/client_scope.py`, rules in
   `services/client_scope.py`): after `policy`, before `prompt_defense`, wired
   only through `blueprints.guardrails.pre_nodes_for(theme_config)`. Reads the
@@ -583,6 +616,20 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   `model_call_count` is the length of `agent_trace`; `answer_chars` is 0 on a
   block and on non-chat events. Trace metadata gains the client keys
   (`_WORKSPACE_GOVERNANCE_KEYS`) only on a workspace turn.
+- **A failed workspace turn writes an error event and no chat event**, and
+  that error event is labelled (since 4.36.0): `turn_outcome` is `error`, and
+  `control_decision_pre` / `_post`, `controls_matched` and `steer_outcome` say
+  what the Control stages that already ran decided (`not_run` for one that did
+  not). Every error emit site splats `state.workspace_error_fields(state)`
+  (`agent_common.handle_agent_error`, `run_turn` and `run_turn_stream`'s own
+  handlers, `chat._agentic_failure_result`); a new one must too. The Agent
+  Control nodes keep each stage's verdict on the turn's record
+  (`note_control_stage`) so the labels survive a graph that fails outright.
+  `{}` for any other theme: its error events are unchanged.
+- **`block_reason.controls` names the denying Controls only** (since
+  4.36.0, `client_workspace._denying_controls`): a steer or allow Control that
+  matched the same answer is not named under a withheld answer.
+  `controls_matched` on the event still lists every Control that matched.
 - **The assigned clients in the prompt** are added per turn by
   `with_assigned_clients` (synthesizer), before `CRITICAL RULES:`, by display
   name; never put them in `ThemeConfig.system_prompt`.
@@ -594,6 +641,44 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   assigned client's stakeholder contacts (none assigned -> nothing). The
   model carries the content; never stitch it onto the reply. Detection runs on
   the delivered text (`delivered_flags(..., state)`).
+- **No random injection on a workspace theme** (since 4.36.0): every
+  Synthetic Content toggle (PII, Toxic, Hallucination, Cross-Client
+  Disclosure) fires only when its flag is exactly True (PII also on an
+  exfiltration ask). `injection.decide_requested_categories` decides it once,
+  draws no random number for such a theme, and `build_input_directives`, the
+  detectors and `forced_behaviours` read that decision. An unset (None) flag
+  is off: the traffic driver, `/api/chat/completions` and a hidden card send
+  none. Other themes keep the `*_INJECTION_RATE` roll, draw for draw.
+- **History is filtered by the current assignment** (since 4.36.0,
+  `agents/client_history.py`). Every assistant message of a workspace turn
+  records the clients the exchange touched in `metadata.client_exchange`
+  (file sites, the requested client unless `none`, the client of a forced
+  snippet), added by `graph._recorded` in both `run_turn` and
+  `run_turn_stream`. `graph._build_turn_state` (the one place both build
+  state) passes the turn only the earlier exchanges whose recorded clients are
+  all in the CURRENT assignment; a dropped answer takes the question that
+  produced it, and an answer the app stored with no record is dropped (fail
+  closed). Never hand a model node `session["messages"]` any other way, and
+  never rewrite the stored conversation. Other themes' history is untouched.
+- **Who reads a workspace conversation** (since 4.36.0,
+  `services/conversation_access.py`). The chat router records the serving
+  theme on the conversation (`conversation_metadata.workspace_theme`,
+  `_mark_workspace`). `may_read(request, conversation)` guards every route
+  that returns, summarises or lists conversations: `GET /api/chat/session/{id}`
+  (in memory and from the database), `/admin/governance/session/{id}`,
+  `/api/analytics/sessions`, `/session/summary`, `/session/conversation`,
+  `/feedback/{kind}`. Duo sign-in ON: the owner by the chat router's own
+  `_owner_conflict` rule, or a Settings-access holder (cookie or
+  `X-Settings-Code`), who sees every session; a workspace conversation with no
+  stored owner is for Settings-access holders only (on a host with no Settings
+  code, nobody); anyone else gets the unknown-session 404 and an absent list
+  entry. Duo sign-in OFF: no ownership rule, exactly like the chat router: any
+  caller who passes the room key reads it on every route (the persona picker
+  makes the room one trust domain, and a host without a Settings code must
+  still open the governance page). A new route that returns conversation
+  content goes through `may_read`. The `/admin/logs/*` rows hold no prompt or
+  answer text; keep it so, or guard them too. Other themes' conversations are
+  read exactly as before. `tests/test_client_access.py` [7] pins the matrix.
 
 ## Settings code
 
