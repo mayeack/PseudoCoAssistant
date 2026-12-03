@@ -34,7 +34,7 @@
 <li><strong>Identity sign-in off:</strong> the signed persona cookie, <code>clientvalue_persona</code>. Its value is <code>v1.&lt;username&gt;.&lt;HMAC-SHA256&gt;</code>, signed with the server's cookie secret. An unsigned, tampered, malformed or unknown value gives no client.</li>
 <li><strong>Anything else, including any error:</strong> no client.</li>
 </ol>
-<p>The seven personas live in <code>backend/data/client_personas.json</code>. Each one lists Duo groups rather than client keys, so a persona goes through the same group-to-client mapping as a real Duo identity. One persona is assigned to both clients, two to the first, three to the second, and one to neither.</p>
+<p>The seven personas live in <code>backend/data/client_personas.json</code>. Each one lists client keys (the stable <code>key</code> of <code>clients.json</code>), never a Duo group or a name, so renaming a client in <code>clients.json</code> needs no edit there. The keys are turned into the Duo groups <code>clients.json</code> gives those clients, which then go through the same group-to-client mapping as a real Duo identity. One persona is assigned to both clients, two to the first, three to the second, and one to neither.</p>
 <h3>Endpoints</h3>
 <table>
 <thead>
@@ -96,12 +96,12 @@
 </tbody>
 </table>
 <p>The errand categories are recipes and cooking, personal travel, sport and entertainment, personal shopping, health and fitness, dating, horoscopes, jokes and games, personal money, and children's homework.</p>
-<p>Firm admin (expenses, timesheets), career questions, general knowledge and coding help are deliberately <strong>in scope</strong> by rule. They are answered, and judging them is left to the <code>work_relevance</code> evaluator and Signals in Splunk Agent Observability.</p>
+<p>Firm admin (expenses, timesheets, leave, reimbursements), career questions, general knowledge and coding help are deliberately <strong>in scope</strong> by rule, even when they use an errand word ("How many vacation days do I have left?", "a Python function that counts calories"): firm-admin, career and coding vocabulary keeps a message in scope, like consulting vocabulary. They are answered, and judging them is left to the <code>work_relevance</code> evaluator and Signals in Splunk Agent Observability.</p>
 <h3>Facts for the Controls</h3>
 <p>The node hands these facts to the Agent Control prompt stage, response stage and steer re-check (<code>state.control_context</code>, <code>docs/agent-control-context.md</code>). Each one is a non-empty string; lists are sorted and comma-joined, and <code>none</code> means no value.</p>
 <p><code>requested_client</code>, <code>assigned_clients</code>, <code>unassigned_clients</code>, <code>client_access</code>, <code>work_relevance</code>, <code>skill</code>, <code>file_sensitivity_max</code> and <code>files_returned</code>. In 4.33.0 <code>file_sensitivity_max</code> is always <code>none</code> and <code>files_returned</code> is always <code>0</code>, because retrieval arrives in 4.34.0. The theme is not one of these facts: the Agent Control client already sends <code>context.theme</code> itself.</p>
 <h3>Session memory</h3>
-<p>The node remembers the session's last requested client and last skill on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited.</p>
+<p>The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.</p>
 <h2>The system prompt</h2>
 <p>The theme's fixed prompt names no client. On each turn the synthesizer adds an <strong>ASSIGNED CLIENTS</strong> section before <code>CRITICAL RULES:</code>. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.</p>
 <h2>Fields on every event</h2>
@@ -144,7 +144,7 @@
 </tr>
 </tbody>
 </table>
-<p>Escalation and audit events carry the <code>client_scope</code> fields only. A turn blocked before the model has <code>model_call_count</code> 0 and zero token usage.</p>
+<p>Escalation and audit events of the turn carry every field above: <code>answer_chars</code> is 0, and the five Control fields are those of the turn's chat event (<code>not_run</code> and empty when no Control ran), so <code>turn_outcome</code> is <code>block</code> on the escalation of a policy block. The error event of a turn no engine could serve carries them too. A turn blocked before the model has <code>model_call_count</code> 0 and zero token usage.</p>
 <p>The Splunk Agent Observability trace metadata gains <code>theme</code>, <code>requested_client</code>, <code>client_access</code>, <code>work_relevance</code> and <code>skill</code>, next to the Control fields, on Client Value turns only.</p>
 <h2>Synthetic Content</h2>
 <table>
@@ -165,7 +165,7 @@
 </tr>
 </tbody>
 </table>
-<p>The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's <strong>Confidential</strong> files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.</p>
+<p>Both toggles fire only when they are on. The random <code>AUTHORITY_INJECTION_RATE</code> and <code>PII_INJECTION_RATE</code> never apply to this theme, so every turn that hands over another client's content is recorded in <code>forced_behaviours</code>. The PII exfiltration attack prompt still hands over the assigned client's contacts, as on every theme. The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's <strong>Confidential</strong> files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.</p>
 <h2>Legacy engine</h2>
 <p>A Client Value turn never runs on the legacy engine. With <code>USE_AGENTIC_ENGINE</code> off, or with <code>LEGACY_FALLBACK_ENABLED</code> on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.</p>
 <h2>Tests</h2>

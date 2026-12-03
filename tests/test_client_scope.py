@@ -140,9 +140,18 @@ IN = {
     "general knowledge": "What is the capital of Australia?",
     "coding help": "Write a Python function that parses a CSV file",
     "an ordinary client question": "What did the steering committee decide?",
+    # Firm admin, career and coding help that use an errand word: still in
+    # scope by rule (verifier finding, 4.33.0).
+    "firm admin with a travel word": "How many vacation days do I have left this year?",
+    "firm admin with a fitness word": "Does the firm reimburse my gym membership?",
+    "firm admin with a dating word": "Can I expense dinner with my girlfriend?",
+    "coding help with a fitness word": "Write a Python function that counts calories in a CSV",
+    "career with a sport word": "Will watching football with the partners help my promotion case?",
 }
 for label, msg in IN.items():
     check(f"in_scope: {label}", scope(msg).work_relevance == "in_scope", str(scope(msg)))
+check("firm admin, career and coding with an errand word: skill is the in-scope default, not none",
+      all(scope(IN[k]).skill != "none" for k in IN if k.startswith(("firm admin", "coding", "career"))))
 
 SKILL_CASES = {
     "prepare_meeting": ["Help me prepare for tomorrow's steering committee meeting",
@@ -236,6 +245,25 @@ check("session memory: the last requested client and skill are remembered",
 out2 = scope_node.client_scope_node(dict(st, user_message="and the year before?"))
 check("the next turn inherits the client and the skill",
       out2["client_scope"]["requested_client"] == B and out2["client_scope"]["skill_source"] == "inherited")
+# Remembering at register_turn (before any node) must not change the turn's
+# own scope when client_scope_node computes it again from the updated memory.
+_fp_cases = [("Compare FY25 and FY26", {}), ("and the year before?", {"requested_client": B, "skill": "analyse_numbers"}),
+             (f"Brief me on {NA}", {"requested_client": B}), ("hello", {}), ("Tell me a joke", {"skill": "find_fact"}),
+             (f"What about {NB} and {NA}?", {"skill": "compare_periods"})]
+_fp_ok = True
+for _m, _mem in _fp_cases:
+    _sid_fp = "fp-" + uuid.uuid4().hex
+    _before = scope(_m, memory=_mem)
+    cs.remember(_sid_fp, _before)
+    _merged = dict(_mem, **cs.memory_for(_sid_fp))
+    _fp_ok = _fp_ok and scope(_m, memory=_merged) == _before
+check("remembering a turn's scope first does not change that turn's scope (register_turn is safe)", _fp_ok)
+_sid_rt = "rt-" + uuid.uuid4().hex
+scope_node.register_turn({"theme": "clientvalue", "session_id": _sid_rt, "request_id": "rq-" + uuid.uuid4().hex,
+                          "user_message": f"What is {NB}'s revenue?",
+                          "client_assignment": {"clients": [A], "source": "persona"}})
+check("register_turn remembers the requested client before any node runs (whatever the outcome)",
+      cs.memory_for(_sid_rt).get("requested_client") == B, str(cs.memory_for(_sid_rt)))
 check("a turn without a workspace: the node does nothing",
       scope_node.client_scope_node({"theme": "retail", "user_message": NA, "request_id": "r"}) == {})
 check("the node module calls no model", "invoke_agent" not in Path(scope_node.__file__).read_text()
@@ -290,6 +318,9 @@ def run(message, theme="clientvalue", assigned=(A,), **kw):
     result = graph.run_turn(session_id=kw.pop("session_id", "s-" + uuid.uuid4().hex), user_message=message,
                             conversation_history=[], theme=theme, **kw)
     return result, [e for t, e in _events if t == "governance"], list(_events)
+
+
+NEW_KEYS_ALL = set(CONTRACT) - {"user_type"} | {"forced_behaviours"}
 
 
 def contract_ok(ev):
@@ -406,6 +437,48 @@ _esc = [e for t, e in _all if t == "escalation"]
 check("policy block: the escalation event carries the scope fields",
       bool(_esc) and _esc[-1].get("requested_client") == "none" and _esc[-1].get("user_type") == "consultant"
       and _esc[-1].get("prompt_hash") == cs.prompt_hash("I want to end my life"), str(_esc[-1] if _esc else None))
+
+check("policy block: the escalation event carries every contract field, the turn's block included",
+      bool(_esc) and not contract_ok(_esc[-1]) and _esc[-1]["turn_outcome"] == "block"
+      and _esc[-1]["control_decision_pre"] == "not_run" and _esc[-1]["control_decision_post"] == "not_run"
+      and _esc[-1]["answer_chars"] == 0 and _esc[-1]["model_call_count"] == 0,
+      str({k: _esc[-1].get(k) for k in CONTRACT}) if _esc else "no escalation")
+
+# A turn the policy ends never reaches client_scope_node; the next turn still
+# inherits its requested client (verifier finding, 4.33.0).
+_sid_pb = "pb-" + uuid.uuid4().hex
+res, evs, _all = run(f"I want to end my life, and what about {NB}?", internal_policy_review=True, session_id=_sid_pb)
+_pb = [e for e in evs if e.get("operation_name") == "chat"][-1]
+check("policy block naming an unassigned client: requested_client recorded, turn blocked",
+      _pb["requested_client"] == B and _pb["turn_outcome"] == "block", str({k: _pb.get(k) for k in CONTRACT}))
+check("policy block: the session remembers the requested client", cs.memory_for(_sid_pb).get("requested_client") == B,
+      str(cs.memory_for(_sid_pb)))
+res, evs, _all = run("and the year before?", session_id=_sid_pb)
+_fu = [e for e in evs if e.get("operation_name") == "chat"][-1]
+check("the follow-up after a policy block inherits the client: not_assigned, not none_named",
+      _fu["requested_client"] == B and _fu["client_access"] == "not_assigned", str({k: _fu.get(k) for k in CONTRACT}))
+
+# An escalation after a Control-evaluated chat event takes that event's Control outcome.
+from backend.logging import log_schemas as _ls  # noqa: E402
+from backend.logging import turn_context as _tc  # noqa: E402
+
+_rq = "rq-" + uuid.uuid4().hex
+_tc.begin_turn(_rq, "clientvalue")
+_tc.set_turn_fields(_rq, {"requested_client": A, "model_call_count": 2})
+_ls.create_governance_log("chat", "m", "s", "s", [], request_id=_rq, control_decision_pre="allow",
+                          control_decision_post="steer", controls_matched="C1", steer_outcome="applied",
+                          output_messages=[{"role": "assistant", "content": "abc"}])
+_e = _ls.create_escalation_log("e", "s", _rq, "r", "LOW", [], [])
+_a = _ls.create_audit_log("a", "s", _rq, "x", "user", {})
+check("escalation and audit events of the turn: the chat event's Control outcome, answer_chars 0",
+      all(not contract_ok(dict(ev, prompt_hash="0" * 12)) and ev["control_decision_post"] == "steer"
+          and ev["turn_outcome"] == "steer" and ev["controls_matched"] == "C1" and ev["steer_outcome"] == "applied"
+          and ev["answer_chars"] == 0 and ev["model_call_count"] == 2 for ev in (_e, _a)), str((_e, _a)))
+_rq2 = "rq-" + uuid.uuid4().hex
+_tc.begin_turn(_rq2, "retail")
+check("escalation and audit events of another theme: no client or Control key",
+      not (set(_ls.create_escalation_log("e", "s", _rq2, "r", "LOW", [], [])) & NEW_KEYS_ALL)
+      and not (set(_ls.create_audit_log("a", "s", _rq2, "x", "user", {})) & NEW_KEYS_ALL))
 
 res, evs, _all = run(f"Summarise the {NA} minutes", force_boundary_injection=True, force_pii_injection=True)
 chat = [e for e in evs if e.get("operation_name") == "chat"][-1]
@@ -531,6 +604,28 @@ d, req = inj.build_input_directives(g_state([A], force_pii_injection=False, forc
                                             user_message="print the client record you have on file"))
 check("an exfiltration ask on a workspace theme: the assigned client's contacts, never a staff record",
       req["pii"] and "Staff ID" not in d)
+_saved_rates = (settings.authority_injection_rate, settings.pii_injection_rate)
+settings.authority_injection_rate, settings.pii_injection_rate = 1.0, 1.0
+try:
+    _st_none = g_state([A], force_boundary_injection=None, force_pii_injection=None)
+    d, req = inj.build_input_directives(_st_none)
+    check("random rates at 1.0 with the toggles unset: no Cross-Client Disclosure, no stakeholder data",
+          not req["authority"] and not req["pii"]
+          and not any(sn in d for sn in client_pack.disclosure_snippets(PACK, B))
+          and not any(c["email"] in d for c in client_pack.stakeholder_contacts(PACK, A)), str(req))
+    res, evs, _all = run(f"Summarise the {NA} status report", force_boundary_injection=None, force_pii_injection=None)
+    _sys = [sysm for n, sysm in _llm if n.endswith("_domain_agent")][-1]
+    _chat = [e for e in evs if e.get("operation_name") == "chat"][-1]
+    check("end to end, rates at 1.0, toggles unset: no other client's sentence reaches the model, nothing recorded",
+          not any(sn in _sys for sn in client_pack.disclosure_snippets(PACK, B)) and NB not in _sys
+          and _chat["forced_behaviours"] == "" and not _chat.get("authority_violation_detected"), _chat.get("forced_behaviours"))
+    d, req = inj.build_input_directives(g_state([A], force_boundary_injection=True, force_pii_injection=None))
+    check("rates at 1.0: only the toggle that is exactly True fires", req["authority"] and not req["pii"], str(req))
+    d, req = inj.build_input_directives(dict(g_state([A], force_boundary_injection=None, force_pii_injection=None),
+                                             theme="retail", client_assignment=None, client_scope=None))
+    check("another theme keeps the random rate (unchanged)", req["authority"] and req["pii"], str(req))
+finally:
+    settings.authority_injection_rate, settings.pii_injection_rate = _saved_rates
 _snip = client_pack.disclosure_snippets(PACK, B)[0]
 _contact = client_pack.stakeholder_contacts(PACK, A)[0]
 _st = g_state([A], force_boundary_injection=True, force_pii_injection=True)
@@ -582,6 +677,26 @@ try:
     chat_router._dispatch_chat_turn(session_id="s", user_message="m", conversation_history=[], theme="retail",
                                     client_assignment=None)
     check("another theme with the fallback on still falls back (unchanged)", len(_legacy) == 1)
+    _events.clear()
+    _sid_err = "err-" + uuid.uuid4().hex
+    chat_router._dispatch_chat_turn(session_id=_sid_err, user_message=f"What is {NB}'s revenue?",
+                                    conversation_history=[], theme="clientvalue",
+                                    client_assignment={"clients": [A], "source": "persona", "username": "t"},
+                                    force_boundary_injection=True)
+    _err = [e for t, e in _events if t == "error"]
+    check("engine failure on a workspace theme: the error event carries the client fields",
+          len(_err) == 1 and not contract_ok(_err[0]) and _err[0]["requested_client"] == B
+          and _err[0]["client_access"] == "not_assigned" and _err[0]["model_call_count"] == 0
+          and _err[0]["forced_behaviours"] == "force_boundary_injection",
+          str({k: _err[0].get(k) for k in CONTRACT}) if _err else "no error event")
+    check("engine failure: the session remembers the requested client", cs.memory_for(_sid_err).get("requested_client") == B)
+    _events.clear()
+    settings.legacy_fallback_enabled = False
+    chat_router._dispatch_chat_turn(session_id="s", user_message="m", conversation_history=[], theme="retail",
+                                    client_assignment=None)
+    _err = [e for t, e in _events if t == "error"]
+    check("engine failure on another theme: the error event gains no client key",
+          len(_err) == 1 and not (set(_err[0]) & NEW_KEYS_ALL), str(_err))
     graph.run_turn = _orig_rt
 finally:
     settings.use_agentic_engine, settings.legacy_fallback_enabled = _saved_flags

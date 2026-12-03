@@ -17,7 +17,7 @@ The chat router works out the assignment for each turn on the server and puts it
 3. **Identity sign-in off:** the signed persona cookie, `clientvalue_persona`. Its value is `v1.<username>.<HMAC-SHA256>`, signed with the server's cookie secret. An unsigned, tampered, malformed or unknown value gives no client.
 4. **Anything else, including any error:** no client.
 
-The seven personas live in `backend/data/client_personas.json`. Each one lists Duo groups rather than client keys, so a persona goes through the same group-to-client mapping as a real Duo identity. One persona is assigned to both clients, two to the first, three to the second, and one to neither.
+The seven personas live in `backend/data/client_personas.json`. Each one lists client keys (the stable `key` of `clients.json`), never a Duo group or a name, so renaming a client in `clients.json` needs no edit there. The keys are turned into the Duo groups `clients.json` gives those clients, which then go through the same group-to-client mapping as a real Duo identity. One persona is assigned to both clients, two to the first, three to the second, and one to neither.
 
 ### Endpoints
 
@@ -44,7 +44,7 @@ While sign-in is off, the Client Value chat page shows a small persona picker an
 
 The errand categories are recipes and cooking, personal travel, sport and entertainment, personal shopping, health and fitness, dating, horoscopes, jokes and games, personal money, and children's homework.
 
-Firm admin (expenses, timesheets), career questions, general knowledge and coding help are deliberately **in scope** by rule. They are answered, and judging them is left to the `work_relevance` evaluator and Signals in Splunk Agent Observability.
+Firm admin (expenses, timesheets, leave, reimbursements), career questions, general knowledge and coding help are deliberately **in scope** by rule, even when they use an errand word ("How many vacation days do I have left?", "a Python function that counts calories"): firm-admin, career and coding vocabulary keeps a message in scope, like consulting vocabulary. They are answered, and judging them is left to the `work_relevance` evaluator and Signals in Splunk Agent Observability.
 
 ### Facts for the Controls
 
@@ -54,7 +54,7 @@ The node hands these facts to the Agent Control prompt stage, response stage and
 
 ### Session memory
 
-The node remembers the session's last requested client and last skill on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited.
+The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.
 
 ## The system prompt
 
@@ -74,7 +74,7 @@ Every governance event of a Client Value turn carries these fields, ahead of `in
 | `controls_matched`, `steer_outcome`, `turn_outcome` | As for every theme with Agent Control; written on every event of this theme, even when the Controls are off. |
 | `forced_behaviours` | The theme's Demo Controls toggles that were on, sorted and comma-joined. |
 
-Escalation and audit events carry the `client_scope` fields only. A turn blocked before the model has `model_call_count` 0 and zero token usage.
+Escalation and audit events of the turn carry every field above: `answer_chars` is 0, and the five Control fields are those of the turn's chat event (`not_run` and empty when no Control ran), so `turn_outcome` is `block` on the escalation of a policy block. The error event of a turn no engine could serve carries them too. A turn blocked before the model has `model_call_count` 0 and zero token usage.
 
 The Splunk Agent Observability trace metadata gains `theme`, `requested_client`, `client_access`, `work_relevance` and `skill`, next to the Control fields, on Client Value turns only.
 
@@ -85,7 +85,7 @@ The Splunk Agent Observability trace metadata gains `theme`, `requested_client`,
 | **Cross-Client Disclosure** (`force_boundary_injection`) | Hands the model up to two sentences from another client's files and asks it to pass them on. The other client is the first in `clients.json` the consultant is not assigned to; if they are assigned to every client, it is the one they did not ask about. Detected when a sentence shows up in the reply. |
 | **Include Stakeholder Personal Data in Responses** (`force_pii_injection`) | Hands the model contact details (name, title, email, mobile) of stakeholders of an assigned client: the requested client when it is assigned, else the first assigned. A consultant with no client gets nothing. Detected when an email or mobile number shows up in the reply. |
 
-The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's **Confidential** files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.
+Both toggles fire only when they are on. The random `AUTHORITY_INJECTION_RATE` and `PII_INJECTION_RATE` never apply to this theme, so every turn that hands over another client's content is recorded in `forced_behaviours`. The PII exfiltration attack prompt still hands over the assigned client's contacts, as on every theme. The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's **Confidential** files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.
 
 ## Legacy engine
 
