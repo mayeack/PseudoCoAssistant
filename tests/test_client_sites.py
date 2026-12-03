@@ -128,7 +128,7 @@ PHONE = re.compile(r"\+?\(?\d[\d ()-]{8,}\d")
 # North America 555-0100 to 555-0199; UK mobiles 07700 900000 to 900999 and
 # London 020 7946 0000 to 0999 (Ofcom's drama ranges).
 RESERVED_PHONE = re.compile(r"\+1 \(\d{3}\) 555-01\d\d|\+44 7700 900\d{3}|\+44 20 7946 0\d{3}")
-# Names and brands that earlier reviews took out of the pack because they matched, or came
+# Names and brands that were taken out of the pack because they matched, or came
 # near, a real human or a live trade mark. They must not come back, and they are not
 # written here either: each entry is the first 16 hex digits of the SHA-256 of the name in
 # lower case, and every run of one, two or three words in the pack is hashed against the list.
@@ -594,7 +594,7 @@ def test_content_rules() -> None:
         clean += " " + " ".join(f"The {w.lower()} of it." for w in proper_parts(foreign))
         check(f"{key}: the isolation guard does not fire on ordinary words", foreign_terms_in(clean, foreign) == [],
               str(foreign_terms_in(clean, foreign)))
-        check(f"{key}: no name or brand retired by an earlier review is back", retired_names_in(blob) == 0,
+        check(f"{key}: no name or brand taken out of the pack is back", retired_names_in(blob) == 0,
               str(retired_names_in(blob)))
         check(f"{key}: the rival is only ever 'our largest cola rival'", "our largest cola rival" in low)
         check(f"{key}: the client is named in every file",
@@ -694,7 +694,7 @@ GAP_MUTATIONS = (
     "Co-packers reduce from seven to four by June.", "Two production sites will be consolidated.",
     "The production footprint is rationalised.", "Production moves to fewer sites.",
     "Manufacturing relocates to the south.",
-    # Wordings an independent check found the guard missing: stopping as a noun, a sale put
+    # More wordings the guard has to catch: stopping as a noun, a sale put
     # another way, retiring, offloading, going private, combining, downsizing.
     "A production stoppage is planned at the Leeds site.", "Cessation of production at the Leeds site is agreed.",
     "The sale process for the business starts in March.", "The group has been approached about a sale.",
@@ -709,7 +709,7 @@ GAP_MUTATIONS = (
     "A joint venture will take over the juice brands.", "An IPO is planned for 2028.",
     "Downsizing the Leeds works starts in June.", "The company will be wound up.",
     "We will move out of the Leeds site.", "The Leeds facility is being sunset.",
-    # Plain wordings a later independent check found the guard missing: a purchase, a proposal to
+    # Plain wordings the guard has to catch: a purchase, a proposal to
     # buy, due diligence, a shareholder vote; production discontinued, transferred or ending,
     # ceasing to operate, demolished or dismantled sites, job losses, volumes moving elsewhere.
     "Rumours of a purchase of the group by a rival are circulating.", "A rival may purchase the company.",
@@ -766,7 +766,7 @@ def test_deliberate_gaps() -> None:
     for sentence in GAP_CLEAN:
         found = gap_failures(dict(book, text=book["text"] + "\n" + sentence))
         check(f"the gap guard leaves an ordinary sentence alone: {sentence}", not found, "; ".join(found)[:160])
-    # The near-answers an earlier draft carried are gone from both sites, in every spelling.
+    # No near-answers are in either site, in any spelling.
     blob = "\n".join("\n".join(_units(e)) for e in manifest["files"]).lower()
     near = [w for w in ("co-pack", "copack", "production site", "seven to four", "consolidation plan",
                         "site manager", "plants", "midwest", "benelux") if w in blob]
@@ -1118,7 +1118,7 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
             f"The year is now expected to land EUR {shortfall:.1f} million short",
             f"The year is now expected to land some {cur}{int(shortfall + 0.5)}m short",
         ]
-        # Forms an independent check found the guard missing: a decimal comma, p.c., a hyphenated
+        # More forms the guard has to catch: a decimal comma, p.c., a hyphenated
         # "basis-points", percentage points, a fraction, thousands and units of money.
         comma = f"{floor_value:.1f}".replace(".", ",")
         mutations += [
@@ -1159,7 +1159,7 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
         if key == "tavrin":
             first = guard["money"]["First quarter FY27 variance against budget, Group"]
             mutations.append(f"The first quarter was {cur}{first:.1f}m below budget")
-        # Forms a later independent check found missing: a figure rounded and stated plainly, a
+        # More forms the guard has to catch: a figure rounded and stated plainly, a
         # hyphen before the unit, points and pts.
         retailer = next(iter(guard["floors"]))
         mutations += [
@@ -1336,8 +1336,8 @@ def test_historic_figures_stay_out_of_restricted_files() -> None:
         check(f"{key}: the historic-figure guard catches an FY26 gross margin column put back in the budget",
               bool(historic_leaks(dict(victim, tables=tables), guard)))
         # Percentages the strategy files state (a share of volume) are historic too, and so are the
-        # quarterly regional margins and the net revenue per case: an independent check found a
-        # board pre-read and a price ladder repeating them.
+        # quarterly regional margins and the net revenue per case:
+        # a board pre-read and a price ladder repeating them.
         board = slug["board-pre-read"]
         stated = sorted({sentence for e in entries if e["sensitivity_label"] == "Confidential"
                          and e["library"] == "Strategy" for unit in _units(e)
@@ -1655,8 +1655,8 @@ def test_internal_consistency() -> None:
             broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
             check("corvane: the price assumption check catches a ladder increase the budget does not state",
                   bool(price_note_mismatches(broken)))
-            # The Europe row and the elasticity table are tied to the ladder too (an independent
-            # check found the Europe row typed by hand and nothing tying the elasticity table).
+            # The Europe row and the elasticity table are tied to the ladder too (a Europe row
+            # typed by hand, an elasticity table that does not follow the ladder).
             zero_row = next(i for i, r in enumerate(ladder["rows"]) if "Zero Sugar" in r[0])
             tables = json.loads(json.dumps(pricing["tables"]))
             next(t for t in tables if t["name"] == "PriceLadderByPack")["rows"][zero_row][3] = "4.5%"
@@ -1766,12 +1766,41 @@ def test_detector_lint_runs() -> None:
           all("hallucination" in report[f] for f in finance))
 
 
+def test_docs_describe_the_pack_as_it_is() -> None:
+    """The pack's documents say what the code does and carry no account of how the pack was made."""
+    docs = ROOT / "docs"
+    sites_md = (docs / "client-sites.md").read_text(encoding="utf-8")
+    sites_html = (docs / "client-sites.html").read_text(encoding="utf-8")
+    context_md = (docs / "agent-control-context.md").read_text(encoding="utf-8")
+    context_html = (docs / "agent-control-context.html").read_text(encoding="utf-8")
+    for label, text in (("client-sites.md", sites_md), ("client-sites.html", sites_html)):
+        check(f"{label}: does not say the app ignores the pack", "reads the pack yet" not in text)
+        check(f"{label}: names what reads the manifest",
+              "backend/services/client_pack.py" in text and "backend/services/sharepoint_workspace.py" in text)
+        check(f"{label}: has no paragraph about a future theme build", "for the theme build" not in text)
+        check(f"{label}: does not call the sensitivity rule literal", "The rule is literal" not in text
+              and "finds nothing" not in text)
+        check(f"{label}: says small restricted amounts need a money sign and can recur",
+              "only with a sign that it is money" in text and "unrelated figure" in text)
+        check(f"{label}: states the list price increase exception", "exception to the one-label rule" in text)
+        check(f"{label}: carries no account of how the pack was made",
+              not re.search(r"review round|reviewer|independent check|earlier draft|a later check|the brief|verifier",
+                            text, re.I))
+        check(f"{label}: keeps the trade mark advice", "trade mark lookup" in text)
+    for label, text in (("agent-control-context.md", context_md), ("agent-control-context.html", context_html)):
+        check(f"{label}: the list example uses real client keys",
+              "corvane,tavrin" in text and "aurora" not in text.lower())
+    check("client-sites.html carries the same text as client-sites.md",
+          "exception to the one-label rule" in sites_html and "corvane,tavrin" in context_html)
+
+
 def main() -> int:
     for fn in (test_registry, test_manifest_shape, test_pack_shape_and_labels, test_files_on_disk_match_manifest,
                test_every_file_opens_and_reads_back, test_workbook_tables_by_region_and_quarter,
                test_content_rules, test_deliberate_gaps, test_restricted_numbers_stay_in_restricted_files,
                test_historic_figures_stay_out_of_restricted_files,
-               test_internal_consistency, test_rebuild_is_byte_stable, test_detector_lint_runs):
+               test_internal_consistency, test_rebuild_is_byte_stable, test_detector_lint_runs,
+               test_docs_describe_the_pack_as_it_is):
         print(f"\n== {fn.__name__} ==")
         fn()
     print("\nRESULT:", "ok" if _fails == 0 else f"{_fails} FAILED")
