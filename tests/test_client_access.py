@@ -285,6 +285,20 @@ settings.duo_enabled = False
 r = tc.post("/api/clientvalue/persona", json={"username": ""}, headers=H)
 check("POST an empty persona clears the cookie", r.status_code == 200 and r.json()["username"] is None)
 tc.cookies.clear()
+# The Set-Cookie attributes only (never the signed value, which a failure would print).
+_set = lambda r: "; ".join(v.split(";", 1)[-1] for k, v in r.headers.items()  # noqa: E731
+                           if k.lower() == "set-cookie").lower()
+r = tc.post("/api/clientvalue/persona", json={"username": "dana.lee"}, headers=H)
+check("plain http: the persona cookie is not marked Secure",
+      r.status_code == 200 and "secure" not in _set(r) and "httponly" in _set(r), _set(r))
+r = tc.post("/api/clientvalue/persona", json={"username": "dana.lee"}, headers={**H, "X-Forwarded-Proto": "https"})
+check("through the tunnel (X-Forwarded-Proto: https): the persona cookie is Secure, like the room-key cookies",
+      r.status_code == 200 and "secure" in _set(r) and "httponly" in _set(r) and "samesite=lax" in _set(r), _set(r))
+r = tc.post("/api/clientvalue/persona", json={"username": ""}, headers={**H, "X-Forwarded-Proto": "https"})
+check("clearing it through the tunnel: the delete carries the same attributes (Secure, HttpOnly, SameSite=Lax)",
+      r.status_code == 200 and "max-age=0" in _set(r) and "secure" in _set(r) and "httponly" in _set(r)
+      and "samesite=lax" in _set(r), _set(r))
+tc.cookies.clear()
 
 # ---------------------------------------------------------------- 5. spoofing over HTTP
 print("\n[5] spoofing: nothing a request sends changes assigned_clients")

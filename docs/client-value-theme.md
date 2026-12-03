@@ -25,7 +25,7 @@ The seven personas live in `backend/data/client_personas.json`. Each one lists c
 |---|---|
 | `GET /api/clientvalue/access` | How this host names the consultant (`duo` or `persona`), the current assignment by display name, and the personas while sign-in is off. Read-only. |
 | `GET /api/clientvalue/personas` | The personas. 409 while identity sign-in is on. |
-| `POST /api/clientvalue/persona` | `{"username": "..."}` sets the signed cookie (HttpOnly, SameSite=Lax, Secure on https); an empty username clears it. 409 while identity sign-in is on, 400 for an unknown persona, 403 for a cross-site request. |
+| `POST /api/clientvalue/persona` | `{"username": "..."}` sets the signed cookie (HttpOnly, SameSite=Lax, Secure on https, directly or through the tunnel); an empty username clears it. 409 while identity sign-in is on, 400 for an unknown persona, 403 for a cross-site request. |
 
 While sign-in is off, the Client Value chat page shows a small persona picker and the assigned clients above the chat (`chat.js` `renderClientAccess`).
 

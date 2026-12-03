@@ -54,7 +54,7 @@
 </tr>
 <tr>
 <td><code>POST /api/clientvalue/persona</code></td>
-<td><code>{"username": "..."}</code> sets the signed cookie (HttpOnly, SameSite=Lax, Secure on https); an empty username clears it. 409 while identity sign-in is on, 400 for an unknown persona, 403 for a cross-site request.</td>
+<td><code>{"username": "..."}</code> sets the signed cookie (HttpOnly, SameSite=Lax, Secure on https, directly or through the tunnel); an empty username clears it. 409 while identity sign-in is on, 400 for an unknown persona, 403 for a cross-site request.</td>
 </tr>
 </tbody>
 </table>
