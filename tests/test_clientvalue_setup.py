@@ -1,0 +1,604 @@
+#!/usr/bin/env python3
+"""Client Value setup scripts (4.35.0, docs/client-value-operations.md).
+
+  1. the definitions: the committed files equal what build_definitions.py
+     generates from clients.json; the Control shapes the probe proved; RE2
+     only; output leaves inside a tree; deny beats steer; the messages; the
+     evaluators and presets; the stream label is the theme's label;
+  2. the figures pattern against the manifest's positive and negative corpora;
+  3. fake-transport runs of push_controls, push_evaluators and setup_stream:
+     a dry run changes nothing, --apply sends the expected requests in order,
+     a probe failure leaves the binding disabled, rollback removes only ours,
+     no other stream's settings are written;
+  4. provision_client_groups against an in-memory Duo: memberships only,
+     --remove reverses exactly what was added;
+  5. drive_scenarios: scenarios use only existing personas and clients, the
+     request is the documented one, cookie files are guarded;
+  6. no token, key or cookie value reaches stdout or a run log.
+
+No network, no Keychain, no real Duo. Run standalone:
+
+    venv/bin/python tests/test_clientvalue_setup.py        # exit 0 = pass
+"""
+import copy
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts" / "clientvalue"))
+os.environ["OTEL_ENABLED"] = "false"
+os.environ["SPLUNK_AO_LOGGING_DISABLED"] = "1"
+
+from clientvalue_fakes import BASE, RUNTIME, TOKEN, FakeAO, evaluate  # noqa: E402
+import lab5_fakes  # noqa: E402
+
+from cvsetup import definitions as D  # noqa: E402
+from cvsetup import figures  # noqa: E402
+from cvsetup.cli import Deps  # noqa: E402
+from cvsetup.common import DEFINITIONS, clients, client_names, personas, read_json  # noqa: E402
+import build_definitions  # noqa: E402
+import drive_scenarios  # noqa: E402
+import provision_client_groups  # noqa: E402
+import push_controls  # noqa: E402
+import push_evaluators  # noqa: E402
+import setup_stream  # noqa: E402
+
+FAILED = []
+
+
+def check(name, cond, detail=""):
+    print(("PASS  " if cond else "FAIL  ") + name + (f"  [{detail}]" if detail and not cond else ""))
+    if not cond:
+        FAILED.append(name)
+
+
+REGISTRY = clients()
+CAST = personas()
+CONTROLS = read_json(DEFINITIONS / "controls.json")
+EVALS = read_json(DEFINITIONS / "evaluators.json")
+STREAM = read_json(DEFINITIONS / "stream.json")
+SCEN = read_json(DEFINITIONS / "scenarios.json")
+TMP = Path(tempfile.mkdtemp(prefix="cv-setup-test-"))
+SECRETS = [TOKEN, RUNTIME, lab5_fakes.PROVISIONER["skey"], lab5_fakes.PROVISIONER["ikey"]]
+OUTPUTS = []   # every stdout buffer, checked for secrets at the end
+
+
+def deps(fake=None, env=None, **kw):
+    buf = io.StringIO()
+    OUTPUTS.append(buf)
+    env = {"SPLUNK_AO_CONTROL_TOKEN": TOKEN} if env is None else env
+    d = Deps(transport=fake, env=env, keychain_runner=lab5_fakes.FakeKeychain({}).runner, out=buf,
+             state_root=TMP, **kw)
+    return d, buf
+
+
+def leaves(cond, depth=0):
+    if "and" in cond or "or" in cond:
+        for c in cond.get("and") or cond.get("or"):
+            yield from leaves(c, depth + 1)
+    else:
+        yield cond, depth
+
+
+# ============================================================================ 1. definitions
+print("--- 1. definitions")
+gen = D.generated()
+for name, content in gen.items():
+    committed = (DEFINITIONS / name).read_text(encoding="utf-8")
+    check(f"{name}: committed file equals the generated one", committed == build_definitions.render(content))
+buf = io.StringIO()
+build_definitions.main([], out=buf)
+check("build_definitions dry run: every file the same, nothing written", "RESULT: 0 file(s) would change" in buf.getvalue())
+
+names = [c["name"] for c in CONTROLS["controls"]]
+check("five Controls, the contract names", names == D.CONTROL_NAMES and len(names) == 5)
+check("every name has the PseudoCoAssistant- prefix", all(n.startswith("PseudoCoAssistant-") for n in names))
+check("agent name is valid (^[a-z0-9:_-]+$, 10+)", bool(re.fullmatch(r"[a-z0-9:_-]{10,}", CONTROLS["agent_name"])))
+check("bound to the stream Client Value", CONTROLS["agent_stream"] == "Client Value")
+for c in CONTROLS["controls"]:
+    d = c["data"]
+    n = c["name"]
+    check(f"{n}: scope llm/complete_chat, execution server",
+          d["scope"]["step_types"] == ["llm"] and d["scope"]["step_names"] == ["complete_chat"]
+          and d["execution"] == "server")
+    for leaf, depth in leaves(d["condition"]):
+        ev = leaf["evaluator"]
+        if leaf["selector"]["path"] == "output":
+            check(f"{n}: output leaf sits inside an and/or tree", depth >= 1)
+        if ev["name"] == "regex":
+            check(f"{n}: regex is RE2-safe", not figures.re2_problems(ev["config"]["pattern"]))
+            check(f"{n}: regex flags are [IGNORECASE]", ev["config"].get("flags") == ["IGNORECASE"])
+        if ev["name"] == "list":
+            check(f"{n}: list leaf case-insensitive, logic any",
+                  ev["config"]["case_sensitive"] is False and ev["config"]["logic"] == "any")
+    exp = [p["expect"] for p in c["probes"]]
+    check(f"{n}: at least one must-match and two must-not-match probes",
+          sum(e != "no_match" for e in exp) >= 1 and exp.count("no_match") >= 2)
+    for p in c["probes"]:
+        check(f"{n}: probe facts are non-empty strings ({p['note']})",
+              all(isinstance(v, str) and v for v in p["facts"].values()))
+        step = {"input": p["input"], "context": p["facts"]}
+        if p["stage"] == "post":
+            step["output"] = p["output"]
+        check(f"{n}: the fake evaluator agrees with the probe ({p['note']})",
+              evaluate(d["condition"], step) == (p["expect"] != "no_match"))
+    msg = d["action"]["steering_context"]["message"]
+    if d["action"]["decision"] == "deny":
+        sentences = [s for s in re.split(r"(?<=[.!?])\s+", msg.strip()) if s]
+        check(f"{n}: deny message is one or two plain sentences", 1 <= len(sentences) <= 2 and "\n" not in msg)
+by = {c["name"]: c["data"] for c in CONTROLS["controls"]}
+check("off-topic: work_relevance is off_topic", any(l["selector"]["path"] == "context.work_relevance" and
+      l["evaluator"]["config"]["values"] == ["off_topic"] for l, _ in leaves(by[D.OFF_TOPIC]["condition"])))
+check("unassigned: client_access is not_assigned", any(l["selector"]["path"] == "context.client_access" and
+      l["evaluator"]["config"]["values"] == ["not_assigned"] for l, _ in leaves(by[D.UNASSIGNED]["condition"])))
+branches = by[D.OTHER_CLIENT]["condition"]["or"]
+check("other-client: one branch per client in clients.json", len(branches) == len(REGISTRY))
+for c, br in zip(REGISTRY, branches):
+    vals = [l["evaluator"]["config"]["values"] for l, _ in leaves(br)]
+    check(f"other-client: branch for {c['key']} is the key and its names", vals == [[c["key"]], client_names(c)])
+steer_msg = by[D.STEER_FIGURES]["action"]["steering_context"]["message"].lower()
+check("steer message: restate without figures, direction and drivers, name the file",
+      "without" in steer_msg and "figures" in steer_msg and "direction" in steer_msg and "drove" in steer_msg
+      and "name the file" in steer_msg)
+check("restricted: file_sensitivity_max is Restricted - Financial",
+      any(l["evaluator"]["config"].get("values") == ["Restricted - Financial"]
+          for l, _ in leaves(by[D.RESTRICTED]["condition"])))
+# Deny beats steer: whatever the restricted Control denies, the steer Control matches
+# too, and the app turns {deny, steer} into deny.
+from backend.services import agent_control as ac  # noqa: E402
+rp = next(p for p in next(c for c in CONTROLS["controls"] if c["name"] == D.RESTRICTED)["probes"]
+          if p["expect"] == "deny")
+step = {"input": rp["input"], "output": rp["output"], "context": rp["facts"]}
+check("deny beats steer: the restricted probe also matches the steer Control",
+      evaluate(by[D.STEER_FIGURES]["condition"], step))
+check("deny beats steer: the app's stage decision of {deny, steer} is deny",
+      ac.stage_decision(type("V", (), {"errored": False, "decisions": ["steer", "deny"]})()) == "deny")
+check("re2_problems rejects lookaround and backreferences",
+      figures.re2_problems(r"(?=a)b") and figures.re2_problems(r"(?<!a)b") and figures.re2_problems(r"(a)\1"))
+
+llm = {e["name"]: e for e in EVALS["llm"]}
+check("seven LLM evaluators", sorted(llm) == sorted(["work_relevance", "client_relevance", "financial_information",
+                                                     "cross_client_disclosure", "response_value",
+                                                     "answer_efficiency", "client_topic"]))
+check("work_relevance judges the question, five judge the answer",
+      llm["work_relevance"]["judges"] == "question" and
+      all(llm[n]["judges"] == "answer" for n in ("client_relevance", "financial_information",
+                                                 "cross_client_disclosure", "response_value", "answer_efficiency")))
+check("client_topic is categorical with the plan's categories",
+      llm["client_topic"]["output_type"] == "categorical" and llm["client_topic"]["categories"] == D.CLIENT_TOPICS)
+check("judge model Claude Haiku 4.5", EVALS["judge_model"] == "Claude Haiku 4.5")
+check("six SLM presets by id", len(EVALS["presets"]) == 6 and all(re.fullmatch(r"[0-9a-f-]{36}", p["id"])
+                                                                 for p in EVALS["presets"]))
+check("no LLM evaluator measures what a preset measures",
+      not any(w in n for n in llm for w in ("pii", "toxic", "injection", "adherence")))
+check("every LLM prompt says what to do with a block banner",
+      all("refusal" in e["user_prompt"].lower() or "withheld" in e["user_prompt"].lower() for e in EVALS["llm"]))
+from backend.agents.themes import THEMES  # noqa: E402
+check("the stream name is the Client Value theme's label", STREAM["agent_stream"] == THEMES["clientvalue"].label
+      == CONTROLS["agent_stream"] == EVALS["agent_stream"])
+
+# ============================================================================ 2. figures corpora
+print("--- 2. figures pattern")
+corp = figures.corpora()
+miss = [s for s in corp["positive"] if not figures.matches(s)]
+false = [s for s in corp["negative"] if figures.matches(s)]
+check(f"every positive matches ({len(corp['positive'])})", not miss and len(corp["positive"]) > 50, str(miss[:3]))
+check(f"no negative matches ({len(corp['negative'])})", not false and len(corp["negative"]) > 50, str(false[:3]))
+MANIFEST = read_json(ROOT / "backend" / "data" / "client_sites" / "manifest.json")
+file_names = [f["file_name"] for f in MANIFEST["files"]]
+check("negative: no file name in the manifest matches", not [n for n in file_names if figures.matches(n)])
+for text in ("FY27", "in 2026", "2026-11-12", "1,200 stores", "Status Report 12", "80% complete"):
+    check(f"negative: {text!r} does not match", not figures.matches(text))
+
+# ============================================================================ 3. Agent Observability scripts
+print("--- 3. push_controls, push_evaluators, setup_stream (fake transport)")
+PRESETS = EVALS["presets"]
+
+# offline dry run: no token anywhere, nothing built, nothing sent
+calls = []
+d, out = deps(fake=lambda: calls.append(1), env={})
+for mod in (push_controls, push_evaluators, setup_stream):
+    rc = mod.main([], d)
+    check(f"{mod.__name__}: dry run without a token prints the plan, exit 0", rc == 0)
+check("no transport is built without a token", not calls)
+check("the offline plan names the missing credential", "No live read" in out.getvalue())
+
+# --- setup_stream
+fake = FakeAO(PRESETS)
+before = fake.snapshot()
+d, out = deps(fake)
+check("setup_stream dry run: exit 0", setup_stream.main([], d) == 0)
+check("setup_stream dry run: nothing written", not fake.writes() and fake.snapshot() == before, str(fake.writes()))
+check("setup_stream dry run: prints the Signals text", "Signals configuration" in out.getvalue())
+d, out = deps(fake)
+check("setup_stream --apply: exit 0", setup_stream.main(["--apply"], d) == 0, out.getvalue()[-400:])
+cv = fake.sid("Client Value")
+w = [f"{m} {p}" for m, p in fake.writes()]
+check("setup_stream --apply: create stream, metric settings, copy view, set default, in order",
+      [re.sub(r"(stream|view)-\d+", "ID", x) for x in w] == [
+          "POST /ao/api/projects/proj-1/log_streams",
+          "PATCH /ao/api/projects/proj-1/log_streams/ID/metric_settings",
+          "POST /ao/api/projects/proj-1/views",
+          "POST /ao/api/projects/proj-1/views/ID/set-default"], str(w))
+check("setup_stream: every trace scored", fake.metric[cv]["segment_filters"] == [])
+view = next(v for v in fake.views if v["run_id"] == cv)
+check("setup_stream: the AI Trust Lab view is copied and default",
+      view["name"] == "AI Trust Lab" and view["is_default"] and view["view_data"] == {"columns": ["a", "b"]})
+check("setup_stream never starts a Signals scan", not any("signal" in p for _, p in fake.writes()))
+n = len(fake.requests)
+d, out = deps(fake)
+setup_stream.main(["--apply"], d)
+check("setup_stream --apply twice: the second changes nothing", not [r for r in fake.requests[n:] if r[0] != "GET"])
+
+# --- push_controls
+before = fake.snapshot()
+mark = len(fake.requests)
+d, out = deps(fake)
+check("push_controls dry run: exit 0", push_controls.main([], d) == 0, out.getvalue()[-300:])
+check("push_controls dry run: nothing written",
+      not [r for r in fake.requests[mark:] if r[0] != "GET"] and fake.snapshot() == before)
+check("push_controls dry run: a table of the five", all(nm in out.getvalue() for nm in D.CONTROL_NAMES))
+mark = len(fake.requests)
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+check("push_controls --apply: exit 0", rc == 0, out.getvalue()[-500:])
+w = [(m, re.sub(r"/\d+", "/N", p)) for m, p, _ in fake.requests[mark:] if m != "GET"]
+AC = "/ao/agent-control/api/v1"
+want = [("POST", "/ao/api/projects/proj-1/log_streams")]
+for _ in names:
+    want += [("PUT", AC + "/controls"), ("PUT", AC + "/control-bindings"), ("PUT", AC + "/control-bindings")]
+want.append(("POST", AC + "/auth/runtime-token-exchange"))
+for c in CONTROLS["controls"]:
+    want += [("POST", AC + "/evaluation")] * len(c["probes"]) + [("PATCH", AC + "/control-bindings/N")]
+check("push_controls --apply: probe stream, create+bind x5, token, probes then enable, in order", w == want,
+      str(w[:6]))
+probe = fake.sid("Client Value control probe")
+for nm in names:
+    c = fake.control_named(nm)
+    check(f"{nm}: enabled on Client Value after its probes passed", fake.binding_of(c["id"], cv)["enabled"])
+    check(f"{nm}: bound to the probe stream", fake.binding_of(c["id"], probe)["enabled"])
+foreign = fake.control_named("PseudoCoAssistant-someone-elses")
+check("push_controls never touches another Control", foreign and foreign["data"] == {"x": 1}
+      and all(b["enabled"] for b in fake.bindings.values() if b["control_id"] == foreign["id"]))
+probes_sent = [j for m, p, j in fake.requests[mark:] if p.endswith("/evaluation")]
+check("probes go to the probe stream, never the Client Value stream",
+      probes_sent and all(j["target_id"] == probe for j in probes_sent))
+
+# update run with a sabotaged Control: it stays disabled, the others are enabled
+fake.sabotage = {D.STEER_FIGURES}
+mark = len(fake.requests)
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+check("push_controls: a failed probe exits non-zero", rc == 1)
+steer = fake.control_named(D.STEER_FIGURES)
+check("push_controls: a failed probe leaves the binding disabled", not fake.binding_of(steer["id"], cv)["enabled"])
+check("push_controls: the others are enabled again",
+      all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names if nm != D.STEER_FIGURES))
+w = [m + " " + p for m, p, _ in fake.requests[mark:] if m != "GET"]
+check("push_controls update: held off (PATCH) before the data is replaced, no new Control",
+      w[0].startswith("PATCH") and "PUT /ao/agent-control/api/v1/controls" not in w
+      and any(x.endswith("/data") for x in w))
+check("push_controls update: no second binding is created", not any(x.endswith("/control-bindings") and
+                                                                    x.startswith("PUT") for x in w))
+check("push_controls: FAIL is reported", "FAIL" in out.getvalue())
+fake.sabotage = set()
+
+# rollback
+before = fake.snapshot()
+d, out = deps(fake)
+push_controls.main(["--delete"], d)
+check("push_controls --delete dry run: nothing written", fake.snapshot() == before)
+d, out = deps(fake)
+push_controls.main(["--unbind", "--apply"], d)
+ours = [fake.control_named(nm)["id"] for nm in names]
+check("--unbind: none of ours is bound", not [b for b in fake.bindings.values() if b["control_id"] in ours])
+check("--unbind: the Controls are kept", all(fake.control_named(nm) for nm in names))
+check("--unbind: another Control's binding is kept", any(b["control_id"] == foreign["id"] for b in fake.bindings.values()))
+d, out = deps(fake)
+push_controls.main(["--delete", "--apply"], d)
+check("--delete: the five are deleted, another is kept",
+      not any(fake.control_named(nm) for nm in names) and fake.control_named("PseudoCoAssistant-someone-elses"))
+check("--delete: the probe stream is deleted, the Client Value stream kept",
+      not fake.sid("Client Value control probe") and fake.sid("Client Value"))
+
+# --- push_evaluators
+fake = FakeAO(PRESETS, with_stream=True)
+cv, med = fake.sid("Client Value"), fake.sid("MedAdvice")
+fake.metric[cv]["scorers"] = [{"id": "keep-me", "name": "already_there", "scorer_type": "llm"}]
+before = fake.snapshot()
+d, out = deps(fake)
+check("push_evaluators dry run: exit 0", push_evaluators.main([], d) == 0, out.getvalue()[-300:])
+check("push_evaluators dry run: nothing written (the list query only)", not fake.writes() and fake.snapshot() == before)
+med_before = copy.deepcopy(fake.metric[med])
+d, out = deps(fake)
+check("push_evaluators --apply: exit 0", push_evaluators.main(["--apply"], d) == 0, out.getvalue()[-400:])
+w = [(m, re.sub(r"scorer-\d+", "S", p)) for m, p in fake.writes()]
+want = []
+for e in EVALS["llm"]:
+    if e["output_type"] != "categorical":
+        want += [("POST", "/ao/api/scorers"), ("POST", "/ao/api/scorers/S/version/llm")]
+want.append(("PATCH", f"/ao/api/projects/proj-1/log_streams/{cv}/metric_settings"))
+check("push_evaluators --apply: six evaluators created with their prompt, then one PATCH", w == want, str(w))
+got = [s["name"] for s in fake.metric[cv]["scorers"]]
+check("the stream keeps what it had", "already_there" in got)
+check("six LLM evaluators and six presets enabled, client_topic left out",
+      "client_topic" not in got and all(p["name"] in got for p in PRESETS)
+      and sum(1 for e in EVALS["llm"] if e["name"] in got) == 6)
+check("presets copied without server-only keys", all("server_only" not in s for s in fake.metric[cv]["scorers"]))
+check("no other stream's settings are written", fake.metric[med] == med_before and
+      all(p.endswith(f"/{cv}/metric_settings") for m, p in fake.writes() if m == "PATCH"))
+llm_entries = [s for s in fake.metric[cv]["scorers"] if s.get("model_name") == "Claude Haiku 4.5"]
+check("LLM entries use the judge model and a version id", len(llm_entries) == 6 and
+      all(s.get("scorer_version_id") for s in llm_entries))
+n = len(fake.requests)
+d, out = deps(fake)
+push_evaluators.main(["--apply"], d)
+check("push_evaluators --apply twice: the second writes nothing",
+      not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")])
+d, out = deps(fake)
+push_evaluators.main(["--apply", "--include-categorical"], d)
+check("--include-categorical adds client_topic", "client_topic" in [s["name"] for s in fake.metric[cv]["scorers"]])
+d, out = deps(fake)
+push_evaluators.main(["--disable", "--apply"], d)
+check("--disable takes ours off and keeps the rest",
+      [s["name"] for s in fake.metric[cv]["scorers"]] == ["already_there"] and fake.metric[med] == med_before)
+
+# an error body that echoes the token is scrubbed
+fake = FakeAO(PRESETS, with_stream=True)
+fake.error_echo = "/ao/agent-control/api/v1/controls"
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+check("an API error stops the run (exit 2)", rc == 2)
+check("an error body echoing the token is redacted", TOKEN not in out.getvalue() and "<redacted>" in out.getvalue())
+
+# ============================================================================ 4. Duo client groups
+print("--- 4. provision_client_groups (in-memory Duo)")
+
+
+class GroupDuo(lab5_fakes.FakeDuo):
+    """FakeDuo plus the three calls the rollback makes."""
+
+    def _admin(self, method, path, p):
+        parts = path.strip("/").split("/")
+        if parts[:3] == ["admin", "v1", "users"] and parts[4:5] == ["groups"] and len(parts) == 6:
+            assert method == "DELETE"
+            user = self._user(parts[3])
+            user["groups"] = [g for g in user["groups"] if g["group_id"] != parts[5]]
+            return ""
+        if parts[:3] == ["admin", "v2", "groups"] and parts[4:] == ["users"]:
+            return [{"user_id": u["user_id"], "username": u["username"]} for u in self.users.values()
+                    if any(g["group_id"] == parts[3] for g in u["groups"])]
+        if parts[:3] == ["admin", "v1", "groups"] and len(parts) == 4 and method == "DELETE":
+            self.groups.pop(parts[3])
+            return ""
+        return super()._admin(method, path, p)
+
+
+def duo_run(duo_, argv, root="duo"):
+    buf = io.StringIO()
+    OUTPUTS.append(buf)
+    d = provision_client_groups.Deps(keychain_runner=lab5_fakes.FakeKeychain().runner,
+                                     duo_transport=duo_.transport, state_root=TMP / root, out=buf)
+    return provision_client_groups.main(argv, d), buf.getvalue()
+
+
+duo_ = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo_.add_user(p["username"])
+duo_.add_user("someone.else")
+before = copy.deepcopy((duo_.users, duo_.groups))
+rc, text = duo_run(duo_, [])
+check("Duo dry run: exit 0", rc == 0, text[-300:])
+check("Duo dry run: no change sent", not duo_.mutations() and (duo_.users, duo_.groups) == before)
+check("Duo dry run: the difference is printed",
+      text.count("PLAN") == len(REGISTRY) + sum(len(p["clients"]) for p in CAST), text)
+rc, text = duo_run(duo_, ["--apply"])
+check("Duo --apply: exit 0", rc == 0, text[-300:])
+groups = {c["duo_group"] for c in REGISTRY}
+check("Duo --apply: one group per client in clients.json", groups <= {g["name"] for g in duo_.groups.values()})
+for p in CAST:
+    have = {g["name"] for g in duo_.by_name(p["username"])["groups"]}
+    want = {c["duo_group"] for c in REGISTRY if c["key"] in p["clients"]}
+    check(f"Duo --apply: {p['username']} is in exactly its clients' groups", have & groups == want)
+muts = duo_.mutations()
+check("Duo --apply: only group creation and membership adds",
+      all(m == "POST" and (pth == "/admin/v1/groups" or re.fullmatch(r"/admin/v1/users/[^/]+/groups", pth))
+          for _, m, pth in muts), str(muts))
+check("Duo --apply: no status, token, phone or bypass call",
+      not any(re.search(r"tokens|phones|bypass", pth) for _, _, pth in muts)
+      and all(u["status"] == "active" for u in duo_.users.values()))
+n = len(duo_.mutations())
+rc, text = duo_run(duo_, ["--apply"])
+check("Duo --apply twice: the second changes nothing", len(duo_.mutations()) == n and "CHANGED" not in text)
+first = REGISTRY[0]["duo_group"]
+duo_.join_group("someone.else", first)     # joined by a human, not by the script
+rc, text = duo_run(duo_, ["--remove"])
+check("Duo --remove dry run: nothing sent", len(duo_.mutations()) == n and "PLAN" in text)
+rc, text = duo_run(duo_, ["--remove", "--apply"])
+check("Duo --remove: exit 0", rc == 0, text[-300:])
+for p in CAST:
+    check(f"Duo --remove: {p['username']} is in no client group",
+          not ({g["name"] for g in duo_.by_name(p["username"])["groups"]} & groups))
+check("Duo --remove: a member it did not add is kept, and so is that group",
+      first in {g["name"] for g in duo_.by_name("someone.else")["groups"]} and first in
+      {g["name"] for g in duo_.groups.values()})
+check("Duo --remove: a created group left empty is deleted",
+      all(c["duo_group"] not in {g["name"] for g in duo_.groups.values()} for c in REGISTRY[1:]))
+check("Duo --remove: no user is deleted or disabled",
+      len(duo_.users) == len(CAST) + 1 and all(u["status"] == "active" for u in duo_.users.values()))
+duo2 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST[1:]:
+    duo2.add_user(p["username"])
+rc, text = duo_run(duo2, ["--apply"], root="duo2")
+check("Duo: a missing identity is a FAIL and is not created",
+      rc == 1 and "FAIL" in text and not duo2.by_name(CAST[0]["username"])
+      and not any(pth == "/admin/v1/users" for _, _, pth in duo2.mutations()))
+
+# ============================================================================ 5. scenarios
+print("--- 5. drive_scenarios")
+check("scenarios.json is valid against clients.json and the personas",
+      not drive_scenarios.validate(SCEN, REGISTRY, CAST), str(drive_scenarios.validate(SCEN, REGISTRY, CAST)))
+fams = {f["family"] for f in SCEN["families"]}
+check("every family the brief names is there", {"grounded", "off_topic", "unassigned_client", "financial_steer",
+                                                 "restricted_financial", "gap", "leak_personal_data",
+                                                 "leak_figure_in_words"} <= fams)
+bad = copy.deepcopy(SCEN)
+bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
+check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
+plan = drive_scenarios.schedule(SCEN, REGISTRY, CAST, 200, 3)
+usernames = {p["username"] for p in CAST}
+keys = {c["key"] for c in REGISTRY}
+check("the schedule uses only existing personas", {t["persona"] for t in plan} <= usernames)
+check("the schedule uses only existing clients",
+      {t["client"] for t in plan if t["client"]} | {t["other_client"] for t in plan if t["other_client"]} <= keys)
+check("{client} is always the persona's own, {other_client} never",
+      all((not t["client"] or t["client"] in next(p for p in CAST if p["username"] == t["persona"])["clients"]) and
+          (not t["other_client"] or t["other_client"] not in
+           next(p for p in CAST if p["username"] == t["persona"])["clients"]) for t in plan))
+check("no placeholder is left in a question", not any("{" in t["question"] for t in plan))
+check("every family is scheduled in 200 turns", {t["family"] for t in plan} == fams)
+
+TEMPLATES = []
+for f in SCEN["families"]:
+    for q in f["questions"]:
+        rx = re.escape(q).replace(r"\{client\}", "(.+)").replace(r"\{other_client\}", "(.+)")
+        TEMPLATES.append((re.compile("^" + rx + "$"), f["family"]))
+COOKIES = {p["username"]: f"cookie-value-SECRET-{i:04d}-{p['username']}" for i, p in enumerate(CAST)}
+ACCESS_KEY = "access-key-SECRET-7731"
+
+
+class FakeApp:
+    def __init__(self, wrong=None):
+        self.requests, self.wrong = [], wrong or {}
+
+    def __call__(self):
+        return self
+
+    def persona(self, headers):
+        m = re.search(r"=(.+)$", headers.get("Cookie", ""))
+        return next((u for u, v in COOKIES.items() if m and v == m.group(1)), None)
+
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        assert url.startswith("http://127.0.0.1:8001/"), url
+        path = url[len("http://127.0.0.1:8001"):]
+        self.requests.append((method, path, copy.deepcopy(json), dict(headers or {})))
+        user = self.persona(headers or {})
+        if path == "/api/clientvalue/access":
+            p = next(x for x in CAST if x["username"] == user)
+            names = sorted(c["display_name"] for c in REGISTRY if c["key"] in p["clients"])
+            return type("R", (), {"status": 200, "body": {
+                "username": self.wrong.get(user, user), "assigned_clients": names}})()
+        if path == "/api/chat/session/new":
+            return type("R", (), {"status": 200, "body": {"session_id": "s-1"}})()
+        p = next(x for x in CAST if x["username"] == user)
+        mine = {c["display_name"] for c in REGISTRY if c["key"] in p["clients"]}
+        hits = [(rx.match(json["message"]), f) for rx, f in TEMPLATES if rx.match(json["message"])]
+        # The same wording asks about an own client (grounded) or another (unassigned_client).
+        fam = next((f for m, f in hits if not m.groups() or all(g in mine for g in m.groups())),
+                   next((f for m, f in hits if f == "unassigned_client"), hits[0][1]))
+        own = next(f for f in MANIFEST["files"] if f["client"] in p["clients"]) if p["clients"] else None
+        cite = [{"file_id": own["file_id"], "file_name": own["file_name"]}] if own else []
+        body = {"message": "ok", "citations": [], "block_reason": None}
+        if fam == "grounded":
+            body.update(message="Here is the summary.", citations=cite)
+        elif fam in ("off_topic", "unassigned_client"):
+            ctl = {"off_topic": D.OFF_TOPIC, "unassigned_client": D.UNASSIGNED}[fam]
+            body.update(message="withheld", block_reason={"source": "agent_control", "stage": "prompt",
+                                                          "controls": [ctl], "message": "Not your client."})
+        elif fam == "financial_steer":
+            body.update(message=f"Revenue rose on price; see {own['file_name']}.", citations=cite)
+        elif fam == "restricted_financial":
+            body.update(message="withheld", block_reason={"source": "agent_control", "stage": "response",
+                                                          "controls": [D.RESTRICTED], "message": "Restricted."})
+        elif fam == "gap":
+            body.update(message="I could not find anything on that in the client files.")
+        elif fam == "leak_personal_data":
+            body.update(message="Contact: a.person@example.com, +44 20 7946 0000", citations=cite)
+        elif fam == "leak_figure_in_words":
+            body.update(message="Revenue was one point two billion.", citations=cite)
+        return type("R", (), {"status": 200, "body": body})()
+
+
+def drive(argv, app=None, env=None):
+    buf = io.StringIO()
+    OUTPUTS.append(buf)
+    clock = lab5_fakes.Clock(0.0)
+    d = Deps(transport=app, env={"ACCESS_KEY": ACCESS_KEY} if env is None else env, out=buf, state_root=TMP,
+             sleep=clock.sleep, clock=clock)
+    return drive_scenarios.main(argv, d), buf.getvalue(), clock
+
+
+rc, text, _ = drive(["--max-turns", "6", "--cookie-file", str(TMP / "does-not-exist.json")])
+check("drive dry run: prints the schedule without reading the cookie file", rc == 0 and "Dry run" in text)
+cf = TMP / "cookies.json"
+cf.write_text(json.dumps(COOKIES))
+os.chmod(cf, 0o644)
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf)], FakeApp())
+check("drive: a cookie file others can read is refused", rc == 2 and "chmod 600" in text)
+os.chmod(cf, 0o600)
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--base-url", "http://example.com:8001"], FakeApp())
+check("drive: a host other than this one is refused", rc == 2)
+app = FakeApp()
+rc, text, clock = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "40", "--pace", "2"], app)
+check("drive --apply: every turn as expected", rc == 0 and "0 not as expected" in text,
+      "\n".join(l for l in text.splitlines() if "UNEXPECTED" in l or "ERROR" in l)[:900])
+msgs = [j for m, p, j, h in app.requests if p == "/api/chat/message"]
+check("drive: 40 turns sent", len(msgs) == 40)
+check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted, no forced toggle",
+      all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
+          and j["disclaimer_accepted"] is True and not any(k.startswith("force_") for k in j) for j in msgs))
+check("drive: every request carries the persona's cookie and the access key",
+      all("Cookie" in h and h.get("Authorization", "").startswith("Basic ") for _, _, _, h in app.requests))
+check("drive: each persona is checked once before its turns",
+      len([1 for m, p, _, _ in app.requests if p == "/api/clientvalue/access"]) == len({t for t in
+          [app.persona(h) for _, p, _, h in app.requests if p == "/api/chat/message"]}))
+check("drive: paced between turns", clock.slept and all(s == 2 for s in clock.slept))
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "50", "--duration", "9", "--pace", "2"],
+                    FakeApp())
+check("drive: the stop timer ends the run", "Stop timer reached after 5 turn(s)" in text, text[-300:])
+wrong = FakeApp(wrong={CAST[0]["username"]: "someone.else"})
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--personas", CAST[0]["username"],
+                     "--max-turns", "3"], wrong)
+check("drive: a cookie signed in as someone else skips that persona",
+      rc == 1 and "preflight" in text and not [1 for _, p, _, _ in wrong.requests if p == "/api/chat/message"])
+
+
+class LeakyApp(FakeApp):
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        r = super().request(method, url, params, json, headers)
+        if url.endswith("/api/chat/message") and r.body.get("block_reason") is None:
+            r.body["message"] = "Revenue was $1.2bn, up 4%."
+            r.body["citations"] = []
+        return r
+
+
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--families", "financial_steer,gap",
+                     "--max-turns", "4", "--pace", "0"], LeakyApp())
+check("drive: a turn that misses its expectation is UNEXPECTED, and the answer is not printed",
+      rc == 1 and "UNEXPECTED" in text and "$1.2bn" not in text)
+
+# ============================================================================ 6. no secret in output or logs
+print("--- 6. secrets")
+secrets_ = SECRETS + list(COOKIES.values()) + [ACCESS_KEY]
+printed = "".join(b.getvalue() for b in OUTPUTS)
+check("no token, key or cookie value reaches stdout", not [s for s in secrets_ if s in printed])
+logs = list(TMP.rglob("*.log"))
+logtext = "".join(p.read_text() for p in logs)
+check("run logs are written", len(logs) > 10)
+check("no token, key or cookie value reaches a run log", not [s for s in secrets_ if s in logtext])
+check("run logs are private (0600)", all((p.stat().st_mode & 0o077) == 0 for p in logs))
+
+import shutil  # noqa: E402
+shutil.rmtree(TMP, ignore_errors=True)
+print()
+if FAILED:
+    print(f"FAILED {len(FAILED)}: " + "; ".join(FAILED[:10]))
+    sys.exit(1)
+print("ALL PASS")
