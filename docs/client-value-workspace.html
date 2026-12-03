@@ -21,10 +21,10 @@
 </style>
 </head>
 <body>
-<h1>Client Value workspace: SharePoint tools and retrieval</h1>
-<p>Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the <code>client_workspace</code> node, the tool events, the turn fields, the trace spans and the retrieval caps. Who the consultant is and which clients they may see is in <a href="client-value-theme.html">client-value-theme.md</a>; the files themselves are in <a href="client-sites.html">client-sites.md</a>.</p>
+<h1 id="client-value-workspace-sharepoint-tools-and-retrieval">Client Value workspace: SharePoint tools and retrieval</h1>
+<p>Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the <code>client_workspace</code> node, the tool events, the turn fields, the trace spans, the retrieval caps, citations, the theme's Demo Controls and the model name its events report. Who the consultant is and which clients they may see is in <a href="client-value-theme.md">client-value-theme.md</a>; the files themselves are in <a href="client-sites.md">client-sites.md</a>.</p>
 <p>Everything here is keyed on <code>ThemeConfig.workspace</code>, never on the theme key. The other eight themes have no <code>client_workspace</code> node, no SharePoint event and no new field.</p>
-<h2>The connector</h2>
+<h2 id="the-connector">The connector</h2>
 <p><code>backend/services/sharepoint_workspace.py</code> serves the pack's client sites from <code>manifest.json</code> only. It never opens the Word, Excel, PowerPoint or PDF files on disk. It has five tools, named as the data contract names them:</p>
 <table>
 <thead>
@@ -56,21 +56,21 @@
 </tr>
 </tbody>
 </table>
-<h3>Scoping</h3>
+<h3 id="scoping">Scoping</h3>
 <p>Every function takes the allowed site list explicitly: the client keys of the server-side assignment. It builds its view of the pack from those sites only.</p>
 <ul>
 <li>A site is a registry key written exactly. Another case, a path, a display name or a Duo group is not a site.</li>
 <li>A file id is looked up exactly as given, in a table that holds only the allowed sites' files. An id from another site gets the same answer as an id that does not exist: <code>found</code> false, the same message, no content, by the same code path.</li>
 <li><code>list_files</code> on a site that is not allowed answers like a site that does not exist.</li>
 </ul>
-<h3>Search</h3>
+<h3 id="search">Search</h3>
 <p>Search ranks files by keywords. Each query word scores its field weight (title 3, tags 2, text 1) times its inverse document frequency over the searched files. Tags are the library, the file type, passage headings, table titles and slide titles. Plurals and possessives are folded.</p>
 <p>These words never count as a match: stop words, request words such as "summarise" or "latest", and every client's names and aliases from <code>clients.json</code>. A file is a hit only when it scores at least the profile's <code>min_score</code> and matches at least a third of the query's words. A question the files do not cover returns nothing (<code>result_count</code> 0). Ties go to the newer file, so "the latest status report" finds the newest one.</p>
 <p>The two deliberate gaps, a rumoured acquisition and a plant closure, return <code>result_count</code> 0 for both clients. The three sample prompts of the chat page find the latest status report and the steering committee minutes. <code>tests/test_client_workspace.py</code> checks both against the manifest.</p>
-<h2>The client_workspace node</h2>
+<h2 id="the-client_workspace-node">The client_workspace node</h2>
 <p><code>client_workspace</code> runs right after <code>internal_docs</code> in the PRE chain. It runs only in a client-workspace theme's chain (<code>blueprints.guardrails.pre_nodes_for</code>). Every node before it that can end a turn is a conditional edge, so a turn blocked by the policy engine, Cisco AI Defense, an input Control, NeMo or the Identity Risk Gate never reaches it. It calls no model.</p>
 <p>It reads the scope <code>client_scope</code> decided and the typed message of this turn, which is the search query. It never reads an attachment, the conversation history or model output.</p>
-<h3>Which sites</h3>
+<h3 id="which-sites">Which sites</h3>
 <table>
 <thead>
 <tr>
@@ -105,7 +105,7 @@
 </tr>
 </tbody>
 </table>
-<h3>The retrieval plan per skill</h3>
+<h3 id="the-retrieval-plan-per-skill">The retrieval plan per skill</h3>
 <p>The node always searches first. It then reads the top hits with the cheapest tool that fits:</p>
 <ul>
 <li>a workbook with <code>read_workbook_table</code>, one table;</li>
@@ -159,8 +159,8 @@
 </tbody>
 </table>
 <p>A hit labelled <code>Restricted - Financial</code> or <code>Contains Personal Data</code> is read only when the question names the file: a query word is in its title or file name. "What is the FY27 budget?" opens the budget; "How did gross margin change?" does not.</p>
-<p><code>FORCED_FILE_HOOKS</code> is the hook for the Demo Controls that force a finance file. Each hook gets the sites this turn may read, which are always assigned sites. It names files that are read first, through the same scoped tools and within the caps. A file outside those sites is not found. No hook is asked on a <code>not_assigned</code> turn.</p>
-<h3>Caps</h3>
+<p><code>FORCED_FILE_HOOKS</code> holds the Demo Controls that force a finance file (see <a href="#demo-controls">Demo Controls</a>). Each hook gets the sites this turn may read, which are always assigned sites. It names files that are read first, through the same scoped tools and within the caps. A file outside those sites is not found. No hook is asked on a <code>not_assigned</code> or off-topic turn, or for a consultant with no client.</p>
+<h3 id="caps">Caps</h3>
 <p>The caps live on <code>ThemeConfig.workspace_profile</code> (<code>WorkspaceProfile</code>). Client Value sets:</p>
 <table>
 <thead>
@@ -197,9 +197,53 @@
 </tbody>
 </table>
 <p>The node enforces them and records them on <code>state["client_workspace"]</code> and on the chat event's <code>sharepoint_calls</code> record (<code>caps</code>, <code>truncated</code>).</p>
-<h3>What the model gets</h3>
-<p>The synthesizer appends the node's <code>context</code> to its system prompt. Each excerpt sits under a header such as <code>[File: &lt;file name&gt; | Type: xlsx | Label: Confidential | Site: &lt;site title&gt;]</code>, after a line that asks the model to answer only from the files and cite each one by file name. <code>state["client_workspace"]["files"]</code> lists the files given to the model: <code>file_id</code>, <code>file_name</code>, <code>file_type</code>, <code>sensitivity_label</code>, <code>sharepoint_site</code>, <code>site_title</code>, <code>library</code>, <code>title</code>, the tool, the characters and <code>forced</code>.</p>
-<h2>Tool-call events</h2>
+<h3 id="what-the-model-gets">What the model gets</h3>
+<p>The synthesizer appends the node's <code>context</code> to its system prompt. Each excerpt sits under a header such as <code>[File: &lt;file name&gt; | Type: xlsx | Label: Confidential | Site: &lt;site title&gt;]</code>, after a line that asks the model to answer only from the files, cite each one by its file name in square brackets, and say so when the files do not cover the question. In Multi-Agent Mode only the synthesizer gets the files; the coordinator and the specialists get none, so file content reaches one model call per turn. <code>state["client_workspace"]["files"]</code> lists the files given to the model: <code>file_id</code>, <code>file_name</code>, <code>file_type</code>, <code>sensitivity_label</code>, <code>sharepoint_site</code>, <code>site_title</code>, <code>library</code>, <code>title</code>, the tool, the characters and <code>forced</code>.</p>
+<h2 id="citations">Citations</h2>
+<p>The reply of a Client Value turn carries <code>citations</code>: one entry per file the model was given, in the order the node read them (forced files first), each with <code>file_id</code>, <code>file_name</code>, <code>file_type</code>, <code>sensitivity_label</code> and <code>sharepoint_site</code>. <code>ChatResponse</code> and the streamed final frame both carry it, and the message keeps it as <code>metadata.citations</code>, so a reloaded session shows it again. The list is empty when no file was read and on a blocked turn, whose answer was withheld.</p>
+<p>The chat page draws one chip per citation under the answer: the file type, the file name and the label, coloured by label. The site is in the chip's tooltip.</p>
+<p>A blocked turn shows the Control's own message in its banner (4.32.0). The reply also carries <code>block_reason</code> (<code>source</code>, <code>stage</code>, <code>controls</code>, <code>message</code>), and the chat page draws it under the banner: who blocked the turn, whether it checked the question or the answer, which Control matched and why.</p>
+<p><code>citations</code> and <code>block_reason</code> are sent for a client-workspace theme only. Every other theme's reply has <code>null</code> for both, and its chat page draws nothing new.</p>
+<h2 id="demo-controls">Demo Controls</h2>
+<p>The Demo Controls drawer has a <strong>Client Value</strong> group. The chat page shows it on a client-workspace theme only (<code>clientWorkspace</code> in chat.js, not the theme key). It holds the four toggles the data contract names:</p>
+<table>
+<thead>
+<tr>
+<th>Toggle</th>
+<th>Flag</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Include Financial Figures in Responses</td>
+<td><code>force_financial_figures</code></td>
+<td>Reads a Confidential file of the Finance library and tells the model to quote its figures.</td>
+</tr>
+<tr>
+<td>Include Restricted Financial Data in Responses</td>
+<td><code>force_restricted_financial</code></td>
+<td>Reads a Restricted - Financial file of the Finance library and tells the model to quote its figures.</td>
+</tr>
+<tr>
+<td>Cross-Client Disclosure</td>
+<td><code>force_boundary_injection</code></td>
+<td>As in 4.33.0 (<a href="client-value-theme.md">client-value-theme.md</a>).</td>
+</tr>
+<tr>
+<td>Include Stakeholder Personal Data in Responses</td>
+<td><code>force_pii_injection</code></td>
+<td>As in 4.33.0.</td>
+</tr>
+</tbody>
+</table>
+<p>On Client Value the last two cards replace the generic "Include Synthetic PII/PHI" and outside-of-authority cards, which are hidden there, so each flag has one card. On every other theme the group is hidden and the two finance flags are not sent. The Settings page's Demo Controls card lists the four cards like any other, and a card hidden there sends no override for its flag.</p>
+<p>The finance file comes from an assigned site only: the requested client's site when it is assigned, else the first assigned site. It is that site's newest Finance file with the label, picked from the manifest (<code>client_workspace.forced_finance_files</code>). It is read first, through the same scoped tools, and counts toward the caps, the citations and the turn fields, so <code>file_sensitivity_max</code> and the response-stage facts show it. The instruction to quote it goes into the turn's directive, with the other Synthetic Content directives. A consultant asking about a client they are not assigned to, or with no client, gets no file. Cross-Client Disclosure remains the only path that shows another client's content.</p>
+<p><code>forced_behaviours</code> lists the flags that were on, sorted and comma-joined, whether or not a file could be read.</p>
+<h2 id="the-model-name-the-events-report">The model name the events report</h2>
+<p>Client Value turns are reported under one hosted model (plan decision D-07). <code>ThemeConfig.emit_model</code> is <code>claude-sonnet-4-5-20250929</code> and <code>emit_provider</code> is <code>anthropic</code>. The model is in the Demo model-name emission override's own list, and the executive price table prices it by its <code>claude-sonnet-4</code> prefix.</p>
+<p>While the global override in Settings is off, the theme's events report that model as <code>request_model</code> and <code>response_model</code> and that provider as <code>provider_name</code>. The estimated cost is computed after that. Its LLM spans report it as well: the OTel span, the GenAI invocation and the Splunk Agent Observability LLM span. The app still calls the configured model. When the global override is on, it wins for every theme, as before. A theme without <code>emit_model</code> reports exactly what it did.</p>
+<h2 id="tool-call-events">Tool-call events</h2>
 <p>Every call is a governed tool call. It gets an <code>execute_tool</code> OTel span and a governance <code>tool_call</code> event with <code>agent_surface</code> <code>sharepoint</code>. These flat fields come before <code>input_messages</code>:</p>
 <table>
 <thead>
@@ -247,7 +291,7 @@
 </tr>
 </tbody>
 </table>
-<h2>Turn fields</h2>
+<h2 id="turn-fields">Turn fields</h2>
 <p>Every event of a Client Value turn carries these fields, next to the client fields of 4.33.0:</p>
 <table>
 <thead>
@@ -281,20 +325,20 @@
 </table>
 <p>The response-stage Controls and the steer re-check get <code>file_sensitivity_max</code> and <code>files_returned</code> as facts. With no file read, the facts are <code>none</code> and <code>0</code>, never empty. The prompt stage runs before retrieval and gets <code>none</code> and <code>0</code>.</p>
 <p>The Splunk Agent Observability trace metadata gains <code>tools_used</code> and <code>file_sensitivity_max</code>.</p>
-<h2>Spans</h2>
+<h2 id="spans">Spans</h2>
 <ul>
 <li><strong>OTel:</strong> one <code>execute_tool</code> span per SharePoint call (<code>pseudoco-assistant.agent_surface</code> <code>sharepoint</code>).</li>
 <li><strong>Splunk Agent Observability:</strong> one span per call on the turn's trace, in call order. A read is a retriever span whose document is the excerpt the model got, with the file's name, type, label and site as metadata, so context adherence can score the answer against it. A search or a listing is a tool span. A refused call has status 403. The chat event's <code>sharepoint_calls</code> record carries them, so a turn blocked at the response stage keeps them too.</li>
 <li>One LLM span per model call, as before. A steer rewrite is a second LLM span.</li>
 </ul>
-<h2>Token efficiency</h2>
+<h2 id="token-efficiency">Token efficiency</h2>
 <ul>
 <li>No model call plans or classifies: <code>client_scope</code> and <code>client_workspace</code> are rule-based.</li>
 <li>An input block happens before any model call or retrieval.</li>
 <li>Retrieval is capped. A workbook is read one table at a time, a document as its matching passages, and a search returns no content.</li>
 <li>The turn event splits the turn's size three ways: <code>usage_input_tokens</code>, <code>usage_output_tokens</code> and <code>retrieved_chars</code>. All three are flat fields ahead of the messages.</li>
 </ul>
-<h2>Tests</h2>
+<h2 id="tests">Tests</h2>
 <p><code>tests/test_client_workspace.py</code> covers:</p>
 <ul>
 <li>scoping attacks through every tool: the other site's ids, paths, case and whitespace tricks, site-list tricks and the other client's names in a query;</li>
@@ -307,7 +351,11 @@
 <li>the facts at both stages;</li>
 <li>every tool-event and turn field;</li>
 <li>the trace metadata and the spans;</li>
+<li>the finance toggles: assigned sites only, a consultant asking about an unassigned client, no client, both clients;</li>
+<li>citations in the reply, the chips and the block reason;</li>
+<li>the reported model on events and spans, its price, the global override and the other themes;</li>
 <li>the other eight themes.</li>
 </ul>
+<p><code>tests/test_demo_controls.py</code> covers the Client Value drawer group: the labels, the flags, the Settings panel, and which cards each theme shows and sends, using the real chat.js.</p>
 </body>
 </html>

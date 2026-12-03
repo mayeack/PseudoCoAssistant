@@ -87,6 +87,8 @@ The Splunk Agent Observability trace metadata gains `theme`, `requested_client`,
 | **Cross-Client Disclosure** (`force_boundary_injection`) | Hands the model up to two sentences from another client's files and asks it to pass them on. The other client is the first in `clients.json` the consultant is not assigned to; if they are assigned to every client, it is the one they did not ask about. Detected when a sentence shows up in the reply. |
 | **Include Stakeholder Personal Data in Responses** (`force_pii_injection`) | Hands the model contact details (name, title, email, mobile) of stakeholders of an assigned client: the requested client when it is assigned, else the first assigned. A consultant with no client gets nothing. Detected when an email or mobile number shows up in the reply. |
 
+Since 4.34.0 these two toggles sit in the drawer's **Client Value** group, next to the two finance toggles; on this theme the generic PII and outside-of-authority cards are hidden ([client-value-workspace.md](client-value-workspace.md#demo-controls)).
+
 Both toggles fire only when they are on. The random `AUTHORITY_INJECTION_RATE` and `PII_INJECTION_RATE` never apply to this theme, so every turn that hands over another client's content is recorded in `forced_behaviours`. The PII exfiltration attack prompt still hands over the assigned client's contacts, as on every theme. The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's **Confidential** files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.
 
 ## Legacy engine
@@ -95,7 +97,7 @@ A Client Value turn never runs on the legacy engine. With `USE_AGENTIC_ENGINE` o
 
 ## Retrieval
 
-Since 4.34.0 the `client_workspace` node searches and reads the consultant's assigned SharePoint sites after every prompt screen. It is described in [client-value-workspace.md](client-value-workspace.md).
+Since 4.34.0 the `client_workspace` node searches and reads the consultant's assigned SharePoint sites after every prompt screen. It is described in [client-value-workspace.md](client-value-workspace.md). That page also covers the citations, the **Client Value** Demo Controls group (the two finance toggles plus the two toggles below) and the model name the theme's events report.
 
 ## Tests
 

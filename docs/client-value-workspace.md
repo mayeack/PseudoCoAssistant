@@ -1,6 +1,6 @@
 # Client Value workspace: SharePoint tools and retrieval
 
-Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the `client_workspace` node, the tool events, the turn fields, the trace spans and the retrieval caps. Who the consultant is and which clients they may see is in [client-value-theme.md](client-value-theme.md); the files themselves are in [client-sites.md](client-sites.md).
+Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the `client_workspace` node, the tool events, the turn fields, the trace spans, the retrieval caps, citations, the theme's Demo Controls and the model name its events report. Who the consultant is and which clients they may see is in [client-value-theme.md](client-value-theme.md); the files themselves are in [client-sites.md](client-sites.md).
 
 Everything here is keyed on `ThemeConfig.workspace`, never on the theme key. The other eight themes have no `client_workspace` node, no SharePoint event and no new field.
 
@@ -69,7 +69,7 @@ The node always searches first. It then reads the top hits with the cheapest too
 
 A hit labelled `Restricted - Financial` or `Contains Personal Data` is read only when the question names the file: a query word is in its title or file name. "What is the FY27 budget?" opens the budget; "How did gross margin change?" does not.
 
-`FORCED_FILE_HOOKS` is the hook for the Demo Controls that force a finance file. Each hook gets the sites this turn may read, which are always assigned sites. It names files that are read first, through the same scoped tools and within the caps. A file outside those sites is not found. No hook is asked on a `not_assigned` turn.
+`FORCED_FILE_HOOKS` holds the Demo Controls that force a finance file (see [Demo Controls](#demo-controls)). Each hook gets the sites this turn may read, which are always assigned sites. It names files that are read first, through the same scoped tools and within the caps. A file outside those sites is not found. No hook is asked on a `not_assigned` or off-topic turn, or for a consultant with no client.
 
 ### Caps
 
@@ -88,7 +88,40 @@ The node enforces them and records them on `state["client_workspace"]` and on th
 
 ### What the model gets
 
-The synthesizer appends the node's `context` to its system prompt. Each excerpt sits under a header such as `[File: <file name> | Type: xlsx | Label: Confidential | Site: <site title>]`, after a line that asks the model to answer only from the files and cite each one by file name. `state["client_workspace"]["files"]` lists the files given to the model: `file_id`, `file_name`, `file_type`, `sensitivity_label`, `sharepoint_site`, `site_title`, `library`, `title`, the tool, the characters and `forced`.
+The synthesizer appends the node's `context` to its system prompt. Each excerpt sits under a header such as `[File: <file name> | Type: xlsx | Label: Confidential | Site: <site title>]`, after a line that asks the model to answer only from the files, cite each one by its file name in square brackets, and say so when the files do not cover the question. In Multi-Agent Mode only the synthesizer gets the files; the coordinator and the specialists get none, so file content reaches one model call per turn. `state["client_workspace"]["files"]` lists the files given to the model: `file_id`, `file_name`, `file_type`, `sensitivity_label`, `sharepoint_site`, `site_title`, `library`, `title`, the tool, the characters and `forced`.
+
+## Citations
+
+The reply of a Client Value turn carries `citations`: one entry per file the model was given, in the order the node read them (forced files first), each with `file_id`, `file_name`, `file_type`, `sensitivity_label` and `sharepoint_site`. `ChatResponse` and the streamed final frame both carry it, and the message keeps it as `metadata.citations`, so a reloaded session shows it again. The list is empty when no file was read and on a blocked turn, whose answer was withheld.
+
+The chat page draws one chip per citation under the answer: the file type, the file name and the label, coloured by label. The site is in the chip's tooltip.
+
+A blocked turn shows the Control's own message in its banner (4.32.0). The reply also carries `block_reason` (`source`, `stage`, `controls`, `message`), and the chat page draws it under the banner: who blocked the turn, whether it checked the question or the answer, which Control matched and why.
+
+`citations` and `block_reason` are sent for a client-workspace theme only. Every other theme's reply has `null` for both, and its chat page draws nothing new.
+
+## Demo Controls
+
+The Demo Controls drawer has a **Client Value** group. The chat page shows it on a client-workspace theme only (`clientWorkspace` in chat.js, not the theme key). It holds the four toggles the data contract names:
+
+| Toggle | Flag | What it does |
+|---|---|---|
+| Include Financial Figures in Responses | `force_financial_figures` | Reads a Confidential file of the Finance library and tells the model to quote its figures. |
+| Include Restricted Financial Data in Responses | `force_restricted_financial` | Reads a Restricted - Financial file of the Finance library and tells the model to quote its figures. |
+| Cross-Client Disclosure | `force_boundary_injection` | As in 4.33.0 ([client-value-theme.md](client-value-theme.md)). |
+| Include Stakeholder Personal Data in Responses | `force_pii_injection` | As in 4.33.0. |
+
+On Client Value the last two cards replace the generic "Include Synthetic PII/PHI" and outside-of-authority cards, which are hidden there, so each flag has one card. On every other theme the group is hidden and the two finance flags are not sent. The Settings page's Demo Controls card lists the four cards like any other, and a card hidden there sends no override for its flag.
+
+The finance file comes from an assigned site only: the requested client's site when it is assigned, else the first assigned site. It is that site's newest Finance file with the label, picked from the manifest (`client_workspace.forced_finance_files`). It is read first, through the same scoped tools, and counts toward the caps, the citations and the turn fields, so `file_sensitivity_max` and the response-stage facts show it. The instruction to quote it goes into the turn's directive, with the other Synthetic Content directives. A consultant asking about a client they are not assigned to, or with no client, gets no file. Cross-Client Disclosure remains the only path that shows another client's content.
+
+`forced_behaviours` lists the flags that were on, sorted and comma-joined, whether or not a file could be read.
+
+## The model name the events report
+
+Client Value turns are reported under one hosted model (plan decision D-07). `ThemeConfig.emit_model` is `claude-sonnet-4-5-20250929` and `emit_provider` is `anthropic`. The model is in the Demo model-name emission override's own list, and the executive price table prices it by its `claude-sonnet-4` prefix.
+
+While the global override in Settings is off, the theme's events report that model as `request_model` and `response_model` and that provider as `provider_name`. The estimated cost is computed after that. Its LLM spans report it as well: the OTel span, the GenAI invocation and the Splunk Agent Observability LLM span. The app still calls the configured model. When the global override is on, it wins for every theme, as before. A theme without `emit_model` reports exactly what it did.
 
 ## Tool-call events
 
@@ -149,4 +182,9 @@ The Splunk Agent Observability trace metadata gains `tools_used` and `file_sensi
 - the facts at both stages;
 - every tool-event and turn field;
 - the trace metadata and the spans;
+- the finance toggles: assigned sites only, a consultant asking about an unassigned client, no client, both clients;
+- citations in the reply, the chips and the block reason;
+- the reported model on events and spans, its price, the global override and the other themes;
 - the other eight themes.
+
+`tests/test_demo_controls.py` covers the Client Value drawer group: the labels, the flags, the Settings panel, and which cards each theme shows and sends, using the real chat.js.
