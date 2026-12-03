@@ -1,25 +1,29 @@
 """Who may read a conversation served by a client-workspace theme (Client Value,
-since 4.36.0; docs/client-value-theme.md).
+since 4.36.0; docs/client-value-theme.md, "Who can read a conversation").
 
-The chat router keeps one signed-in user's turns out of another's thread
-(``routers/chat._owner_conflict``, enforced while DUO_ENABLED is on). The
-governance page and the session analytics read conversations too:
-``GET /admin/governance/session/{id}``, ``GET /api/analytics/sessions``,
-``/api/analytics/session/summary``, ``/api/analytics/session/conversation``
-and ``POST /api/analytics/feedback/{kind}``. A Client Value conversation holds
-one consultant's client content, which another consultant in the same room
-must not read, so on those routes such a conversation is:
+The routes that return, summarise or list a conversation:
+``GET /api/chat/session/{id}``, ``GET /admin/governance/session/{id}``,
+``GET /api/analytics/sessions``, ``/api/analytics/session/summary``,
+``/api/analytics/session/conversation`` and ``POST /api/analytics/feedback/{kind}``.
+A Client Value conversation holds one consultant's client content. On those
+routes it is read:
 
-- readable by its owner, by the same rule the chat router applies
-  (``_owner_conflict``: while Duo sign-in is on, only the signed-in owner);
-- readable by a caller with Settings access (the facilitator: the
-  ``md_settings`` cookie or the ``X-Settings-Code`` header,
-  ``settings_gate.request_has_settings_access``), who sees every session;
-- with no stored owner, readable by a Settings-access holder only.
+- Duo sign-in ON: by its owner, by the rule the chat router applies
+  (``routers/chat._owner_conflict``: only the signed-in owner), and by a caller
+  with Settings access (the facilitator: the ``md_settings`` cookie or the
+  ``X-Settings-Code`` header, ``settings_gate.request_has_settings_access``),
+  who sees every session. A conversation with no stored owner is for
+  Settings-access holders only. On a host with no Settings code nobody holds
+  Settings access, so there only the owner reads it. Anyone else gets the
+  answer an unknown session gets (404, absent from lists), so its existence is
+  not revealed.
+- Duo sign-in OFF: by any caller who passes the room key, on every route,
+  exactly as the chat router allows. With sign-in off the persona picker lets
+  anyone in the room be any consultant, so the room is one trust domain, and a
+  host without a Settings code must still be able to open the governance page
+  for a Client Value session.
 
-Anyone else gets the answer an unknown session gets (404, absent from lists),
-so its existence is not revealed. A conversation of any other theme is read
-exactly as before.
+A conversation of any other theme is read exactly as before.
 
 A conversation is a client-workspace one when the chat router recorded the
 serving theme on it (``WORKSPACE_THEME_KEY`` in ``conversation_metadata``,
@@ -65,10 +69,14 @@ def has_facilitator_access(request: Any) -> bool:
 def may_read(request: Any, conversation: Any) -> bool:
     """Whether the caller may read ``conversation`` on a route that returns,
     summarises or lists it. Always True for a conversation no client-workspace
-    theme served."""
+    theme served, and for every conversation while Duo sign-in is off."""
     if conversation is None:
         return False
     if not is_workspace_conversation(conversation):
+        return True
+    from backend.config import settings
+
+    if not getattr(settings, "duo_enabled", False):
         return True
     if has_facilitator_access(request):
         return True

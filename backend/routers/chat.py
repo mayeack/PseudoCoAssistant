@@ -7,6 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
+from types import SimpleNamespace
 import json
 from datetime import datetime, timedelta
 
@@ -23,7 +24,7 @@ from backend.models.db_models import Conversation
 from backend.database.db import get_db
 from backend.services import attachments
 from backend.services.recommendation_engine import TURN_ERROR_BODY, RecommendationEngine, served_theme_key
-from backend.services.conversation_access import WORKSPACE_THEME_KEY
+from backend.services.conversation_access import WORKSPACE_THEME_KEY, is_workspace_conversation
 from backend.services.auto_prompter import auto_prompter
 from backend.services.enduser_pool import pick_enduser_id
 from backend.services.identity_store import IdentitySnapshot
@@ -48,10 +49,10 @@ sessions: Dict[str, Dict[str, Any]] = {}
 # Conversation.conversation_metadata (and mirrored as "owner" on the in-memory
 # session). Thread integrity, not confidentiality: the room shares one access
 # key, so this only stops one identity's turns landing in another's thread.
-# Enforced only while DUO_ENABLED is on (see _owner_conflict). The one
-# exception is a conversation a client-workspace theme served (Client Value,
-# since 4.36.0): the governance and analytics routes show it to its owner, by
-# this same rule, and to the facilitator only
+# Enforced only while DUO_ENABLED is on (see _owner_conflict). A conversation
+# a client-workspace theme served (Client Value, since 4.36.0) is also shown to
+# a Settings-access holder, and with no owner to Settings-access holders only,
+# while DUO_ENABLED is on; off, to the whole room as here
 # (backend/services/conversation_access.py).
 OWNER_KEY = "identity_owner"
 OWNER_CONFLICT_DETAIL = ("This conversation belongs to another signed-in user. "
@@ -111,8 +112,9 @@ def _served_workspace_theme(theme: Optional[str]) -> Optional[str]:
 
 def _mark_workspace(db: Session, session_id: str, session: Dict[str, Any], theme_key: str) -> None:
     """Record on the conversation that a client-workspace theme served it
-    (since 4.36.0): the governance and analytics routes then show it to its
-    owner and the facilitator only (backend/services/conversation_access.py).
+    (since 4.36.0): while Duo sign-in is on, the session, governance and
+    analytics routes then show it to its owner and Settings-access holders
+    only (backend/services/conversation_access.py).
     Once per conversation; every other theme's conversation is never touched."""
     if session.get(WORKSPACE_THEME_KEY):
         return
@@ -974,18 +976,31 @@ async def get_session(session_id: str, request: Request, db: Session = Depends(g
 
     While DUO_ENABLED is on, a conversation owned by a signed-in user (Lab 5)
     is a 404 to anyone else, an anonymous caller included -- the same answer as
-    a session that does not exist. Off, ownership is not enforced."""
+    a session that does not exist. Off, ownership is not enforced. A
+    conversation a client-workspace theme served (Client Value) follows
+    ``conversation_access.may_read`` instead, as on the governance and
+    analytics routes: with Duo sign-in on, also readable by a Settings-access
+    holder, and with no owner by Settings-access holders only."""
+    from backend.services.conversation_access import may_read
+
     identity = current_identity(request)
 
     # Check in-memory first
     if session_id in sessions:
-        if _owner_conflict(sessions[session_id].get("owner"), identity):
+        cached = sessions[session_id]
+        view = SimpleNamespace(conversation_metadata={OWNER_KEY: cached.get("owner"),
+                                                      WORKSPACE_THEME_KEY: cached.get(WORKSPACE_THEME_KEY)},
+                               messages=cached.get("messages"))
+        if is_workspace_conversation(view):
+            if not may_read(request, view):
+                raise HTTPException(status_code=404, detail="Session not found")
+        elif _owner_conflict(cached.get("owner"), identity):
             raise HTTPException(status_code=404, detail="Session not found")
         return {
             "session_id": session_id,
-            "messages": sessions[session_id]["messages"],
-            "escalated": sessions[session_id].get("escalated", False),
-            "created_at": sessions[session_id]["created_at"]
+            "messages": cached["messages"],
+            "escalated": cached.get("escalated", False),
+            "created_at": cached["created_at"]
         }
 
     # Check database
@@ -993,7 +1008,12 @@ async def get_session(session_id: str, request: Request, db: Session = Depends(g
         Conversation.session_id == session_id
     ).first()
 
-    if not conversation or _owner_conflict(_stored_owner(conversation), identity):
+    if not conversation:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if is_workspace_conversation(conversation):
+        if not may_read(request, conversation):
+            raise HTTPException(status_code=404, detail="Session not found")
+    elif _owner_conflict(_stored_owner(conversation), identity):
         raise HTTPException(status_code=404, detail="Session not found")
 
     return {

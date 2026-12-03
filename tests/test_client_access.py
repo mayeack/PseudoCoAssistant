@@ -17,9 +17,11 @@
   6. history (4.36.0): after the assignment narrows mid-session, the earlier
      exchanges about a lost client reach no model call (single agent,
      multi-agent, streaming); an unchanged assignment keeps the history;
-  7. who reads a Client Value conversation (4.36.0): the governance and
-     analytics routes answer its owner and the facilitator, and anyone else
-     as for an unknown session; other themes are read as before.
+  7. who reads a Client Value conversation (4.36.0), on the governance,
+     analytics and chat session routes: with Duo sign-in on, its owner and a
+     Settings-access holder, and anyone else as for an unknown session (an
+     unowned one: Settings-access holders only); with sign-in off, any
+     room-key caller; other themes are read as before.
 
 Side-effect-safe: a temp SQLite database, the LLM boundary stubbed, governance
 events captured instead of written, no Duo / Identity Intelligence. Run
@@ -586,7 +588,7 @@ check("another theme: the full history reaches every model call and no client re
       and client_history.EXCHANGE_KEY not in json.dumps(_conv.messages, default=str), str(len(_llm_msgs)))
 
 # ---------------------------------------------------------------- 7. who reads a Client Value conversation
-print("\n[7] governance and analytics: a Client Value conversation is read by its owner and the facilitator only")
+print("\n[7] who reads a Client Value conversation: with Duo sign-in on, its owner and the facilitator; off, the room")
 from backend.middleware import settings_gate  # noqa: E402
 from backend.middleware.identity import COOKIE_NAME as IDENTITY_COOKIE  # noqa: E402
 from backend.services import identity_store  # noqa: E402
@@ -648,53 +650,110 @@ def listed(headers, sid):
     return r.status_code == 200 and sid in [x["session_id"] for x in r.json()["sessions"]]
 
 
-_unk = reads(ELENA, _unknown)
-for who, hdrs in (("another consultant (elena.sousa)", ELENA), ("an anonymous room-key caller", ANON)):
-    got = reads(hdrs, sid_cv)
-    check(f"{who}: every route answers exactly as for an unknown session (404, same body)",
-          all(got[k].status_code == 404 and got[k].json() == _unk[k].json() for k in got),
-          str({k: v.status_code for k, v in got.items()}))
-    check(f"{who}: dana's Client Value text is in no response", not any(_secret in v.text for v in got.values()))
-    check(f"{who}: the session is absent from /api/analytics/sessions", not listed(hdrs, sid_cv))
-got = reads(DANA, sid_cv)
-check("the owner (dana.lee): every route answers 200, the governance view with her conversation",
-      all(v.status_code == 200 for v in got.values()) and _secret in got["governance"].text
-      and _secret in got["conversation"].text, str({k: v.status_code for k, v in got.items()}))
-check("the owner sees her session listed", listed(DANA, sid_cv))
-for who, hdrs in (("the X-Settings-Code header", FACILITATOR_HDR), ("the md_settings cookie", FACILITATOR_COOKIE)):
-    got = reads(hdrs, sid_cv)
-    check(f"the facilitator ({who}): every route answers 200 and the session is listed",
-          all(v.status_code == 200 for v in got.values()) and _secret in got["governance"].text
-          and listed(hdrs, sid_cv), str({k: v.status_code for k, v in got.items()}))
-got = reads(ELENA, sid_rt)
-check("another theme (retail): another consultant reads and lists it exactly as before",
-      all(v.status_code == 200 for v in got.values()) and "RETAIL-ANSWER-OF-DANA" in got["governance"].text
-      and listed(ELENA, sid_rt) and listed(ANON, sid_rt), str({k: v.status_code for k, v in got.items()}))
+# An unowned Client Value conversation: an anonymous room-key caller's turn
+# with Duo sign-in on (nobody to claim it), and a persona's turn with sign-in
+# off (no owner is ever recorded then).
+sid_anon, r_anon = _turn_as(ANON, "clientvalue", f"What is the {NAME[_B]} FY27 budget?", f"{_secret} anon")
+settings.duo_enabled = False
+_tc.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona("dana.lee"))
+sid_np, r_np = _turn_as(H, "clientvalue", f"What is the {NAME[_B]} FY27 budget?", f"{_secret} persona")
+_tc.cookies.clear()
+settings.duo_enabled = True
+_meta = {s: dbmod.SessionLocal().query(Conversation).filter_by(session_id=s).first().conversation_metadata
+         for s in (sid_anon, sid_np)}
+check("setup: two unowned Client Value conversations (anonymous with Duo on, a persona with Duo off)",
+      r_anon.status_code == 200 and r_np.status_code == 200
+      and all(m.get(WORKSPACE_THEME_KEY) == "clientvalue" and not m.get("identity_owner") for m in _meta.values()),
+      str(_meta))
+
+from backend.routers import chat as chat_router  # noqa: E402
+
+
+def chat_session(headers, sid, cached):
+    """GET /api/chat/session/{id}, answered from the in-memory session
+    (``cached``) or, with it evicted, from the database."""
+    saved = chat_router.sessions.pop(sid, None)
+    try:
+        if cached:
+            if saved is None:
+                return None
+            chat_router.sessions[sid] = saved
+        return _tc.get(f"/api/chat/session/{sid}", headers=headers)
+    finally:
+        if saved is not None:
+            chat_router.sessions[sid] = saved
+
+
+def every_route(headers, sid):
+    out = reads(headers, sid)
+    out["chat_session_memory"] = chat_session(headers, sid, cached=True)
+    out["chat_session_db"] = chat_session(headers, sid, cached=False)
+    return out
+
+
+def _codes(got):
+    return {k: v.status_code for k, v in got.items()}
+
+
+_CODE = settings.settings_access_code
+CALLERS = (("the owner (dana.lee)", DANA, "owner"),
+           ("another consultant (elena.sousa)", ELENA, "other"),
+           ("an anonymous room-key caller", ANON, "anon"),
+           ("a Settings-access holder (X-Settings-Code header)", FACILITATOR_HDR, "settings"),
+           ("a Settings-access holder (md_settings cookie)", FACILITATOR_COOKIE, "settings"))
+CONVERSATIONS = (("owned", sid_cv), ("unowned, anonymous turn", sid_anon), ("unowned, persona turn", sid_np))
+
+
+def expected(duo, code_set, caller, owned):
+    """The rule (docs/client-value-theme.md, "Who can read a conversation")."""
+    if not duo:
+        return True                           # sign-in off: the room is one trust domain
+    if caller == "settings" and code_set:
+        return True                           # the facilitator
+    return owned and caller == "owner"        # the owner, by _owner_conflict
+
+
+for duo in (True, False):
+    for code_set in (True, False):
+        settings.duo_enabled = duo
+        settings.settings_access_code = _CODE if code_set else ""
+        _unk_all = every_route(ELENA, _unknown)
+        _unk_all["chat_session_memory"] = _unk_all["chat_session_db"]   # an unknown id is never cached
+        for cname, sid in CONVERSATIONS:
+            for who, hdrs, caller in CALLERS:
+                want = expected(duo, code_set, caller, cname == "owned")
+                got = every_route(hdrs, sid)
+                got = {k: v for k, v in got.items() if v is not None}
+                tag = f"Duo {'on' if duo else 'off'}, Settings code {'set' if code_set else 'unset'}, {cname}, {who}"
+                if want:
+                    check(f"{tag}: every route answers 200 and the session is listed",
+                          all(v.status_code == 200 for v in got.values()) and _secret in got["governance"].text
+                          and _secret in got["chat_session_db"].text and listed(hdrs, sid), str(_codes(got)))
+                else:
+                    check(f"{tag}: every route answers as for an unknown session, absent from the list",
+                          all(v.status_code == 404 and v.json() == _unk_all[k].json() for k, v in got.items())
+                          and not any(_secret in v.text for v in got.values()) and not listed(hdrs, sid),
+                          str(_codes(got)))
+        # Another theme: exactly as before on every route, whoever asks.
+        for who, hdrs, caller in CALLERS:
+            got = every_route(hdrs, sid_rt)
+            got = {k: v for k, v in got.items() if v is not None}
+            ana = {k: got[k] for k in ("governance", "summary", "conversation", "feedback")}
+            chat_ok = (not duo) or caller == "owner"     # the chat router's own rule (_owner_conflict)
+            check(f"Duo {'on' if duo else 'off'}, Settings code {'set' if code_set else 'unset'}, "
+                  f"another theme (retail), {who}: unchanged",
+                  all(v.status_code == 200 for v in ana.values()) and listed(hdrs, sid_rt)
+                  and all((v.status_code == 200) == chat_ok for k, v in got.items() if k.startswith("chat_")),
+                  str(_codes(got)))
+settings.duo_enabled = True
+settings.settings_access_code = _CODE
 _rows = " ".join(_tc.get(u, headers=ELENA).text for u in (
     "/admin/logs/escalations", "/admin/logs/export?log_type=escalations", "/admin/logs/export?log_type=governance",
     "/admin/logs/export?log_type=audit", f"/admin/logs/interactions?session_id={sid_cv}"))
 check("the log list and export routes carry no prompt or answer text of the Client Value turn",
       _secret not in _rows and f"{NAME[_B]} FY27 budget" not in _rows)
 
-# Duo sign-in off: no conversation has an owner. A Client Value one is then
-# the facilitator's only; one recorded with an owner follows the chat router
-# (ownership not enforced while Duo is off).
 settings.duo_enabled = False
-_secret2 = f"PERSONA-SECRET-{uuid.uuid4().hex[:8]}"
-_tc.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona("dana.lee"))
-sid_np, r = _turn_as(H, "clientvalue", f"What is the {NAME[_B]} FY27 budget?", _secret2)
-_tc.cookies.clear()
-got = reads(ANON, sid_np)
-check("Duo off, a Client Value conversation with no owner: 404 to a room-key caller, absent from the list",
-      r.status_code == 200 and all(v.status_code == 404 for v in got.values()) and not listed(ANON, sid_np),
-      str({k: v.status_code for k, v in got.items()}))
-got = reads({**H, settings_gate.HEADER_NAME: settings.settings_access_code}, sid_np)
-check("Duo off, no owner: the facilitator reads it", all(v.status_code == 200 for v in got.values())
-      and _secret2 in got["governance"].text)
-got = reads(ANON, sid_cv)
-check("Duo off, an owned Client Value conversation: readable, as the chat router allows with Duo off",
-      all(v.status_code == 200 for v in got.values()))
-check("Duo off, another theme: unchanged", all(v.status_code == 200 for v in reads(ANON, sid_rt).values()))
 settings.settings_access_code = _saved_code
 
 identity_lookup.duo_user = _orig_duo_user
