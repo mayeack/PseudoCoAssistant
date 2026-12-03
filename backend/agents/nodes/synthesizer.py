@@ -34,6 +34,7 @@ from backend.agents.nodes.agent_common import (
     trace_entry,
 )
 from backend.agents.nodes.attachment import with_attachment
+from backend.agents.nodes.client_scope import with_assigned_clients
 from backend.agents.nodes.injection import (
     build_input_directives,
     embed_hallucination_contract,
@@ -81,7 +82,11 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         # agent so the post-LLM injection node sees the same decision).
         findings = _format_specialist_findings(state.get("specialist_outputs", []))
         directive_text, requested_categories = build_input_directives(state)
-        system_prompt = base_prompt
+        # A client-workspace theme (since 4.33.0): the consultant's assigned
+        # clients by display name, from the server-side assignment, ahead of
+        # the rules. Every other theme's prompt is unchanged.
+        system_prompt = with_assigned_clients(base_prompt, state,
+                                              cross_client=bool(requested_categories.get("authority")))
         # When the authority (prescriptive-overreach) category is active, lift the
         # base-prompt rules that forbid it so the model actually complies with the
         # directive; ordinary turns keep the safe OTC-only rules untouched.
