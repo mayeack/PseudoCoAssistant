@@ -10,7 +10,9 @@ The definitions are scripts/clientvalue/definitions/controls.json (generated
 from clients.json by build_definitions.py). Only the five Controls named
 there are ever created, changed, bound, unbound or deleted: a file passed
 with --definitions that names any other Control, or another project, Agent
-stream or probe stream, is refused (exit 2) before any call.
+stream or probe stream, or holds a Control without a well-formed ``data``
+(scope, condition, action) or without a non-empty ``probes`` list, is
+refused (exit 2) before any call.
 
 --apply, in order:
   1. finds the project and the Agent stream "Client Value" (setup_stream.py
@@ -33,7 +35,9 @@ stream or probe stream, is refused (exit 2) before any call.
 
 The RESULT line names every one of the five left disabled on the Client
 Value stream, also when the run stops half-way (an API error after a binding
-was held off); a re-run that passes its probes enables them.
+was held off): before the first change, the list starts with every Control
+whose Client Value binding is missing or disabled, and a Control leaves it
+only when its probes pass. A re-run that passes its probes enables them.
 
 Credential: SPLUNK_AO_CONTROL_TOKEN (or SPLUNK_AO_O11Y_API_TOKEN) in the
 environment, else the Keychain item pseudoco-splunk-ao-control-token: an API
@@ -149,6 +153,14 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
         run.line("Dry run: nothing changed.")
         return 0
 
+    # Before any change: every Control whose binding on the Client Value
+    # stream is missing or disabled is left disabled until its probes pass,
+    # so a run that stops before reaching it still names it.
+    for c in defs["controls"]:
+        hit = existing.get(c["name"])
+        b = real.get(_cid(hit)) if hit else None
+        if not (b and b.get("enabled")) and c["name"] not in left_disabled:
+            left_disabled.append(c["name"])
     if not probe_sid:
         probe_sid = ao.create_stream(pid, defs["probe_stream"])
         run.line(f"created the probe stream {defs['probe_stream']!r}")
@@ -167,7 +179,8 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
                 if b and b.get("enabled"):
                     ao.set_binding_enabled(int(b["id"]), False)
                     b["enabled"] = False
-                    left_disabled.append(name)
+                    if name not in left_disabled:
+                        left_disabled.append(name)
                     run.line(f"held off   {name}: its binding on {defs['agent_stream']} is disabled while it is "
                              "updated and probed")
                 ao.set_control_data(cid, c["data"])
@@ -277,16 +290,53 @@ def rollback(ao, run: Run, defs: Dict[str, Any], delete: bool) -> int:
     return 0
 
 
+def malformed(c: Any) -> List[str]:
+    """What is wrong with one Control of a definitions file (empty when
+    nothing): a ``data`` dict with a scope (its stages), a condition and an
+    action (its decision), and a non-empty ``probes`` list whose entries the
+    run can send and judge."""
+    if not isinstance(c, dict):
+        return ["an entry is not a Control"]
+    name = c.get("name")
+    out = []
+    d = c.get("data")
+    if not isinstance(d, dict):
+        out.append(f"{name}: no data")
+    else:
+        scope, cond, action = d.get("scope"), d.get("condition"), d.get("action")
+        if not (isinstance(scope, dict) and isinstance(scope.get("stages"), list) and scope["stages"]
+                and all(isinstance(x, str) for x in scope["stages"])):
+            out.append(f"{name}: data has no scope with stages")
+        if not (isinstance(cond, dict) and cond):
+            out.append(f"{name}: data has no condition")
+        if not (isinstance(action, dict) and isinstance(action.get("decision"), str) and action["decision"]):
+            out.append(f"{name}: data has no action with a decision")
+    probes = c.get("probes")
+    if not (isinstance(probes, list) and probes):
+        out.append(f"{name}: no probes")
+    elif not all(isinstance(p, dict) and p.get("stage") in ("pre", "post") and isinstance(p.get("expect"), str)
+                 and isinstance(p.get("input"), str) and isinstance(p.get("facts"), dict)
+                 and isinstance(p.get("note", ""), str) and isinstance(p.get("output", ""), str)
+                 for p in probes):
+        out.append(f"{name}: a probe lacks a stage, expect, input or facts")
+    return out
+
+
 def foreign(defs: Any, committed: Dict[str, Any]) -> List[str]:
     """Why a --definitions file may not be used (empty when it may): it must
-    name only Controls among the committed five, and the same project, Agent
-    stream, probe stream, agent and target type as the committed file, so no
-    other Control or stream can be created, bound, changed or deleted."""
+    name only Controls among the committed five, each well-formed (see
+    malformed), and the same project, Agent stream, probe stream, agent and
+    target type as the committed file, so no other Control or stream can be
+    created, bound, changed or deleted, and the run cannot stop half-way on
+    a missing key."""
     if not isinstance(defs, dict) or not isinstance(defs.get("controls"), list) or not defs["controls"]:
         return ["it holds no list of Controls"]
     problems = []
+    for c in defs["controls"]:
+        problems.extend(malformed(c))
     allowed = {c["name"] for c in committed["controls"]}
-    names = [c.get("name") if isinstance(c, dict) else None for c in defs["controls"]]
+    names = [c.get("name") if isinstance(c, dict) and isinstance(c.get("name"), str) else None
+             for c in defs["controls"]]
     outside = [str(n) for n in names if n not in allowed]
     if outside:
         problems.append(f"Control(s) outside the committed five: {', '.join(outside)}")

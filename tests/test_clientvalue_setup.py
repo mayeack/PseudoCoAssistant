@@ -524,6 +524,44 @@ push_controls.main(["--apply"], d)
 check("push_controls: a binding whose probe still fails is not re-enabled",
       not fake.binding_of(steer["id"], cv)["enabled"])
 fake.sabotage = set()
+# a stopped run names a binding already disabled by an earlier run that it never reached
+for nm in names:
+    fake.control_named(nm)["data"]["description"] = "an older description"
+fake.refuse_data = {D.UNASSIGNED}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+disabled_now = sorted(nm for nm in names if not fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"])
+check("push_controls: a stopped run also names a disabled binding it never reached",
+      rc == 2 and len(result) == 1 and "stopped" in result[0] and D.STEER_FIGURES in result[0]
+      and D.STEER_FIGURES in disabled_now, str(result))
+check("push_controls: a stopped run names exactly the bindings disabled on Client Value",
+      len(result) == 1 and sorted(nm for nm in names if nm in result[0]) == disabled_now,
+      f"{result} vs {disabled_now}")
+fake.refuse_data = set()
+d, out = deps(fake)
+check("push_controls: the next run enables all five", push_controls.main(["--apply"], d) == 0
+      and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
+# a first run that stops at the first create names all five (none is bound yet)
+
+
+class FailCreate(FakeAO):
+    """Answers the creation of a Control with a server error."""
+
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        if method == "PUT" and url.endswith("/ao/agent-control/api/v1/controls"):
+            self.requests.append((method, url, json))
+            import clientvalue_fakes
+            return clientvalue_fakes.Resp(500, {"detail": "server error"})
+        return super().request(method, url, params=params, json=json, headers=headers)
+
+
+fresh = FailCreate(PRESETS, with_stream=True)
+d, out = deps(fresh)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+check("push_controls: a first run that stops at once names all five as not enabled",
+      rc == 2 and len(result) == 1 and all(nm in result[0] for nm in names), str(result))
 
 # rollback
 before = fake.snapshot()
@@ -720,6 +758,40 @@ fake = FakeAO(PRESETS, with_stream=True)
 d, out = deps(fake)
 check("--definitions with a subset of the five is accepted", push_controls.main(["--definitions", str(path)], d) == 0,
       out.getvalue()[-300:])
+# a file with only the five names but a malformed Control is refused before any call, without a traceback
+malformed_defs = {
+    "a Control without data": lambda x: x["controls"][0].pop("data"),
+    "data without a scope": lambda x: x["controls"][1]["data"].pop("scope"),
+    "data without a condition": lambda x: x["controls"][2]["data"].pop("condition"),
+    "data without an action": lambda x: x["controls"][3]["data"].pop("action"),
+    "an action without a decision": lambda x: x["controls"][3]["data"]["action"].pop("decision"),
+    "a scope without stages": lambda x: x["controls"][0]["data"]["scope"].update(stages=[]),
+    "data that is a list": lambda x: x["controls"][4].update(data=[]),
+    "a Control without probes": lambda x: x["controls"][4].pop("probes"),
+    "an empty probes list": lambda x: x["controls"][4].update(probes=[]),
+    "a probe without facts": lambda x: x["controls"][1]["probes"][0].pop("facts"),
+    "a probe that is a string": lambda x: x["controls"][1]["probes"].append("probe"),
+    "a Control that is a string": lambda x: x["controls"].append("PseudoCoAssistant-block-off-topic"),
+    "a name that is a list": lambda x: x["controls"][0].update(name=["x"]),
+    "controls that is a dict": lambda x: x.update(controls={"a": 1}),
+}
+for label, change in malformed_defs.items():
+    for argv in (["--apply"], ["--unbind", "--apply"], []):
+        bad_defs = copy.deepcopy(CONTROLS)
+        change(bad_defs)
+        path = TMP / "malformed-controls.json"
+        path.write_text(json.dumps(bad_defs))
+        fake = FakeAO(PRESETS, with_stream=True)
+        before = fake.snapshot()
+        d, out = deps(fake)
+        try:
+            rc = push_controls.main(argv + ["--definitions", str(path)], d)
+            exc = None
+        except Exception as e:  # noqa: BLE001
+            rc, exc = None, f"{type(e).__name__}: {e}"
+        check(f"--definitions with {label} ({' '.join(argv) or 'dry run'}): exit 2, no request, no traceback",
+              exc is None and rc == 2 and not fake.requests and fake.snapshot() == before
+              and "RESULT: " in out.getvalue() and "refused" in out.getvalue(), exc or out.getvalue()[-300:])
 path.write_text("{not json")
 d, out = deps(FakeAO(PRESETS, with_stream=True))
 check("--definitions with a file that is not JSON: exit 2", push_controls.main(["--definitions", str(path)], d) == 2)
