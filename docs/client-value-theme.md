@@ -50,7 +50,7 @@ Firm admin (expenses, timesheets, leave, reimbursements), career questions, gene
 
 The node hands these facts to the Agent Control prompt stage, response stage and steer re-check (`state.control_context`, `docs/agent-control-context.md`). Each one is a non-empty string; lists are sorted and comma-joined, and `none` means no value.
 
-`requested_client`, `assigned_clients`, `unassigned_clients`, `client_access`, `work_relevance`, `skill`, `file_sensitivity_max` and `files_returned`. In 4.33.0 `file_sensitivity_max` is always `none` and `files_returned` is always `0`, because retrieval arrives in 4.34.0. The theme is not one of these facts: the Agent Control client already sends `context.theme` itself.
+`requested_client`, `assigned_clients`, `unassigned_clients`, `client_access`, `work_relevance`, `skill`, `file_sensitivity_max` and `files_returned`. At the prompt stage `file_sensitivity_max` is `none` and `files_returned` is `0`, because retrieval has not run yet. From 4.34.0 the `client_workspace` node sets both for the response stage, from the files the model was given ([client-value-workspace.md](client-value-workspace.md)). The theme is not one of these facts: the Agent Control client already sends `context.theme` itself.
 
 ### Session memory
 
@@ -76,7 +76,9 @@ Every governance event of a Client Value turn carries these fields, ahead of `in
 
 Escalation and audit events of the turn carry every field above: `answer_chars` is 0, and the five Control fields are those of the turn's chat event (`not_run` and empty when no Control ran), so `turn_outcome` is `block` on the escalation of a policy block. The error event of a turn no engine could serve carries them too. A turn blocked before the model has `model_call_count` 0 and zero token usage.
 
-The Splunk Agent Observability trace metadata gains `theme`, `requested_client`, `client_access`, `work_relevance` and `skill`, next to the Control fields, on Client Value turns only.
+Since 4.34.0 they also carry the retrieval fields `tools_used`, `tool_call_count`, `files_returned`, `file_sensitivity_max` and `retrieved_chars` ([client-value-workspace.md](client-value-workspace.md)).
+
+The Splunk Agent Observability trace metadata gains `theme`, `requested_client`, `client_access`, `work_relevance` `skill`, `tools_used` and `file_sensitivity_max`, next to the Control fields, on Client Value turns only.
 
 ## Synthetic Content
 
@@ -91,7 +93,12 @@ Both toggles fire only when they are on. The random `AUTHORITY_INJECTION_RATE` a
 
 A Client Value turn never runs on the legacy engine. With `USE_AGENTIC_ENGINE` off, or with `LEGACY_FALLBACK_ENABLED` on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.
 
+## Retrieval
+
+Since 4.34.0 the `client_workspace` node searches and reads the consultant's assigned SharePoint sites after every prompt screen. It is described in [client-value-workspace.md](client-value-workspace.md).
+
 ## Tests
 
 - `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies.
 - `tests/test_client_scope.py`: the `client_scope` tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.
+- `tests/test_client_workspace.py`: the SharePoint connector and the `client_workspace` node (4.34.0).

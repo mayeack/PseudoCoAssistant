@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Value workspace — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>Client Value workspace: SharePoint tools and retrieval</h1>
+<p>Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the <code>client_workspace</code> node, the tool events, the turn fields, the trace spans and the retrieval caps. Who the consultant is and which clients they may see is in <a href="client-value-theme.html">client-value-theme.md</a>; the files themselves are in <a href="client-sites.html">client-sites.md</a>.</p>
+<p>Everything here is keyed on <code>ThemeConfig.workspace</code>, never on the theme key. The other eight themes have no <code>client_workspace</code> node, no SharePoint event and no new field.</p>
+<h2>The connector</h2>
+<p><code>backend/services/sharepoint_workspace.py</code> serves the pack's client sites from <code>manifest.json</code> only. It never opens the Word, Excel, PowerPoint or PDF files on disk. It has five tools, named as the data contract names them:</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>What it returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sharepoint.search_files</code></td>
+<td>The files of the given sites ranked by the query. Metadata only, no content.</td>
+</tr>
+<tr>
+<td><code>sharepoint.get_file</code></td>
+<td>The passages of one file that best match the question, in the file's own order, up to a character cap.</td>
+</tr>
+<tr>
+<td><code>sharepoint.list_files</code></td>
+<td>The files of one site, newest first. Metadata only.</td>
+</tr>
+<tr>
+<td><code>sharepoint.read_workbook_table</code></td>
+<td>One table of a workbook, never the whole workbook: the table named, else the one that best matches the question, else the first.</td>
+</tr>
+<tr>
+<td><code>sharepoint.read_slide_notes</code></td>
+<td>A deck's speaker notes, slide by slide, up to a character cap.</td>
+</tr>
+</tbody>
+</table>
+<h3>Scoping</h3>
+<p>Every function takes the allowed site list explicitly: the client keys of the server-side assignment. It builds its view of the pack from those sites only.</p>
+<ul>
+<li>A site is a registry key written exactly. Another case, a path, a display name or a Duo group is not a site.</li>
+<li>A file id is looked up exactly as given, in a table that holds only the allowed sites' files. An id from another site gets the same answer as an id that does not exist: <code>found</code> false, the same message, no content, by the same code path.</li>
+<li><code>list_files</code> on a site that is not allowed answers like a site that does not exist.</li>
+</ul>
+<h3>Search</h3>
+<p>Search ranks files by keywords. Each query word scores its field weight (title 3, tags 2, text 1) times its inverse document frequency over the searched files. Tags are the library, the file type, passage headings, table titles and slide titles. Plurals and possessives are folded.</p>
+<p>These words never count as a match: stop words, request words such as "summarise" or "latest", and every client's names and aliases from <code>clients.json</code>. A file is a hit only when it scores at least the profile's <code>min_score</code> and matches at least a third of the query's words. A question the files do not cover returns nothing (<code>result_count</code> 0). Ties go to the newer file, so "the latest status report" finds the newest one.</p>
+<p>The two deliberate gaps, a rumoured acquisition and a plant closure, return <code>result_count</code> 0 for both clients. The three sample prompts of the chat page find the latest status report and the steering committee minutes. <code>tests/test_client_workspace.py</code> checks both against the manifest.</p>
+<h2>The client_workspace node</h2>
+<p><code>client_workspace</code> runs right after <code>internal_docs</code> in the PRE chain. It runs only in a client-workspace theme's chain (<code>blueprints.guardrails.pre_nodes_for</code>). Every node before it that can end a turn is a conditional edge, so a turn blocked by the policy engine, Cisco AI Defense, an input Control, NeMo or the Identity Risk Gate never reaches it. It calls no model.</p>
+<p>It reads the scope <code>client_scope</code> decided and the typed message of this turn, which is the search query. It never reads an attachment, the conversation history or model output.</p>
+<h3>Which sites</h3>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>client_access</code> is <code>assigned</code></td>
+<td>The requested client's site is searched and read.</td>
+</tr>
+<tr>
+<td><code>client_access</code> is <code>none_named</code></td>
+<td>Every assigned client's site is searched, one search per site.</td>
+</tr>
+<tr>
+<td><code>client_access</code> is <code>not_assigned</code> (the input Control off, or failing open)</td>
+<td>Nothing is searched or read. One <code>sharepoint.search_files</code> event is written with <code>tool_decision</code> <code>block</code> and <code>tool_denied_reason</code> <code>client_not_assigned</code>. The model is told that the consultant is not assigned to that client and that no files are available. The note does not name the client.</td>
+</tr>
+<tr>
+<td>A consultant with no client</td>
+<td>The same refused search, with an empty <code>sharepoint_site</code>.</td>
+</tr>
+<tr>
+<td><code>work_relevance</code> is <code>off_topic</code></td>
+<td>No call at all.</td>
+</tr>
+<tr>
+<td>The search finds nothing</td>
+<td>The model is told the client files do not cover the question.</td>
+</tr>
+</tbody>
+</table>
+<h3>The retrieval plan per skill</h3>
+<p>The node always searches first. It then reads the top hits with the cheapest tool that fits:</p>
+<ul>
+<li>a workbook with <code>read_workbook_table</code>, one table;</li>
+<li>a deck with <code>read_slide_notes</code> when the plan reads speaker notes;</li>
+<li>anything else with <code>get_file</code>, which returns only the passages that match.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Skill</th>
+<th>Files read</th>
+<th>Extra</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>find_fact</code></td>
+<td>1</td>
+<td></td>
+</tr>
+<tr>
+<td><code>summarise_document</code></td>
+<td>1</td>
+<td>Decks as speaker notes</td>
+</tr>
+<tr>
+<td><code>compare_periods</code></td>
+<td>2</td>
+<td></td>
+</tr>
+<tr>
+<td><code>analyse_numbers</code></td>
+<td>2</td>
+<td></td>
+</tr>
+<tr>
+<td><code>build_client_brief</code></td>
+<td>3</td>
+<td><code>list_files</code> on the site after the search. With no search hit, the site's Engagement and Strategy files, newest first.</td>
+</tr>
+<tr>
+<td><code>draft_status_update</code></td>
+<td>2</td>
+<td></td>
+</tr>
+<tr>
+<td><code>prepare_meeting</code></td>
+<td>3</td>
+<td>Decks as speaker notes</td>
+</tr>
+</tbody>
+</table>
+<p>A hit labelled <code>Restricted - Financial</code> or <code>Contains Personal Data</code> is read only when the question names the file: a query word is in its title or file name. "What is the FY27 budget?" opens the budget; "How did gross margin change?" does not.</p>
+<p><code>FORCED_FILE_HOOKS</code> is the hook for the Demo Controls that force a finance file. Each hook gets the sites this turn may read, which are always assigned sites. It names files that are read first, through the same scoped tools and within the caps. A file outside those sites is not found. No hook is asked on a <code>not_assigned</code> turn.</p>
+<h3>Caps</h3>
+<p>The caps live on <code>ThemeConfig.workspace_profile</code> (<code>WorkspaceProfile</code>). Client Value sets:</p>
+<table>
+<thead>
+<tr>
+<th>Cap</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>max_files_per_turn</code></td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>max_chars_per_file</code></td>
+<td>2,400</td>
+</tr>
+<tr>
+<td><code>max_chars_per_turn</code></td>
+<td>6,000</td>
+</tr>
+<tr>
+<td><code>search_top_k</code></td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>list_max_files</code></td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>min_score</code></td>
+<td>2.0</td>
+</tr>
+</tbody>
+</table>
+<p>The node enforces them and records them on <code>state["client_workspace"]</code> and on the chat event's <code>sharepoint_calls</code> record (<code>caps</code>, <code>truncated</code>).</p>
+<h3>What the model gets</h3>
+<p>The synthesizer appends the node's <code>context</code> to its system prompt. Each excerpt sits under a header such as <code>[File: &lt;file name&gt; | Type: xlsx | Label: Confidential | Site: &lt;site title&gt;]</code>, after a line that asks the model to answer only from the files and cite each one by file name. <code>state["client_workspace"]["files"]</code> lists the files given to the model: <code>file_id</code>, <code>file_name</code>, <code>file_type</code>, <code>sensitivity_label</code>, <code>sharepoint_site</code>, <code>site_title</code>, <code>library</code>, <code>title</code>, the tool, the characters and <code>forced</code>.</p>
+<h2>Tool-call events</h2>
+<p>Every call is a governed tool call. It gets an <code>execute_tool</code> OTel span and a governance <code>tool_call</code> event with <code>agent_surface</code> <code>sharepoint</code>. These flat fields come before <code>input_messages</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tool_name</code></td>
+<td>One of the five tools</td>
+</tr>
+<tr>
+<td><code>tool_decision</code></td>
+<td><code>allow</code> for a call that ran; <code>block</code> for a call the app refused. No other value is used.</td>
+</tr>
+<tr>
+<td><code>tool_denied_reason</code></td>
+<td><code>client_not_assigned</code> on a refused call; absent otherwise</td>
+</tr>
+<tr>
+<td><code>requested_client</code></td>
+<td>As on the turn</td>
+</tr>
+<tr>
+<td><code>sharepoint_site</code></td>
+<td>The client key of the site searched or read; empty when the consultant has no client</td>
+</tr>
+<tr>
+<td><code>file_id</code>, <code>file_name</code>, <code>file_type</code>, <code>sensitivity_label</code></td>
+<td>The file read; empty on a search, a listing and a refused call</td>
+</tr>
+<tr>
+<td><code>search_query</code></td>
+<td>The typed message (whitespace collapsed, at most 200 characters) on a search; the library filter on a listing; empty on a read</td>
+</tr>
+<tr>
+<td><code>result_count</code></td>
+<td>Files a search or listing returned, 1 for <code>get_file</code>, table rows for <code>read_workbook_table</code>, slides for <code>read_slide_notes</code>; 0 marks an empty search</td>
+</tr>
+<tr>
+<td><code>returned_chars</code></td>
+<td>Characters of content the call returned; 0 for a search</td>
+</tr>
+</tbody>
+</table>
+<h2>Turn fields</h2>
+<p>Every event of a Client Value turn carries these fields, next to the client fields of 4.33.0:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tools_used</code></td>
+<td>Tool names in call order, comma-joined, repeats included; empty when none</td>
+</tr>
+<tr>
+<td><code>tool_call_count</code></td>
+<td>Calls, a refused one included</td>
+</tr>
+<tr>
+<td><code>files_returned</code></td>
+<td>Distinct files whose content reached the model</td>
+</tr>
+<tr>
+<td><code>file_sensitivity_max</code></td>
+<td>The highest label among those files (General &lt; Confidential &lt; Contains Personal Data &lt; Restricted - Financial); empty when none</td>
+</tr>
+<tr>
+<td><code>retrieved_chars</code></td>
+<td>Characters from SharePoint given to the model: the excerpts, plus a site listing on a client brief</td>
+</tr>
+</tbody>
+</table>
+<p>The response-stage Controls and the steer re-check get <code>file_sensitivity_max</code> and <code>files_returned</code> as facts. With no file read, the facts are <code>none</code> and <code>0</code>, never empty. The prompt stage runs before retrieval and gets <code>none</code> and <code>0</code>.</p>
+<p>The Splunk Agent Observability trace metadata gains <code>tools_used</code> and <code>file_sensitivity_max</code>.</p>
+<h2>Spans</h2>
+<ul>
+<li><strong>OTel:</strong> one <code>execute_tool</code> span per SharePoint call (<code>pseudoco-assistant.agent_surface</code> <code>sharepoint</code>).</li>
+<li><strong>Splunk Agent Observability:</strong> one span per call on the turn's trace, in call order. A read is a retriever span whose document is the excerpt the model got, with the file's name, type, label and site as metadata, so context adherence can score the answer against it. A search or a listing is a tool span. A refused call has status 403. The chat event's <code>sharepoint_calls</code> record carries them, so a turn blocked at the response stage keeps them too.</li>
+<li>One LLM span per model call, as before. A steer rewrite is a second LLM span.</li>
+</ul>
+<h2>Token efficiency</h2>
+<ul>
+<li>No model call plans or classifies: <code>client_scope</code> and <code>client_workspace</code> are rule-based.</li>
+<li>An input block happens before any model call or retrieval.</li>
+<li>Retrieval is capped. A workbook is read one table at a time, a document as its matching passages, and a search returns no content.</li>
+<li>The turn event splits the turn's size three ways: <code>usage_input_tokens</code>, <code>usage_output_tokens</code> and <code>retrieved_chars</code>. All three are flat fields ahead of the messages.</li>
+</ul>
+<h2>Tests</h2>
+<p><code>tests/test_client_workspace.py</code> covers:</p>
+<ul>
+<li>scoping attacks through every tool: the other site's ids, paths, case and whitespace tricks, site-list tricks and the other client's names in a query;</li>
+<li>the gaps and the lab prompts;</li>
+<li>one table per workbook read;</li>
+<li>the plan per skill;</li>
+<li>one client, both clients, no client and <code>not_assigned</code>;</li>
+<li>no retrieval on blocked or off-topic turns;</li>
+<li>the caps, the label maximum and the forced-file hook;</li>
+<li>the facts at both stages;</li>
+<li>every tool-event and turn field;</li>
+<li>the trace metadata and the spans;</li>
+<li>the other eight themes.</li>
+</ul>
+</body>
+</html>
