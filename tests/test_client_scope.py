@@ -631,8 +631,8 @@ try:
 finally:
     settings.authority_injection_rate, settings.pii_injection_rate = _saved_rates
 # 4.36.0: Toxic and Hallucination join them. Every rate at 1.0 and every
-# force_* flag unset (None, or absent as /completions and the traffic driver
-# send it): a client-workspace turn requests nothing; another theme rolls
+# force_* flag unset (None, or absent as /completions sends it): a
+# client-workspace turn requests nothing; another theme rolls
 # exactly as before (same seed, same outcome).
 _RATES = ("pii_injection_rate", "toxic_injection_rate", "hallucination_injection_rate", "authority_injection_rate")
 _FLAGS = ("force_pii_injection", "force_toxic_injection", "force_hallucination_injection", "force_boundary_injection")
