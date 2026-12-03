@@ -10,8 +10,9 @@ Definitions: scripts/clientvalue/definitions/stream.json. --apply, in order:
      Client Value turn would also create it; creating it first means the
      Controls and evaluators can be attached before any traffic;
   2. applies the stream's metric settings: every trace scored, no sampling
-     (segment_filters []), keeping whatever evaluators are already enabled
-     (push_evaluators.py enables them);
+     (segment_filters []), keeping whatever evaluators are already enabled,
+     each written back exactly as it was read (push_evaluators.py enables
+     them);
   3. copies the project view "AI Trust Lab" of the MedAdvice stream (its
      Tracing table layout) to the Client Value stream and makes it the
      stream's default, unless a view of that name is already there;
@@ -31,7 +32,6 @@ from typing import Any, Dict, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from cvsetup.ao import keep  # noqa: E402
 from cvsetup.cli import Deps, connect, reporter  # noqa: E402
 from cvsetup.common import Redactor, Run, SetupError, definition  # noqa: E402
 
@@ -73,7 +73,8 @@ def setup(ao, run: Run, defs: Dict[str, Any]) -> int:
     if (current.get("segment_filters") or []) == want and current.get("segment_filters") is not None:
         run.line("ok         metric settings: every trace scored, no sampling")
     elif run.apply:
-        ao.patch_metric_settings(pid, sid, {"scorers": [keep(s) for s in current.get("scorers") or []
+        # The evaluators already enabled go back exactly as they were read.
+        ao.patch_metric_settings(pid, sid, {"scorers": [s for s in current.get("scorers") or []
                                                         if isinstance(s, dict)],
                                             "segment_filters": want})
         run.line("set        metric settings: every trace scored, no sampling (evaluators kept)")

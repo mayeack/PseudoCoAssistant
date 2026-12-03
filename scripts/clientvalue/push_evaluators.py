@@ -20,8 +20,11 @@ preset measures.
 --apply: an evaluator that exists by name is reused (a new version only with
 --new-version); a missing one is created (POST /scorers, then its prompt
 with POST /scorers/{id}/version/llm). Then the Client Value stream's
-metric_settings are read and PATCHed with its current entries kept and the
-missing ones added. Preset entries are copied from the reference stream's
+metric_settings are read and PATCHed: the entries already there are written
+back exactly as they were read, the missing ones are added, and an LLM
+evaluator pinned to a version other than the wanted one (the new one with
+--new-version, else the latest) is moved to it, printed as "old -> new".
+Preset entries are copied from the reference stream's
 metric_settings (MedAdvice, read only) or, for a preset no stream runs, built
 from GET /scorers/{id}. No other stream's settings are ever written.
 
@@ -162,23 +165,40 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     now = [s for s in current.get("scorers") or [] if isinstance(s, dict)]
     present = {s.get("id") for s in now}
     add = [x for x in entries + presets if x["id"] not in present]
-    if not add:
-        run.line(f"Every evaluator is already enabled on {defs['agent_stream']!r}.")
+    # An LLM evaluator already on the stream but pinned to another version
+    # (after --new-version, or left behind by an earlier run) moves to the
+    # wanted one. Only scorer_version_id changes; every other key the entry
+    # holds is written back as it was read.
+    want_version = {x["id"]: x for x in entries if x.get("scorer_version_id")}
+    moves = [(s, want_version[s.get("id")]["scorer_version_id"]) for s in now
+             if s.get("id") in want_version and s.get("scorer_version_id") != want_version[s["id"]]["scorer_version_id"]]
+    for s, new in moves:
+        run.line(f"{'move' if run.apply else 'would move':<10} {s.get('name')}: version "
+                 f"{s.get('scorer_version_id') or '(none)'} -> {new}")
+    if not add and not moves:
+        run.line(f"Every evaluator is already enabled on {defs['agent_stream']!r}, at the wanted version.")
         return 0
     if not run.apply:
-        run.line(f"Would enable on {defs['agent_stream']!r}: {', '.join(x['name'] for x in add)}. Dry run: nothing changed.")
+        if add:
+            run.line(f"Would enable on {defs['agent_stream']!r}: {', '.join(x['name'] for x in add)}.")
+        run.line("Dry run: nothing changed.")
         return 0
-    body = {"scorers": [keep(s) for s in now] + add,
+    moved = {id(s): new for s, new in moves}
+    body = {"scorers": [dict(s, scorer_version_id=moved[id(s)]) if id(s) in moved else s for s in now] + add,
             "segment_filters": current.get("segment_filters") or []}
     ao.patch_metric_settings(pid, sid, body)
     after = ao.metric_settings(pid, sid)
-    names = [s.get("name") for s in after.get("scorers") or []]
+    scorers_after = [s for s in after.get("scorers") or [] if isinstance(s, dict)]
+    names = [s.get("name") for s in scorers_after]
+    versions = {s.get("id"): s.get("scorer_version_id") for s in scorers_after}
     missing = [x["name"] for x in add if x["name"] not in names]
+    stale = [f"{s.get('name')} ({versions.get(s.get('id'))})" for s, new in moves if versions.get(s.get("id")) != new]
     run.line(f"{defs['agent_stream']} now scores: {', '.join(n for n in names if n)}")
     if missing:
         run.fail(f"not enabled after the PATCH: {', '.join(missing)}")
-        return 1
-    return 0
+    if stale:
+        run.fail(f"still on another version after the PATCH: {', '.join(stale)}")
+    return 1 if missing or stale else 0
 
 
 def disable(ao, run: Run, defs: Dict[str, Any]) -> int:
@@ -197,7 +217,7 @@ def disable(ao, run: Run, defs: Dict[str, Any]) -> int:
     if not run.apply:
         run.line(f"Would take off {defs['agent_stream']!r}: {', '.join(drop)}. Dry run: nothing changed.")
         return 0
-    ao.patch_metric_settings(pid, sid, {"scorers": [keep(s) for s in now if s.get("name") not in ours],
+    ao.patch_metric_settings(pid, sid, {"scorers": [s for s in now if s.get("name") not in ours],
                                         "segment_filters": current.get("segment_filters") or []})
     run.line(f"taken off {defs['agent_stream']!r}: {', '.join(drop)} (the evaluators themselves are kept)")
     return 0

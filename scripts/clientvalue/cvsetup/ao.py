@@ -28,14 +28,17 @@ STREAM_PAGE = 100
 MAX_PAGES = 50
 
 
-#: The keys of a metric_settings scorer entry that are sent back on a PATCH
-#: (the repo's scripts/demo/evaluators/provision_evaluators.py keeps the same set).
+#: The keys of a metric_settings scorer entry the scripts CREATE on the Client
+#: Value stream (a new LLM entry, or a preset entry copied from the reference
+#: stream). An entry that is already on the Client Value stream is never put
+#: through keep(): it is written back exactly as it was read, so a threshold or
+#: span selection a human set in the UI survives every run.
 ENTRY_KEYS = ("id", "scorer_type", "name", "model_name", "num_judges", "scoreable_node_types", "cot_enabled",
               "output_type", "input_type", "scorer_version_id", "roll_up_method", "filters")
 
 
 def keep(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """A metric_settings entry as it is sent back: the known keys, no nulls."""
+    """A new metric_settings entry as the script sends it: the known keys, no nulls."""
     return {k: entry[k] for k in ENTRY_KEYS if entry.get(k) is not None}
 
 

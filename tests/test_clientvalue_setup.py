@@ -259,6 +259,21 @@ d, out = deps(fake)
 setup_stream.main(["--apply"], d)
 check("setup_stream --apply twice: the second changes nothing", not [r for r in fake.requests[n:] if r[0] != "GET"])
 
+# an entry already on the stream is written back exactly as it was read
+RICH = {"id": "keep-me", "name": "already_there", "scorer_type": "llm", "scorer_version_id": "v1",
+        "threshold": 0.7, "require_matching_span": True, "metadata_selection": {"keys": ["client"]},
+        "child_span_filters": [{"name": "complete_chat"}], "span_input_selections": [{"path": "input"}],
+        "something_new": "kept"}
+rich_fake = FakeAO(PRESETS, with_stream=True)
+rich_cv = rich_fake.sid("Client Value")
+rich_fake.metric[rich_cv]["scorers"] = [copy.deepcopy(RICH)]
+d, out = deps(rich_fake)
+check("setup_stream --apply over an existing entry: exit 0", setup_stream.main(["--apply"], d) == 0,
+      out.getvalue()[-300:])
+check("setup_stream: an existing entry is written back with every key it had",
+      any(m == "PATCH" for m, _ in rich_fake.writes()) and rich_fake.metric[rich_cv]["scorers"] == [RICH],
+      str(rich_fake.metric[rich_cv]["scorers"]))
+
 # --- push_controls
 before = fake.snapshot()
 mark = len(fake.requests)
@@ -333,7 +348,7 @@ check("--delete: the probe stream is deleted, the Client Value stream kept",
 # --- push_evaluators
 fake = FakeAO(PRESETS, with_stream=True)
 cv, med = fake.sid("Client Value"), fake.sid("MedAdvice")
-fake.metric[cv]["scorers"] = [{"id": "keep-me", "name": "already_there", "scorer_type": "llm"}]
+fake.metric[cv]["scorers"] = [copy.deepcopy(RICH)]
 before = fake.snapshot()
 d, out = deps(fake)
 check("push_evaluators dry run: exit 0", push_evaluators.main([], d) == 0, out.getvalue()[-300:])
@@ -350,6 +365,8 @@ want.append(("PATCH", f"/ao/api/projects/proj-1/log_streams/{cv}/metric_settings
 check("push_evaluators --apply: six evaluators created with their prompt, then one PATCH", w == want, str(w))
 got = [s["name"] for s in fake.metric[cv]["scorers"]]
 check("the stream keeps what it had", "already_there" in got)
+check("push_evaluators: an existing entry is written back with every key it had",
+      next(x for x in fake.metric[cv]["scorers"] if x["id"] == "keep-me") == RICH)
 check("six LLM evaluators and six presets enabled, client_topic left out",
       "client_topic" not in got and all(p["name"] in got for p in PRESETS)
       and sum(1 for e in EVALS["llm"] if e["name"] in got) == 6)
@@ -364,6 +381,38 @@ d, out = deps(fake)
 push_evaluators.main(["--apply"], d)
 check("push_evaluators --apply twice: the second writes nothing",
       not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")])
+check("push_evaluators --apply twice: nothing to move, already enabled",
+      "already enabled" in out.getvalue() and "->" not in out.getvalue())
+# --new-version: a new prompt version per LLM evaluator, and the stream moves to it
+pinned = {x["name"]: x["scorer_version_id"] for x in fake.metric[cv]["scorers"] if x.get("model_name") == "Claude Haiku 4.5"}
+n = len(fake.requests)
+d, out = deps(fake)
+check("push_evaluators --apply --new-version: exit 0", push_evaluators.main(["--apply", "--new-version"], d) == 0,
+      out.getvalue()[-400:])
+latest = {s_["name"]: s_["latest_version"]["id"] for s_ in fake.scorers.values() if s_.get("scorer_type") == "llm"}
+now_pinned = {x["name"]: x["scorer_version_id"] for x in fake.metric[cv]["scorers"] if x["name"] in pinned}
+check("--new-version: the stream's entries name the new versions",
+      now_pinned == {k: latest[k] for k in pinned} and all(now_pinned[k] != pinned[k] for k in pinned),
+      f"{pinned} -> {now_pinned}")
+patches = [p_ for m, p_, _ in fake.requests[n:] if m == "PATCH"]
+check("--new-version: one PATCH, to the Client Value stream only",
+      patches == [f"/ao/api/projects/proj-1/log_streams/{cv}/metric_settings"], str(patches))
+check("--new-version: old and new version printed per evaluator, never 'already enabled'",
+      all(f"{pinned[k]} -> {latest[k]}" in out.getvalue() for k in pinned)
+      and "already enabled" not in out.getvalue(), out.getvalue()[-600:])
+check("--new-version: an entry the script does not own is untouched",
+      next(x for x in fake.metric[cv]["scorers"] if x["id"] == "keep-me") == RICH)
+# a stale pin (a version left behind by an earlier run) is moved even without --new-version
+stale = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "work_relevance")
+stale_before = dict(stale, scorer_version_id="ver-stale", threshold=0.8)
+fake.metric[cv]["scorers"] = [stale_before if x is stale else x for x in fake.metric[cv]["scorers"]]
+d, out = deps(fake)
+push_evaluators.main(["--apply"], d)
+moved = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "work_relevance")
+check("a stale pinned version is moved to the latest and reported, other keys kept",
+      moved == dict(stale_before, scorer_version_id=latest["work_relevance"])
+      and f"ver-stale -> {latest['work_relevance']}" in out.getvalue() and "already enabled" not in out.getvalue(),
+      out.getvalue()[-400:])
 d, out = deps(fake)
 push_evaluators.main(["--apply", "--include-categorical"], d)
 check("--include-categorical adds client_topic", "client_topic" in [s["name"] for s in fake.metric[cv]["scorers"]])
@@ -371,6 +420,7 @@ d, out = deps(fake)
 push_evaluators.main(["--disable", "--apply"], d)
 check("--disable takes ours off and keeps the rest",
       [s["name"] for s in fake.metric[cv]["scorers"]] == ["already_there"] and fake.metric[med] == med_before)
+check("--disable: the entry it keeps is written back with every key it had", fake.metric[cv]["scorers"] == [RICH])
 
 # an error body that echoes the token is scrubbed
 fake = FakeAO(PRESETS, with_stream=True)
