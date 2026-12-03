@@ -114,7 +114,7 @@ def handle_agent_error(state: Dict[str, Any], exc: Exception) -> Dict[str, Any]:
     anywhere in the multi-agent stage ends the turn identically.
     """
     from backend.agents.nodes.attachment import attachment_governance_fields
-    from backend.agents.state import governance_identity_overrides
+    from backend.agents.state import governance_identity_overrides, workspace_error_fields
 
     governance_logger.log_error(
         session_id=state["session_id"],
@@ -128,6 +128,9 @@ def handle_agent_error(state: Dict[str, Any], exc: Exception) -> Dict[str, Any]:
         **governance_identity_overrides(state),
         # A failed document turn still names its document (docs/attachments.md).
         **attachment_governance_fields(state),
+        # A client-workspace turn: turn_outcome "error" and what the Control
+        # stages that ran decided. Nothing for any other theme.
+        **workspace_error_fields(state),
     )
     from backend.services.recommendation_engine import generation_error_result
 

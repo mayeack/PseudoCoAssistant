@@ -88,7 +88,7 @@ Every governance event of a Client Value turn carries these fields, ahead of `in
 | `controls_matched`, `steer_outcome`, `turn_outcome` | As for every theme with Agent Control; written on every event of this theme, even when the Controls are off. |
 | `forced_behaviours` | The theme's Demo Controls toggles that were on, sorted and comma-joined. |
 
-Escalation and audit events of the turn carry every field above: `answer_chars` is 0, and the five Control fields are those of the turn's chat event (`not_run` and empty when no Control ran), so `turn_outcome` is `block` on the escalation of a policy block. The error event of a turn no engine could serve carries them too. A turn blocked before the model has `model_call_count` 0 and zero token usage.
+Escalation and audit events of the turn carry every field above: `answer_chars` is 0, and the five Control fields are those of the turn's chat event (`not_run` and empty when no Control ran), so `turn_outcome` is `block` on the escalation of a policy block. A failed turn writes an error event and no chat event (since 4.36.0): that event carries them too, with `turn_outcome` `error`, and `control_decision_pre`, `control_decision_post` and `controls_matched` say what the Control stages that already ran decided (`not_run` for a stage that did not run). This holds when a model call fails and when no engine could serve the turn. A turn blocked before the model has `model_call_count` 0 and zero token usage.
 
 Since 4.34.0 they also carry the retrieval fields `tools_used`, `tool_call_count`, `files_returned`, `file_sensitivity_max` and `retrieved_chars` ([client-value-workspace.md](client-value-workspace.md)).
 

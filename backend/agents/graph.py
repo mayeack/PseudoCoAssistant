@@ -43,7 +43,8 @@ from langgraph.graph import END, START, StateGraph
 
 from backend.agents.blueprints import DEFAULT_BLUEPRINT, get_blueprint
 from backend.agents.blueprints.guardrails import wire_guardrails
-from backend.agents.state import PseudoCoAssistantState, build_initial_state, identity_turn_fields
+from backend.agents.state import (PseudoCoAssistantState, build_initial_state, identity_turn_fields,
+                                  workspace_error_fields)
 from backend.agents.supervisor import route_to_theme, router_node
 from backend.agents.themes import THEMES, get_theme
 from backend.config import settings
@@ -343,6 +344,7 @@ def run_turn(
             stack_trace=None,
             enduser_id=state.get("enduser_id"),
             **identity_turn_fields(state),
+            **workspace_error_fields(state),
         )
         return _generic_error_result(theme)
 
@@ -413,6 +415,7 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
             stack_trace=None,
             enduser_id=state.get("enduser_id"),
             **identity_turn_fields(state),
+            **workspace_error_fields(final_state),
         )
         result = _generic_error_result(kwargs.get("theme"))
     yield {"event": "final", "result": result}

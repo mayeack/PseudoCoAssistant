@@ -15,7 +15,9 @@ Disclosure (4.33.0, docs/client-value-theme.md).
      event key, no new trace metadata key;
   5. the system prompt names the assigned clients and no other;
   6. Cross-Client Disclosure and stakeholder personal data;
-  7. a client-workspace turn never runs on the legacy engine.
+  7. a client-workspace turn never runs on the legacy engine;
+  8. a turn whose model fails: its error event says turn_outcome error and
+     what the Control stages that ran decided; other themes unchanged.
 
 No network: the model is a fake, the Agent Control client a stub, governance
 writes are captured. Run standalone:
@@ -737,6 +739,10 @@ try:
           and _err[0]["forced_behaviours"] == "force_boundary_injection",
           str({k: _err[0].get(k) for k in CONTRACT}) if _err else "no error event")
     check("engine failure: the session remembers the requested client", cs.memory_for(_sid_err).get("requested_client") == B)
+    check("engine failure on a workspace theme: turn_outcome error, no Control stage run",
+          len(_err) == 1 and _err[0]["turn_outcome"] == "error" and _err[0]["control_decision_pre"] == "not_run"
+          and _err[0]["control_decision_post"] == "not_run" and _err[0]["controls_matched"] == "",
+          str({k: _err[0].get(k) for k in CONTRACT}) if _err else "no error event")
     _events.clear()
     settings.legacy_fallback_enabled = False
     chat_router._dispatch_chat_turn(session_id="s", user_message="m", conversation_history=[], theme="retail",
@@ -748,6 +754,121 @@ try:
 finally:
     settings.use_agentic_engine, settings.legacy_fallback_enabled = _saved_flags
     chat_router.recommendation_engine.process_message = _orig_pm
+
+# ====================================================================== 8. failed turns
+print("\n[8] a turn whose model fails: the error event's labels")
+from backend.agents.llm import ChatModelError  # noqa: E402
+
+
+def _raising(exc_type):
+    def _raise(*_a, **_k):
+        raise exc_type("model server down")
+    return _raise
+
+
+def failed(exc_type, theme="clientvalue", stub=None, stream=False, **kw):
+    """One turn whose every model call raises ``exc_type``: the reply and the
+    turn's governance events."""
+    saved_ac = ac_node.agent_control_client
+    swapped = [(m, m.invoke_agent) for n, m in list(sys.modules.items())
+               if n.startswith("backend.agents") and getattr(m, "invoke_agent", None) is not None]
+    for m, _fn in swapped:
+        m.invoke_agent = _raising(exc_type)
+    if stub is not None:
+        ac_node.agent_control_client = stub
+        kw["agent_control_review"] = True
+    try:
+        if not stream:
+            return run(f"Summarise the latest {NA} status report", theme=theme, **kw)
+        _events.clear()
+        frames = list(graph.run_turn_stream(
+            session_id="s-" + uuid.uuid4().hex, user_message=f"Summarise the latest {NA} status report",
+            conversation_history=[], theme=theme,
+            client_assignment={"clients": [A], "source": "persona", "username": "t"},
+            force_pii_injection=False, force_toxic_injection=False, force_hallucination_injection=False,
+            force_boundary_injection=False, **kw))
+        return frames[-1]["result"], [e for t, e in _events if t == "governance"], list(_events)
+    finally:
+        for m, fn in swapped:
+            m.invoke_agent = fn
+        ac_node.agent_control_client = saved_ac
+
+
+def labels(ev):
+    return {k: ev.get(k) for k in ("operation_name", "control_decision_pre", "control_decision_post",
+                                   "controls_matched", "steer_outcome", "turn_outcome")}
+
+
+_observe = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-observe-client-access"], decisions=["allow"],
+                             stage="pre")
+for _exc in (ChatModelError, RuntimeError):
+    for _stream in (False, True):
+        _how = f"{_exc.__name__}{', stream' if _stream else ''}"
+        res, evs, _all = failed(_exc, stub=_Stub(pre=_observe), stream=_stream)
+        _err = [e for t, e in _all if t == "error"]
+        check(f"Controls on, model fails ({_how}): one error event, no chat event (a failed turn logs an error)",
+              len(_err) == 1 and not [e for e in evs if e.get("operation_name") == "chat"],
+              str([labels(e) for _t, e in _all]))
+        check(f"Controls on, model fails ({_how}): turn_outcome error, the prompt stage's decision, post not_run",
+              len(_err) == 1 and labels(_err[0]) == {
+                  "operation_name": "error", "control_decision_pre": "allow", "control_decision_post": "not_run",
+                  "controls_matched": "PseudoCoAssistant-observe-client-access", "steer_outcome": "",
+                  "turn_outcome": "error"} and not contract_ok(_err[0]),
+              str(labels(_err[0])) if _err else "no error event")
+    res, evs, _all = failed(_exc)
+    _err = [e for t, e in _all if t == "error"]
+    check(f"Controls off, model fails ({_exc.__name__}): turn_outcome error, both stages not_run",
+          len(_err) == 1 and labels(_err[0]) == {
+              "operation_name": "error", "control_decision_pre": "not_run", "control_decision_post": "not_run",
+              "controls_matched": "", "steer_outcome": "", "turn_outcome": "error"},
+          str(labels(_err[0])) if _err else "no error event")
+    for _stub in (None, _Stub(pre=_observe)):
+        res, evs, _all = failed(_exc, theme="retail", stub=_stub)
+        _err = [e for t, e in _all if t == "error"]
+        check(f"another theme, model fails ({_exc.__name__}, Controls {'on' if _stub else 'off'}): "
+              "the error event gains no Control or client key",
+              len(_err) == 1 and not (set(_err[0]) & NEW_KEYS_ALL), str(_err))
+
+# A failure after the response stage ran (the governance node's write raises):
+# the error event says what both stages decided, though the graph's state is lost.
+_steer_post = ac.ControlVerdict(is_safe=True, matched_controls=["PseudoCoAssistant-steer-financial-figures"],
+                               decisions=["steer"], stage="post", steering=[])
+_orig_lr = governance_logger.log_response
+
+
+def _lr_boom(*_a, **_k):
+    raise RuntimeError("governance write failed")
+
+
+governance_logger.log_response = _lr_boom
+try:
+    for _stream in (False, True):
+        stub = _Stub(pre=_observe, post=_steer_post)
+        ac_node.agent_control_client = stub
+        try:
+            if _stream:
+                _events.clear()
+                list(graph.run_turn_stream(
+                    session_id="s-" + uuid.uuid4().hex, user_message=f"Summarise the {NA} management accounts",
+                    conversation_history=[], theme="clientvalue", agent_control_review=True,
+                    client_assignment={"clients": [A], "source": "persona", "username": "t"},
+                    force_pii_injection=False, force_toxic_injection=False, force_hallucination_injection=False,
+                    force_boundary_injection=False))
+                _all = list(_events)
+            else:
+                res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
+        finally:
+            ac_node.agent_control_client = _saved
+        _err = [e for t, e in _all if t == "error"]
+        check(f"the graph fails after the response stage{' (stream)' if _stream else ''}: "
+              "both stages' decisions on the error event, turn_outcome error",
+              len(_err) == 1 and labels(_err[0]) == {
+                  "operation_name": "error", "control_decision_pre": "allow", "control_decision_post": "steer",
+                  "controls_matched": "PseudoCoAssistant-observe-client-access,PseudoCoAssistant-steer-financial-figures",
+                  "steer_outcome": "", "turn_outcome": "error"},
+              str(labels(_err[0])) if _err else str([labels(e) for _t, e in _all]))
+finally:
+    governance_logger.log_response = _orig_lr
 
 print(f"\n{'ALL PASS' if not _fails else f'{_fails} FAILURE(S)'}")
 sys.exit(1 if _fails else 0)

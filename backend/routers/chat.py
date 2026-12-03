@@ -225,14 +225,15 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
     there."""
     theme = turn.get("theme")
     try:
-        from backend.agents.state import identity_governance_fields, verified_identity
+        from backend.agents.state import identity_governance_fields, verified_identity, workspace_error_fields
         from backend.telemetry import otel
 
         # The verified identity names the end user, as on a turn that ran.
         verified = verified_identity(turn.get("identity_session"))
+        request_id = _failed_turn_request_id(turn)
         governance_logger.log_error(
             session_id=turn.get("session_id"),
-            request_id=_failed_turn_request_id(turn),
+            request_id=request_id,
             error_type=type(exc).__name__,
             error_message=str(exc),
             stack_trace=None,
@@ -240,6 +241,8 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
             enduser_id=verified["username"] if verified else turn.get("enduser_id"),
             theme=served_theme_key(theme),
             **identity_governance_fields(verified),
+            # A client-workspace turn: turn_outcome "error", no Control stage run.
+            **workspace_error_fields({"request_id": request_id}),
         )
     except Exception:  # noqa: BLE001 - the user still gets the error result
         logger.exception("Could not write the governance error event for a failed agentic turn")

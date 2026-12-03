@@ -628,10 +628,11 @@ MEDICAL = ("medadvice", "benefitsadvice")
 
 
 @contextmanager
-def _model_raises():
-    """Every model call of the graph raises, as with the model server down."""
+def _model_raises(exc_type):
+    """Every model call of the graph raises ``exc_type``, as with the model
+    server down."""
     def _raise(*_a, **_k):
-        raise ConnectionError("model server down")
+        raise exc_type("model server down")
 
     swapped = []
     for name, mod in list(sys.modules.items()):
@@ -676,24 +677,33 @@ def _want(key):
 
 def test_model_failure_in_graph() -> None:
     print("a model that fails inside the graph: the theme's own error reply")
-    with _model_raises():
-        for key, theme in THEMES.items():
-            for multi in (False, True):
-                for stream in (False, True):
-                    how = f"{'multi' if multi else 'single'}-agent{', stream' if stream else ''}"
-                    got = _reply(_failed_turn(key, multi_agent=multi, stream=stream))
-                    if key in MEDICAL:
-                        label = f"{key} ({how}): today's reply, word for word, flags unchanged"
-                    elif theme.workspace:
-                        label = f"{key} ({how}): the router's error text, not escalated, no severity"
-                    else:
-                        label = f"{key} ({how}): its own urgent-help line, no 'medical', flags unchanged"
-                        if "medical" in got["message"].lower():
-                            label += " (says medical)"
-                    check(label, got == _want(key)
-                          and (key in MEDICAL or got["message"].endswith(theme.guardrails.urgent_help)
-                               and "medical" not in got["message"].lower()), str(got))
+    # ChatModelError: the node that called the model handles it
+    # (agent_common.handle_agent_error). Anything else escapes to run_turn's
+    # own handler (graph._generic_error_result).
+    for exc_type in (llm.ChatModelError, ConnectionError):
+        with _model_raises(exc_type):
+            _each_theme_fails(exc_type.__name__)
+    _graph_and_legacy_fail()
 
+
+def _each_theme_fails(exc_name) -> None:
+    for key, theme in THEMES.items():
+        for multi in (False, True):
+            for stream in (False, True):
+                how = f"{exc_name}, {'multi' if multi else 'single'}-agent{', stream' if stream else ''}"
+                got = _reply(_failed_turn(key, multi_agent=multi, stream=stream))
+                if key in MEDICAL:
+                    label = f"{key} ({how}): today's reply, word for word, flags unchanged"
+                elif theme.workspace:
+                    label = f"{key} ({how}): the router's error text, not escalated, no severity"
+                else:
+                    label = f"{key} ({how}): its own urgent-help line, no 'medical', flags unchanged"
+                check(label, got == _want(key)
+                      and (key in MEDICAL or got["message"].endswith(theme.guardrails.urgent_help)
+                           and "medical" not in got["message"].lower()), str(got))
+
+
+def _graph_and_legacy_fail() -> None:
     # The graph itself failing (not a node's model call): the same replies.
     class _Broken:
         def invoke(self, *_a, **_k):
