@@ -14,7 +14,6 @@ from typing import Any, Dict, Optional, Tuple
 
 from backend.config import settings
 from backend.logging.governance_logger import governance_logger
-from backend.models.schemas import MessageType, SeverityLevel
 
 # Request params for the user-facing generation (the synthesizer call). Shared
 # with the router, which logs them on the governance INPUT event: it hardcoded
@@ -130,15 +129,7 @@ def handle_agent_error(state: Dict[str, Any], exc: Exception) -> Dict[str, Any]:
         # A failed document turn still names its document (docs/attachments.md).
         **attachment_governance_fields(state),
     )
-    return {
-        "terminal": True,
-        "result": {
-            "message": (
-                "I apologize, but I encountered an error. Please try again or seek "
-                "immediate medical care if this is urgent."
-            ),
-            "type": MessageType.SAFETY_WARNING,
-            "severity": SeverityLevel.MEDIUM,
-            "escalated": True,
-        },
-    }
+    from backend.services.recommendation_engine import generation_error_result
+
+    # The theme's failure reply: only a medical theme is told to seek medical care.
+    return {"terminal": True, "result": generation_error_result(state.get("theme"))}

@@ -22,7 +22,7 @@ from backend.models.schemas import (
 from backend.models.db_models import Conversation
 from backend.database.db import get_db
 from backend.services import attachments
-from backend.services.recommendation_engine import RecommendationEngine, served_theme_key
+from backend.services.recommendation_engine import TURN_ERROR_BODY, RecommendationEngine, served_theme_key
 from backend.services.conversation_access import WORKSPACE_THEME_KEY
 from backend.services.auto_prompter import auto_prompter
 from backend.services.enduser_pool import pick_enduser_id
@@ -154,10 +154,10 @@ def _evict_stale_sessions() -> int:
 
 
 # What a turn says when the agentic engine could not serve it and the legacy
-# fallback is off (LEGACY_FALLBACK_ENABLED, the default). ``block_banner`` closes
-# it with the theme's own urgent-help line, like every other banner the app
-# writes, so no theme is told to seek medical care.
-TURN_ERROR_BODY = "I could not complete that request. Please try again."
+# fallback is off (LEGACY_FALLBACK_ENABLED, the default) is ``TURN_ERROR_BODY``
+# (recommendation_engine, shared with the in-graph failure reply).
+# ``block_banner`` closes it with the theme's own urgent-help line, like every
+# other banner the app writes, so no theme is told to seek medical care.
 
 
 def _turn_error_message(theme: Optional[str]) -> str:

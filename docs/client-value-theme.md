@@ -113,6 +113,8 @@ Client Value events reach a Splunk HEC destination only when its own map names `
 
 A Client Value turn never runs on the legacy engine. With `USE_AGENTIC_ENGINE` off, or with `LEGACY_FALLBACK_ENABLED` on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.
 
+When a model call fails inside the graph, the reply is that same error result (since 4.36.0): "I could not complete that request. Please try again." and the theme's urgent-help line, not escalated, with no severity.
+
 ## Retrieval
 
 Since 4.34.0 the `client_workspace` node searches and reads the consultant's assigned SharePoint sites after every prompt screen. It is described in [client-value-workspace.md](client-value-workspace.md). That page also covers the citations, the **Client Value** Demo Controls group (the two finance toggles plus the two toggles below) and the model name the theme's events report.

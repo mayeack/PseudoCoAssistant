@@ -49,7 +49,6 @@ from backend.agents.themes import THEMES, get_theme
 from backend.config import settings
 from backend.logging import turn_context
 from backend.logging.governance_logger import governance_logger
-from backend.models.schemas import MessageType, SeverityLevel
 from backend.telemetry import otel
 
 logger = logging.getLogger(__name__)
@@ -118,16 +117,12 @@ def clear_compiled() -> None:
     _COMPILED.clear()
 
 
-def _generic_error_result() -> Dict[str, Any]:
-    return {
-        "message": (
-            "I apologize, but I encountered an error. Please try again or seek "
-            "immediate medical care if this is urgent."
-        ),
-        "type": MessageType.SAFETY_WARNING,
-        "severity": SeverityLevel.MEDIUM,
-        "escalated": True,
-    }
+def _generic_error_result(theme: Optional[str]) -> Dict[str, Any]:
+    """The theme's failure reply (``recommendation_engine.generation_error_result``):
+    only a medical theme is told to seek medical care."""
+    from backend.services.recommendation_engine import generation_error_result
+
+    return generation_error_result(theme)
 
 
 def _build_turn_state(
@@ -336,7 +331,7 @@ def run_turn(
         result = final_state.get("result")
         if result is None:
             logger.error("Agentic workflow returned no result; using generic reply")
-            return _generic_error_result()
+            return _generic_error_result(theme)
         return _recorded(result, final_state)
     except Exception as exc:  # noqa: BLE001 - mirror legacy top-level handler
         logger.exception("Agentic workflow failed: %s", exc)
@@ -349,7 +344,7 @@ def run_turn(
             enduser_id=state.get("enduser_id"),
             **identity_turn_fields(state),
         )
-        return _generic_error_result()
+        return _generic_error_result(theme)
 
 
 def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
@@ -405,7 +400,7 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
                     }
         if result is None:
             logger.error("Agentic workflow stream returned no result; using generic reply")
-            result = _generic_error_result()
+            result = _generic_error_result(kwargs.get("theme"))
         else:
             result = _recorded(result, final_state)
     except Exception as exc:  # noqa: BLE001 - mirror run_turn's top-level handler
@@ -419,5 +414,5 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
             enduser_id=state.get("enduser_id"),
             **identity_turn_fields(state),
         )
-        result = _generic_error_result()
+        result = _generic_error_result(kwargs.get("theme"))
     yield {"event": "final", "result": result}

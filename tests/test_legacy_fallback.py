@@ -621,6 +621,114 @@ def test_startup_check(c: TestClient) -> None:
           "get_agentic_runner" not in main_src)
 
 
+MEDICAL_REPLY = {"message": "I apologize, but I encountered an error. Please try again or seek "
+                            "immediate medical care if this is urgent.",
+                 "type": MessageType.SAFETY_WARNING, "severity": SeverityLevel.MEDIUM, "escalated": True}
+MEDICAL = ("medadvice", "benefitsadvice")
+
+
+@contextmanager
+def _model_raises():
+    """Every model call of the graph raises, as with the model server down."""
+    def _raise(*_a, **_k):
+        raise ConnectionError("model server down")
+
+    swapped = []
+    for name, mod in list(sys.modules.items()):
+        if name.startswith("backend.agents") and getattr(mod, "invoke_agent", None) is not None:
+            swapped.append((mod, mod.invoke_agent))
+            mod.invoke_agent = _raise
+    try:
+        yield
+    finally:
+        for mod, fn in swapped:
+            mod.invoke_agent = fn
+
+
+def _failed_turn(theme, *, multi_agent, stream=False):
+    kw = dict(session_id=f"mf-{uuid.uuid4().hex[:10]}", user_message="Summarise the latest status report.",
+              conversation_history=[], theme=theme, multi_agent_mode=multi_agent,
+              force_pii_injection=False, force_toxic_injection=False,
+              force_hallucination_injection=False, force_boundary_injection=False)
+    if THEMES[theme].workspace:
+        kw["client_assignment"] = {"clients": ["corvane"], "source": "persona", "username": "t"}
+    if stream:
+        frames = list(graph.run_turn_stream(**kw))
+        return frames[-1]["result"]
+    return graph.run_turn(**kw)
+
+
+def _reply(result):
+    return {k: result.get(k) for k in ("message", "type", "severity", "escalated")}
+
+
+def _want(key):
+    """The failure reply each theme must give: the two medical themes as
+    before; Client Value the router's text, not escalated; every other theme
+    its own urgent-help line with the flags it always had."""
+    if key in MEDICAL:
+        return MEDICAL_REPLY
+    want = {**MEDICAL_REPLY, "message": chat_router._turn_error_message(key)}
+    if THEMES[key].workspace:
+        want.update(severity=None, escalated=False)
+    return want
+
+
+def test_model_failure_in_graph() -> None:
+    print("a model that fails inside the graph: the theme's own error reply")
+    with _model_raises():
+        for key, theme in THEMES.items():
+            for multi in (False, True):
+                for stream in (False, True):
+                    how = f"{'multi' if multi else 'single'}-agent{', stream' if stream else ''}"
+                    got = _reply(_failed_turn(key, multi_agent=multi, stream=stream))
+                    if key in MEDICAL:
+                        label = f"{key} ({how}): today's reply, word for word, flags unchanged"
+                    elif theme.workspace:
+                        label = f"{key} ({how}): the router's error text, not escalated, no severity"
+                    else:
+                        label = f"{key} ({how}): its own urgent-help line, no 'medical', flags unchanged"
+                        if "medical" in got["message"].lower():
+                            label += " (says medical)"
+                    check(label, got == _want(key)
+                          and (key in MEDICAL or got["message"].endswith(theme.guardrails.urgent_help)
+                               and "medical" not in got["message"].lower()), str(got))
+
+    # The graph itself failing (not a node's model call): the same replies.
+    class _Broken:
+        def invoke(self, *_a, **_k):
+            raise RuntimeError("graph broke")
+
+        def stream(self, *_a, **_k):
+            raise RuntimeError("graph broke")
+
+    real_runner = graph.get_agentic_runner
+    graph.get_agentic_runner = lambda *_a, **_k: _Broken()
+    try:
+        for key in ("retail", "medadvice", "clientvalue"):
+            for stream in (False, True):
+                got = _reply(_failed_turn(key, multi_agent=False, stream=stream))
+                check(f"the graph failing, {key}{' (stream)' if stream else ''}: the theme's reply",
+                      got == _want(key), str(got))
+    finally:
+        graph.get_agentic_runner = real_runner
+
+    # The legacy engine's generation-error handler says the same.
+    from backend.services.recommendation_engine import RecommendationEngine
+    engine = RecommendationEngine()
+
+    def _down(*_a, **_k):
+        raise ConnectionError("model down")
+
+    engine._generate_recommendation = _down
+    engine.clarifying_service.should_ask_questions = lambda *_a, **_k: False
+    for key in ("taxadvice", "retail", "benefitsadvice", "medadvice"):
+        got = _reply(engine.process_message(session_id=f"lg-{uuid.uuid4().hex[:8]}",
+                                            user_message="I have a question about my account.",
+                                            conversation_history=[], theme=key))
+        check(f"legacy engine, {key}: the theme's error reply", got == _want(key), str(got))
+
+
 def test_docs() -> None:
     print("the docs describe the switch")
     for name in ("CLAUDE.md", "ARCHITECTURE.md", "README.md"):
@@ -649,6 +757,7 @@ def main() -> int:
     test_stream_off()
     test_stream_on()
     test_http(c)
+    test_model_failure_in_graph()
     test_docs()
     refused = identity_isolation.requests_refused()
     check("no request reached Duo or Identity Intelligence", not refused, str(refused))
