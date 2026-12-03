@@ -435,6 +435,31 @@ _ids = _enduser_ids("governance")
 check("another theme with the persona cookie and no identity: a pool name, never the persona (unchanged)",
       r.status_code == 200 and len(_ids) == 1 and None not in _ids and "grace.lin" not in _ids, str(_ids))
 
+
+# The reply's citations and block_reason (docs/client-value-workspace.md): on
+# the streaming final frame for a client-workspace theme only; the
+# non-streaming reply of another theme has them as null.
+def _final_frame(theme, message):
+    client = TestClient(app)
+    client.cookies.set(client_access.PERSONA_COOKIE, client_access.sign_persona("grace.lin"))
+    r = client.post("/api/chat/message/stream", headers=H, json={
+        "session_id": str(uuid.uuid4()), "message": message, "theme": theme, "disclaimer_accepted": True})
+    frames = [json.loads(ln[6:]) for ln in r.text.splitlines() if ln.startswith("data: ")]
+    return next((f for f in frames if f.get("event") == "final"), {})
+
+
+_cvf = _final_frame("clientvalue", f"Summarise the latest status report for {_mine}.")
+check("stream, Client Value: the final frame carries citations and block_reason",
+      "citations" in _cvf and "block_reason" in _cvf, str(sorted(_cvf)))
+_rtf = _final_frame("retail", "Where is my order?")
+check("stream, another theme: the final frame has no citations or block_reason key",
+      _rtf.get("event") == "final" and "citations" not in _rtf and "block_reason" not in _rtf, str(sorted(_rtf)))
+_rtj = TestClient(app).post("/api/chat/message", headers=H, json={
+    "session_id": str(uuid.uuid4()), "message": "Where is my order?", "theme": "retail",
+    "disclaimer_accepted": True}).json()
+check("/message, another theme: citations and block_reason are null",
+      "citations" in _rtj and _rtj["citations"] is None and _rtj.get("block_reason", 0) is None, str(sorted(_rtj)))
+
 # An attachment's text never reaches client_scope: it reads the typed message only.
 from backend.agents.nodes import client_scope as scope_node  # noqa: E402
 
