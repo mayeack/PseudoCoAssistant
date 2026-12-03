@@ -521,6 +521,19 @@ _BLOCK_SOURCES = (
 )
 
 
+def _denying_controls(detail: Dict[str, Any]) -> List[str]:
+    """The Controls of a verdict record whose own decision was deny, in match
+    order: a steer or allow Control that also matched did not block the
+    answer, so the chat page must not name it as a reason. Empty when the
+    record does not pair each Control with a decision. The turn's
+    ``controls_matched`` still lists every Control that matched."""
+    controls = list(detail.get("controls") or [])
+    decisions = list(detail.get("decisions") or [])
+    if len(controls) != len(decisions):
+        return []
+    return [str(c) for c, d in zip(controls, decisions) if c and str(d).lower() == "deny"]
+
+
 def block_reason(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Why a blocked turn was refused, for the chat page to show beside the
     banner: ``{source, stage, controls, message}``. ``message`` is the denying
@@ -539,7 +552,7 @@ def block_reason(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {
             "source": source,
             "stage": str(detail.get("stage") or ""),
-            "controls": [str(c) for c in detail.get("controls") or [] if c] if key == "agent_control" else [],
+            "controls": _denying_controls(detail) if key == "agent_control" else [],
             "message": " ".join(own) if own else (reasons[0] if reasons else ""),
         }
     return {"source": "Policy", "stage": "", "controls": [], "message": reasons[0] if reasons else ""}

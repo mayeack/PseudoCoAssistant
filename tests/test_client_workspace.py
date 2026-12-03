@@ -663,8 +663,21 @@ try:
         is_safe=False, confidence=1.0, matched_controls=["PseudoCoAssistant-block-off-topic"],
         decisions=["deny"], stage="pre"))
     resp, chatp, toolsp = run("What's a good lasagne recipe for tonight?", agent_control_review=True)
+    # The steer Control and the deny Control both match at the response stage.
+    ac_node.agent_control_client = _Stub(post=ac.ControlVerdict(
+        is_safe=False, confidence=1.0,
+        matched_controls=["PseudoCoAssistant-steer-financial-figures", "PseudoCoAssistant-block-restricted-financial"],
+        decisions=["steer", "deny"], stage="post"))
+    ress, chats_, toolss = run("What is the FY27 budget?", agent_control_review=True)
 finally:
     ac_node.agent_control_client = _saved
+_sx = chat_router._reply_extras("clientvalue", ress)["block_reason"]
+check("a response-stage deny that also matched the steer Control: the reason names the deny Control only",
+      _sx is not None and _sx["controls"] == ["PseudoCoAssistant-block-restricted-financial"], str(_sx))
+check("... and controls_matched on the turn event still lists both, in match order",
+      chats_.get("controls_matched")
+      == "PseudoCoAssistant-steer-financial-figures,PseudoCoAssistant-block-restricted-financial"
+      and chats_.get("control_decision_post") == "deny", str(chats_.get("controls_matched")))
 _bx = chat_router._reply_extras("clientvalue", resb)
 check("a response-stage block: the reason names the Control and the stage, and no citations are shown",
       _bx["citations"] == [] and _bx["block_reason"]["source"] == "Splunk Agent Observability Control"
