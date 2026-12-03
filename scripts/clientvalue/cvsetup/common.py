@@ -27,7 +27,7 @@ LAB5 = REPO / "deploy" / "lab5"
 if str(LAB5) not in sys.path:
     sys.path.insert(0, str(LAB5))
 
-from lab5_common import Keychain, Redactor, Reporter, StateStore  # noqa: E402
+from lab5_common import Keychain, Redactor, Reporter, StateStore, utc_stamp  # noqa: E402,F401
 
 CLIENTS_FILE = REPO / "backend" / "data" / "client_sites" / "clients.json"
 MANIFEST_FILE = REPO / "backend" / "data" / "client_sites" / "manifest.json"
@@ -123,14 +123,22 @@ class HttpTransport(Transport):
         return Response(r.status_code, body)
 
 
+#: POST endpoints that only read (a query with a body). A dry run may call these.
+READ_ONLY_POSTS = ("/ao/api/scorers/list",)
+
+
 class ReadOnlyTransport(Transport):
-    """What a dry run gets: GET goes through, anything else is refused before
-    it leaves the process."""
+    """What a dry run gets: GET (and the read-only queries in
+    ``READ_ONLY_POSTS``) goes through, anything else is refused before it
+    leaves the process."""
 
     def __init__(self, inner: Transport) -> None:
         self.inner = inner
 
     def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        path = url.split("?")[0]
+        if method.upper() == "POST" and path.endswith(READ_ONLY_POSTS):
+            return self.inner.request(method, url, params=params, json=json, headers=headers)
         if method.upper() != "GET":
             raise SetupError(f"dry run: refusing {method.upper()} {url.split('?')[0]} (run with --apply to change it)")
         return self.inner.request(method, url, params=params, json=json, headers=headers)

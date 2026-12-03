@@ -28,6 +28,17 @@ STREAM_PAGE = 100
 MAX_PAGES = 50
 
 
+#: The keys of a metric_settings scorer entry that are sent back on a PATCH
+#: (the repo's scripts/demo/evaluators/provision_evaluators.py keeps the same set).
+ENTRY_KEYS = ("id", "scorer_type", "name", "model_name", "num_judges", "scoreable_node_types", "cot_enabled",
+              "output_type", "input_type", "scorer_version_id", "roll_up_method", "filters")
+
+
+def keep(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """A metric_settings entry as it is sent back: the known keys, no nulls."""
+    return {k: entry[k] for k in ENTRY_KEYS if entry.get(k) is not None}
+
+
 class AO:
     def __init__(self, transport: Transport, base: str, token: str, redactor: Redactor) -> None:
         self.t = transport
@@ -154,6 +165,10 @@ class AO:
         if not cid:
             raise SetupError(f"creating Control {name} returned no control_id")
         return int(cid)
+
+    def control_data(self, cid: int) -> Dict[str, Any]:
+        body = self.ac("GET", f"/controls/{cid}/data") or {}
+        return body.get("data", body) if isinstance(body, dict) else {}
 
     def set_control_data(self, cid: int, data: Dict[str, Any]) -> Any:
         return self.ac("PUT", f"/controls/{cid}/data", json={"data": data})
