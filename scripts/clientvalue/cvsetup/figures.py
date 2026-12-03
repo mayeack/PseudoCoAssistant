@@ -33,7 +33,8 @@ RESTRICTED_PATTERN matches, with no finance word needed:
   "623.8 million", "3 thousand").
 
 It does not match a bare integer, so years, FY27, Q3, "12 working days",
-"28 files", "20 November 2026", telephone numbers and file names stay clear.
+"28 files", "20 November 2026", file names and telephone numbers written
+with spaces, hyphens or brackets ("0800 123 456", "312-555-0134") stay clear.
 "12 m" with a space is a distance, not a magnitude. Accepted: it needs no
 finance word, so with a Restricted - Financial file in the turn an answer
 is withheld too when it holds any decimal, whatever it measures (a clock
@@ -41,7 +42,9 @@ time "meets at 10.30", a distance "12.5 km", a duration "1.5 years" or
 "2.5 hours", a pack size "1.5 l"), any thousands-separated count ("1,200
 stores") or magnitude count ("341 million unit cases"), a dotted date
 ("12.01.2027"), a section or version number ("section 4.2", "version
-4.2") or a completion percentage ("80% complete").
+4.2"), a completion percentage ("80% complete"), a telephone number
+written with dots ("312.555.0134"), a page count ("120 pp") or a postcode
+that ends in a digit and a unit abbreviation ("W1 2PP", "BN1 1BP").
 A figure written only in words ("about five per cent") does not match, nor
 do thousands grouped with plain spaces ("2 016 000"): that shape is a
 telephone number ("0800 123 456"), so it is an accepted miss.
