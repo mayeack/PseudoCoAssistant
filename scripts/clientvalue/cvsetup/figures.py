@@ -85,8 +85,9 @@ E. a table cell that holds only a decimal or a decimal percentage
 It leaves alone years, FY labels, quarters, dates (dotted too), integer
 counts and headcounts, thousands-separated counts followed by their noun
 ("2,400,000 cases"), integer completion percentages, section numbers,
-versions, ids, telephone numbers, pack sizes, distances, durations and
-file names; the negative corpus pins that. Accepted, and left to the
+versions, ids, telephone numbers, pack sizes, file names, and distances
+and durations written with a spaced or spelled unit ("12.5 miles", "1.5
+years"); the negative corpus pins that. Accepted, and left to the
 financial_information evaluator and the Splunk detection to catch,
 because a figure the steer misses is delivered:
 
@@ -110,6 +111,8 @@ because a figure the steer misses is delivered:
   finance term, at the end of a clause or followed by one of the words D
   accepts ("prices at 10.30.", "Prices at 10.30 in the boardroom."); "N
   million <count noun>" through B ("Volume was 341 million unit cases.");
+  a distance or duration with m or k joined to the number, through B
+  ("400m from the station", "a 5k run", "an 18m lease");
   a table cell that holds only a decimal, whatever the column ("| Version |
   3.4 |").
 """

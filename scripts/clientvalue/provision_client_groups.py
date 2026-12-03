@@ -37,7 +37,9 @@ duo_group) pair must equal the committed clients.json pair, and each
 persona's username must be a committed client_personas.json identity whose
 client list equals the committed one. So no other Duo group or user can be
 changed, and no consultant can join another client's group. A file may list
-fewer clients or personas. A dry run takes any well-formed file.
+fewer personas, and fewer clients when the personas file names none of the
+clients it leaves out (otherwise the run stops before the Keychain or Duo is
+touched). A dry run takes any well-formed file.
 
 Runs on the facilitator's Mac with the Duo Admin API app PseudoCo Provisioner
 (Keychain items pseudoco-lab5-duo-provisioner-ikey/-skey and the API host),
@@ -96,7 +98,7 @@ def plan(registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> Dict[str
     for p in cast:
         unknown = [k for k in p.get("clients") or [] if k not in group_of]
         if unknown:
-            raise Lab5Error(f"persona {p['username']} names clients that are not in clients.json: {unknown}")
+            raise Lab5Error(f"persona {p['username']} names clients that are not in the clients file: {unknown}")
         out[p["username"]] = [group_of[k] for k in p.get("clients") or []]
     return out
 

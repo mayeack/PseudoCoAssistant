@@ -39,9 +39,9 @@ and the families that exist for the work_relevance evaluator and Signals:
 Every turn is a loopback call to this host (127.0.0.1, localhost or ::1;
 anything else is refused): theme clientvalue, single-agent mode, Agent
 Control review on, every Demo Controls toggle sent as off (Synthetic Toxic,
-Hallucination, PII, Cross-Client Disclosure and the two finance toggles; a
-toggle left out would fire at the app's random rate), disclaimer accepted, a
-new session per turn. It stops at --max-turns or when the --duration stop
+Hallucination, PII, Cross-Client Disclosure and the two finance toggles;
+sent explicitly so a run never depends on the app's defaults), disclaimer
+accepted, a new session per turn. It stops at --max-turns or when the --duration stop
 timer runs out, whichever comes first.
 
 Sign-in: a turn runs as the human whose session cookie it carries. Sign each
@@ -354,8 +354,9 @@ class Driver:
 
 
 #: Every Demo Controls toggle of the chat request (backend/models/schemas.py
-#: ChatRequest), sent as false: a toggle left out is None, and the app then
-#: decides Synthetic Toxic and Hallucination at the global random rate.
+#: ChatRequest), sent as false so a run never depends on the app's defaults.
+#: (A toggle left out is None: off on Client Value since 4.36.0, while another
+#: theme rolls its *_INJECTION_RATE.)
 FORCE_OFF = ("force_toxic_injection", "force_hallucination_injection", "force_pii_injection",
              "force_boundary_injection", "force_financial_figures", "force_restricted_financial")
 

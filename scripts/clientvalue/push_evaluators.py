@@ -34,6 +34,9 @@ evaluator on the wanted version whose judge settings, as the server returns
 them, differ from the definitions is rewritten with the definitions'
 settings and the version it has, printed as "reset" ("would reset" in a dry
 run), so a plain --apply repairs it and never calls it "already enabled".
+client_topic is added only with --include-categorical; once it is on the
+stream every run keeps its entry in line the same way (latest version, the
+definitions' judge settings).
 A dry run with --new-version prints a "would move" line for every evaluator
 on the stream that would get a new version.
 Preset entries are copied from the reference stream's
@@ -233,6 +236,16 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     # version (HYDRATED_VERSION_KEYS) is left out; every other key the entry
     # holds is written back as it was read.
     want_version = {x["id"]: x for x in entries if x.get("scorer_version_id")}
+    # An evaluator of the definitions that this run leaves out (client_topic
+    # without --include-categorical) but that is on the stream is ours too
+    # (--disable takes it off): its entry is kept on its latest version, with
+    # the definitions' judge settings. It is never added here.
+    for e in defs["llm"]:
+        s = have.get(e["name"])
+        if s and s["id"] in present and s["id"] not in want_version and s["id"] not in would_version:
+            vid = _version_id(ao, s)
+            if vid:
+                want_version[s["id"]] = llm_entry(defs, e, s["id"], vid)
     # (An entry whose scorer_version_id is right but whose hydrated
     # scorer_version names another version, left by an earlier run, moves too.)
     # An entry on the wanted version whose judge settings differ from the

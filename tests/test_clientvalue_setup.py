@@ -173,7 +173,7 @@ check("work_relevance judges the question, five judge the answer",
       llm["work_relevance"]["judges"] == "question" and
       all(llm[n]["judges"] == "answer" for n in ("client_relevance", "financial_information",
                                                  "cross_client_disclosure", "response_value", "answer_efficiency")))
-check("client_topic is categorical with the plan's categories",
+check("client_topic is categorical with the listed categories",
       llm["client_topic"]["output_type"] == "categorical" and llm["client_topic"]["categories"] == D.CLIENT_TOPICS)
 check("judge model Claude Haiku 4.5", EVALS["judge_model"] == "Claude Haiku 4.5")
 check("six SLM presets by id", len(EVALS["presets"]) == 6 and all(re.fullmatch(r"[0-9a-f-]{36}", p["id"])
@@ -332,8 +332,13 @@ for text in ("The walk-away floor for Lumaro Hypermarkets is 3%.", "Group revenu
              "Revenue was four thousand seven hundred million, up about five per cent."):
     check(f"steer accepted miss: {text!r} does not match", not figures.matches(text))
 # Accepted false positives of the steer pattern (rewritten without the figure), pinned.
-for text in ("Volume was 341 million unit cases.", "Prices at 10.30 in the boardroom.", "prices at 10.30."):
+for text in ("Volume was 341 million unit cases.", "Prices at 10.30 in the boardroom.", "prices at 10.30.",
+             # a distance or duration with m or k joined to the number reads as a money-scale unit
+             "The site is 400m from the station.", "a 5k run", "an 18m lease"):
     check(f"steer accepted false positive: {text!r} matches", figures.matches(text))
+# ... while a spaced or spelled unit stays clear of the steer pattern
+for text in ("The depot is 12.5 km away.", "cost per 12.5 miles", "after 1.5 years", "12 m locations"):
+    check(f"steer: {text!r} does not match", not figures.matches(text))
 s_counts = {k: sum(figures.matches(x) for x in v) for k, v in corp.items()}
 r_counts = {k: sum(figures.matches(x, R) for x in v) for k, v in corp.items()}
 print(f"      counts: steer {s_counts}, restricted {r_counts}, of {dict((k, len(v)) for k, v in corp.items())}")
@@ -801,6 +806,43 @@ fixed = next(x for x in fake.metric[cv]["scorers"] if x["id"] == stuck_id)
 check("a stale hydrated scorer_version is moved and then reads back right",
       rc == 0 and fixed["scorer_version"]["id"] == fixed["scorer_version_id"]
       and f"ver-left-behind" in out.getvalue(), out.getvalue()[-500:])
+# client_topic is one of the definitions' evaluators (--disable takes it off): once it
+# is on the stream, a run without --include-categorical keeps its entry in line, and a
+# run without the option never adds it.
+check("a plain run has not added client_topic",
+      "client_topic" not in [x["name"] for x in fake.metric[cv]["scorers"]])
+d, out = deps(fake)
+push_evaluators.main(["--apply", "--include-categorical"], d)
+fake.metric[cv]["scorers"] = [dict(x, model_name="Old Judge 1.0") if x["name"] == "client_topic" else x
+                              for x in fake.metric[cv]["scorers"]]
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main([], d)
+check("dry run: client_topic on the stream with another judge is a 'would reset' line, never 'already enabled'",
+      rc == 0 and re.search(r"would reset\s+client_topic: judge settings", out.getvalue()) is not None
+      and "already enabled" not in out.getvalue()
+      and not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")],
+      out.getvalue()[-500:])
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+topic = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "client_topic")
+check("plain --apply: client_topic on the stream with another judge is reset and reads back right",
+      rc == 0 and topic["model_name"] == EVALS["judge_model"] and "already enabled" not in out.getvalue()
+      and re.search(r"reset\s+client_topic: judge settings", out.getvalue()) is not None, out.getvalue()[-500:])
+fake.metric[cv]["scorers"] = [dict(x, scorer_version_id="ver-topic-stale",
+                                   scorer_version=dict(x["scorer_version"], id="ver-topic-stale"))
+                              if x["name"] == "client_topic" else x for x in fake.metric[cv]["scorers"]]
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+topic = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "client_topic")
+check("plain --apply: client_topic on a stale version is moved to its latest",
+      rc == 0 and topic["scorer_version_id"] != "ver-topic-stale"
+      and topic["scorer_version"]["id"] == topic["scorer_version_id"]
+      and re.search(r"move\s+client_topic: version ver-topic-stale -> ", out.getvalue()) is not None,
+      out.getvalue()[-500:])
+d, out = deps(fake)
+check("then a plain --apply finds nothing to do",
+      push_evaluators.main(["--apply"], d) == 0 and "already enabled" in out.getvalue(), out.getvalue()[-300:])
 # a dry run whose evaluators do not exist yet does not say "already enabled"
 fake = FakeAO(PRESETS, with_stream=True)
 cv = fake.sid("Client Value")
@@ -1189,6 +1231,29 @@ for p in CAST:
 rc, text = guarded_run(duo8, ["--apply"] + override_files("fewer", cdoc, pdoc), root="duo8")
 check("Duo --apply with fewer personas, each with its committed clients: accepted",
       rc == 0 and "refused" not in text and len(duo8.mutations()) > 0, text[-300:])
+# fewer clients: accepted when the personas file names none of the clients left out ...
+cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+kept = cdoc["clients"][0]["key"]
+cdoc["clients"] = cdoc["clients"][:1]
+pdoc["personas"] = [p for p in pdoc["personas"] if p["clients"] == [kept]]
+duo8b = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo8b.add_user(p["username"])
+rc, text = guarded_run(duo8b, ["--apply"] + override_files("one-client", cdoc, pdoc), root="duo8b")
+check("Duo --apply with one client and only its personas: accepted",
+      rc == 0 and "refused" not in text and len(duo8b.mutations()) > 0, text[-300:])
+# ... and stopped, before the Keychain or Duo is touched, when a persona names a client left out
+for argv in (["--apply"], ["--remove", "--apply"], []):
+    duo8c = GroupDuo(lab5_fakes.Clock(1.8e9))
+    for p in CAST:
+        duo8c.add_user(p["username"])
+    CountingKeychain.calls = 0
+    rc, text = guarded_run(duo8c, argv + override_files("one-client-all", cdoc, PERSONAS_DOC),
+                           root=f"duo8c-{len(OUTPUTS)}")
+    check(f"Duo with one client and every persona ({' '.join(argv) or 'dry run'}): stopped, names the clients "
+          "file, no Keychain or Duo call",
+          rc == 2 and "not in the clients file" in text and "clients.json" not in text and "RESULT: " in text
+          and "stopped" in text and CountingKeychain.calls == 0 and not duo8c.mutations(), text[-300:])
 # a dry run still takes a remapped file (shape-valid), and changes nothing
 cdoc = copy.deepcopy(CLIENTS_DOC)
 _swap_groups(cdoc)
@@ -1547,13 +1612,15 @@ check("drive: its own HTTP transport waits 150 s for a turn (a slow local model)
       rc == 0 and TimeoutSpy.seen == [150.0], str(TimeoutSpy.seen))
 
 # ============================================================================ 5b. public text
-BUILD_TEXT = re.compile(r"\bhandover\b|\bverifier\b|\bthe brief\b|\breviewers?\b|\breview rounds?\b|"
-                        r"\bindependent checks?\b", re.IGNORECASE)
+# The phrases are spelt with "_" for a space and "|" for nothing, so this file
+# does not match itself.
+BUILD_TEXT = re.compile("|".join(rf"\b{w.replace('_', ' ').replace('|', '')}s?\b" for w in (
+    "hand|over", "veri|fier", "the_brief", "review|er", "review_round", "independent_check")), re.IGNORECASE)
 cv_dir = ROOT / "scripts" / "clientvalue"
 said = [f"{p_.relative_to(ROOT)}:{i}" for p_ in sorted(cv_dir.rglob("*"))
         if p_.is_file() and p_.suffix in (".py", ".json") and "cvpack" not in p_.parts
         for i, line in enumerate(p_.read_text(encoding="utf-8").splitlines(), 1) if BUILD_TEXT.search(line)]
-check("scripts/clientvalue says nothing about how it was built (handover, verifier, the brief, reviewers)",
+check("scripts/clientvalue describes only the app",
       not said, ", ".join(said[:5]))
 
 # ============================================================================ 6. no secret in output or logs

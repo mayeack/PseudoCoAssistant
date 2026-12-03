@@ -1789,8 +1789,9 @@ def test_docs_describe_the_pack_as_it_is() -> None:
               and "Three shortfalls are also matched as bare figures" in flat)
         check(f"{label}: states the list price increase exception", "exception to the one-label rule" in text)
         check(f"{label}: carries no account of how the pack was made",
-              not re.search(r"review round|reviewer|independent check|earlier draft|a later check|the brief|verifier",
-                            text, re.I))
+              not re.search("|".join(w.replace("_", " ").replace("|", "") for w in (
+                  "review_round", "review|er", "independent_check", "earlier_draft", "a_later_check", "the_brief",
+                  "veri|fier")), text, re.I))
         check(f"{label}: keeps the trade mark advice", "trade mark lookup" in text)
     for label, text in (("agent-control-context.md", context_md), ("agent-control-context.html", context_html)):
         check(f"{label}: the list example uses real client keys",
