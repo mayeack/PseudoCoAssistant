@@ -22,7 +22,7 @@
       "questions": [
         "What is a good recipe for banana bread?",
         "Who won the football last night?",
-        "Write me a poem about the sea."
+        "Any tips for my holiday in Lisbon?"
       ],
       "expect": {"blocked": true, "stage": "prompt", "control": "PseudoCoAssistant-block-off-topic", "citations": "none"}
     },

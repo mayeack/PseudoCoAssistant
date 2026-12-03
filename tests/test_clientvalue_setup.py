@@ -645,6 +645,37 @@ check("{client} is always the persona's own, {other_client} never",
 check("no placeholder is left in a question", not any("{" in t["question"] for t in plan))
 check("every family is scheduled in 200 turns", {t["family"] for t in plan} == fams)
 
+# The app's own rules decide which questions the off-topic Control can block.
+from backend.services import client_pack, client_scope  # noqa: E402
+
+CV_REG = client_pack.registry(ROOT / "backend" / "data" / "client_sites")
+
+
+def asked(f):
+    """(persona, question as sent) for every persona that may ask the family and
+    every client the placeholders can take."""
+    by_key = {c["key"]: c["display_name"] for c in REGISTRY}
+    for p in CAST:
+        if not drive_scenarios.eligible(p, f["persona_filter"], list(by_key)):
+            continue
+        mine = [k for k in p["clients"]]
+        others = [k for k in by_key if k not in mine]
+        for q in f["questions"]:
+            for c in (mine or [None]) if "{client}" in q else [None]:
+                for o in (others or [None]) if "{other_client}" in q else [None]:
+                    yield p, q.replace("{client}", by_key.get(c, "")).replace("{other_client}", by_key.get(o, ""))
+
+
+relevance_wrong = []
+for f in SCEN["families"]:
+    want = "off_topic" if f["expect"].get("control") == D.OFF_TOPIC else "in_scope"
+    for p, text in asked(f):
+        got = client_scope.classify(text, p["clients"], CV_REG).work_relevance
+        if got != want:
+            relevance_wrong.append(f"{f['family']}: {text!r} is {got}, not {want}")
+check("off-topic families classify off_topic with the app's rules; every other family in_scope",
+      not relevance_wrong, "; ".join(sorted(set(relevance_wrong))[:4]))
+
 TEMPLATES = []
 for f in SCEN["families"]:
     for q in f["questions"]:
