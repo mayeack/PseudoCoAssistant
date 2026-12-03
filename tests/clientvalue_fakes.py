@@ -72,6 +72,7 @@ class FakeAO:
         self.sabotage: set = set()
         self.error_echo: Optional[str] = None   # a path prefix answered 400 with the token echoed
         self.refuse_data: set = set()            # Control names whose PUT .../data is answered 422
+        self.refuse_bindings: set = set()        # stream ids whose GET control-bindings is answered 500
         self.views_unfiltered = False            # GET /views answers every view, whatever run_id asks
         # hydrate: like the live server (ao-probe metric_settings_medadvice.json), a
         # metric_settings entry is stored with a hydrated "scorer_version" object and
@@ -234,6 +235,8 @@ class FakeAO:
             return Resp(200, {})
         if parts == ["control-bindings"] and method == "GET":
             assert params.get("target_type") == "log_stream" and params.get("target_id"), "422 without both"
+            if params["target_id"] in self.refuse_bindings:
+                return Resp(500, {"detail": "unavailable"})
             return Resp(200, {"bindings": [dict(b, id=i) for i, b in self.bindings.items()
                                            if b["target_id"] == params["target_id"]]})
         if parts == ["control-bindings"] and method == "PUT":

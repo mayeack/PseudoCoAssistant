@@ -569,6 +569,15 @@ check("push_controls: a stopped run names exactly the bindings disabled on Clien
       len(result) == 1 and sorted(nm for nm in names if nm in result[0]) == disabled_now,
       f"{result} vs {disabled_now}")
 fake.refuse_data = set()
+# ... also when the run stops on the very next read, the probe stream's bindings
+fake.refuse_bindings = {fake.sid("Client Value control probe")}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+check("push_controls: a run that stops reading the probe stream's bindings still names the disabled bindings",
+      rc == 2 and len(result) == 1 and "stopped" in result[0] and bool(disabled_now)
+      and sorted(nm for nm in names if nm in result[0]) == disabled_now, f"{result} vs {disabled_now}")
+fake.refuse_bindings = set()
 d, out = deps(fake)
 check("push_controls: the next run enables all five", push_controls.main(["--apply"], d) == 0
       and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
@@ -843,6 +852,21 @@ check("plain --apply: client_topic on a stale version is moved to its latest",
 d, out = deps(fake)
 check("then a plain --apply finds nothing to do",
       push_evaluators.main(["--apply"], d) == 0 and "already enabled" in out.getvalue(), out.getvalue()[-300:])
+# Entries are matched by evaluator id. One that carries a definitions name under
+# another id is not this run's to change: the run says so, not "already enabled".
+topic = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "client_topic")
+fake.metric[cv]["scorers"] = [dict(x, id="scorer-old-topic", model_name="Old Judge 1.0") if x is topic else x
+                              for x in fake.metric[cv]["scorers"]]
+for argv in ([], ["--apply"]):
+    n = len(fake.requests)
+    d, out = deps(fake)
+    rc = push_evaluators.main(argv, d)
+    check(f"{' '.join(argv) or 'dry run'}: an entry named client_topic under another evaluator id is reported, "
+          "left alone, and the run does not say 'already enabled'",
+          rc == 0 and "already enabled" not in out.getvalue()
+          and re.search(r"client_topic: .*another evaluator id \(scorer-old-topic\)", out.getvalue()) is not None
+          and not [m for m, p_, b_ in fake.requests[n:] if m == "PATCH"], out.getvalue()[-500:])
+fake.metric[cv]["scorers"] = [topic if x.get("id") == "scorer-old-topic" else x for x in fake.metric[cv]["scorers"]]
 # a dry run whose evaluators do not exist yet does not say "already enabled"
 fake = FakeAO(PRESETS, with_stream=True)
 cv = fake.sid("Client Value")

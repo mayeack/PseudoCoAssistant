@@ -62,9 +62,11 @@ and what was checked.
 A request may take up to 150 seconds (a turn on a local model is slow). A
 turn whose request fails (a timeout, a refused or dropped connection, a
 status other than 200) is an ERROR row naming the error's type, and the run
-goes on. A failure while checking the personas (the app is not running, for
+goes on. A persona check whose request fails (the app is not running, for
 example) stops the run before any turn: "RESULT: drive_scenarios: stopped",
-exit 2.
+exit 2. A persona whose check answers with another username or other
+clients is a FAIL line: its turns are skipped and counted as failed, the
+other personas still run, and the exit code is 1.
 """
 from __future__ import annotations
 

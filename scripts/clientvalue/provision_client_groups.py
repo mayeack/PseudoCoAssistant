@@ -38,8 +38,9 @@ persona's username must be a committed client_personas.json identity whose
 client list equals the committed one. So no other Duo group or user can be
 changed, and no consultant can join another client's group. A file may list
 fewer personas, and fewer clients when the personas file names none of the
-clients it leaves out (otherwise the run stops before the Keychain or Duo is
-touched). A dry run takes any well-formed file.
+clients it leaves out; otherwise the run stops in every mode, dry run
+included (exit 2, "RESULT: <mode>: stopped"), before the Keychain or Duo is
+touched. Apart from that, a dry run takes any well-formed file.
 
 Runs on the facilitator's Mac with the Duo Admin API app PseudoCo Provisioner
 (Keychain items pseudoco-lab5-duo-provisioner-ikey/-skey and the API host),

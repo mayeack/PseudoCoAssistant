@@ -36,7 +36,9 @@ settings and the version it has, printed as "reset" ("would reset" in a dry
 run), so a plain --apply repairs it and never calls it "already enabled".
 client_topic is added only with --include-categorical; once it is on the
 stream every run keeps its entry in line the same way (latest version, the
-definitions' judge settings).
+definitions' judge settings). Entries are matched by evaluator id: one that
+carries a definitions name under another id is printed as a "note" and left
+alone (--disable takes it off by name).
 A dry run with --new-version prints a "would move" line for every evaluator
 on the stream that would get a new version.
 Preset entries are copied from the reference stream's
@@ -269,8 +271,17 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
         run.line(f"{'would move':<10} {s.get('name')}: version {s.get('scorer_version_id') or '(none)'} "
                  f"-> (new version)")
     off_stream = [n for i, n in would_version.items() if i not in present] + would_create
+    # Entries are matched by evaluator id. One that carries a definitions
+    # name under another id (the evaluator was deleted and created again,
+    # say) is not this run's to change: say so.
+    our_id = {e["name"]: (have.get(e["name"]) or {}).get("id") for e in defs["llm"]}
+    strays = [s for s in now if s.get("name") in our_id and s.get("id") != our_id[s["name"]]]
+    for s in strays:
+        run.line(f"{'note':<10} {s.get('name')}: the stream holds an entry under another evaluator id "
+                 f"({s.get('id')}); this run does not change it (--disable takes it off)")
     if not add and not moves and not would_version and not would_create:
-        run.line(f"Every evaluator is already enabled on {defs['agent_stream']!r}, at the wanted version.")
+        run.line("Nothing else to change." if strays else
+                 f"Every evaluator is already enabled on {defs['agent_stream']!r}, at the wanted version.")
         return 0
     if not run.apply:
         if add or off_stream:

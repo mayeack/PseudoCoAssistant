@@ -137,6 +137,19 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
     existing = {n: c for n, c in named.items() if n in names}
     ours = {_cid(c): n for n, c in existing.items()}
     stream_bindings = ao.bindings(sid)
+    if run.apply:
+        # Before any change, and before the next read: every one of the
+        # committed five whose binding on the Client Value stream is missing
+        # or disabled is left disabled until its probes pass, so a run that
+        # stops before reaching it, or a --definitions file that leaves it
+        # out, still names it.
+        all_existing = {n: c for n, c in named.items() if n in all_names}
+        all_real = _by_control(stream_bindings, {_cid(c): n for n, c in all_existing.items()})
+        for name in all_names:
+            hit = all_existing.get(name)
+            b = all_real.get(_cid(hit)) if hit else None
+            if not (b and b.get("enabled")) and name not in left_disabled:
+                left_disabled.append(name)
     real = _by_control(stream_bindings, ours)
     probe_b = _by_control(ao.bindings(probe_sid), ours) if probe_sid else {}
 
@@ -160,17 +173,6 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
         run.line("Dry run: nothing changed.")
         return 0
 
-    # Before any change: every one of the committed five whose binding on the
-    # Client Value stream is missing or disabled is left disabled until its
-    # probes pass, so a run that stops before reaching it, or a --definitions
-    # file that leaves it out, still names it.
-    all_existing = {n: c for n, c in named.items() if n in all_names}
-    all_real = _by_control(stream_bindings, {_cid(c): n for n, c in all_existing.items()})
-    for name in all_names:
-        hit = all_existing.get(name)
-        b = all_real.get(_cid(hit)) if hit else None
-        if not (b and b.get("enabled")) and name not in left_disabled:
-            left_disabled.append(name)
     if not probe_sid:
         probe_sid = ao.create_stream(pid, defs["probe_stream"])
         run.line(f"created the probe stream {defs['probe_stream']!r}")

@@ -771,7 +771,7 @@ otel.tool_span = _orig_tool_span
 # phrases are spelt with "_" for a space and "|" for nothing, so this file
 # does not match itself.
 _how_built = [w.replace("_", " ").replace("|", "") for w in (
-    "plan_decision", "plan_D-", "verifier_finding", "the_brief", "brief|'s", "hand|over", "independent_check",
+    "plan_decision", "plan_D-", "veri|fier_finding", "the_brief", "brief|'s", "hand|over", "independent_check",
     "review_round")]
 _theme_files = [ROOT / p for p in (
     "backend/agents/themes/base.py", "backend/agents/themes/clientvalue.py",
