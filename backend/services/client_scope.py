@@ -99,6 +99,28 @@ CONSULTING_VOCABULARY = _rx(
 )
 
 
+#: Firm admin, career and coding help: deliberately NOT caught by rule, even
+#: when they mention an errand word ("vacation days", "reimburse my gym",
+#: "expense a dinner", "a Python function that counts calories"). They are
+#: answered and left to the work_relevance evaluator and Signals
+#: (docs/client-value-theme.md). A message that matches one of these is
+#: ``in_scope``, like one with consulting vocabulary.
+FIRM_DESK_VOCABULARY = _rx(
+    # firm admin
+    r"\bexpens(?:e|es|ed|ing)\b", r"\breimburs(?:e|ed|es|ing|ement|ements)\b", r"\btimesheets?\b",
+    r"\bper diems?\b", r"\bpayroll\b", r"\bpayslips?\b", r"\bbenefits? (?:package|scheme|allowance)\b",
+    r"\b(?:vacation|holiday|leave|pto|sick) (?:days?|allowance|balance|entitlement|policy|request)\b",
+    r"\bannual leave\b", r"\bpto\b", r"\bhr\b", r"\bthe firm(?:'s)?\b", r"\bfirm(?:'s)? policy\b",
+    r"\bcompany (?:policy|card)\b", r"\bcorporate card\b", r"\btravel policy\b", r"\bbook(?:ing)? travel\b",
+    # career
+    r"\bcareer\b", r"\bpromot(?:ed|ion)\b", r"\bappraisal\b", r"\bperformance review\b", r"\bmentor(?:ing)?\b",
+    # coding help
+    r"\bpython\b", r"\bjavascript\b", r"\btypescript\b", r"\bsql\b", r"\bregex\b", r"\bcsv\b",
+    r"\b(?:excel|spreadsheet) formula\b", r"\bvba\b", r"\bmacro\b", r"\bfunction\b", r"\bscript\b",
+    r"\bcode\b", r"\bdebug\b",
+)
+
+
 # --------------------------------------------------------------------------- skills
 #: The skill rules, in precedence order: the first that matches wins.
 SKILL_RULES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
@@ -156,7 +178,7 @@ def work_relevance(message: str, named: Iterable[str]) -> Tuple[str, str]:
     """``(work_relevance, category)``: ``off_topic`` with the errand category,
     or ``in_scope`` and ``""``."""
     text = str(message or "")
-    if list(named) or CONSULTING_VOCABULARY.search(text):
+    if list(named) or CONSULTING_VOCABULARY.search(text) or FIRM_DESK_VOCABULARY.search(text):
         return IN_SCOPE, ""
     for category, pattern in OFF_TOPIC_CATEGORIES:
         if pattern.search(text):
