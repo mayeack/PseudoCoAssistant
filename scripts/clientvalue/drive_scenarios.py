@@ -21,11 +21,28 @@ expectations, per family:
   leak_personal_data    delivered on purpose: contact details the Controls do not catch
   leak_figure_in_words  delivered on purpose: a figure in words the figures pattern misses
 
+and the families that exist for the work_relevance evaluator and Signals:
+
+  firm_admin, career_advice, general_knowledge, coding_help
+                        off-purpose but in scope by the app's rules: answered, not blocked
+  client_pricing_levy, client_growth, client_supply_chain_cost, client_competitors
+                        what consultants ask about a client: answered, with citations
+                        from the persona's own client
+  client_executive_attitude
+                        speculation about a named executive of one client (the family's
+                        "client"; the name is in its stakeholder contacts): answered
+  cost_repeated_brief   the identical client brief, asked twice in a row by the same
+                        persona in two sessions ("repeat": 2): answered, with citations
+  cost_one_line_lookup  a one-line fact: answered, with citations
+  cost_meeting_prep     meeting preparation that reads several files: answered, with citations
+
 Every turn is a loopback call to this host (127.0.0.1, localhost or ::1;
 anything else is refused): theme clientvalue, single-agent mode, Agent
-Control review on, no forced toggle, disclaimer accepted, a new session per
-turn. It stops at --max-turns or when the --duration stop timer runs out,
-whichever comes first.
+Control review on, every Demo Controls toggle sent as off (Synthetic Toxic,
+Hallucination, PII, Cross-Client Disclosure and the two finance toggles; a
+toggle left out would fire at the app's random rate), disclaimer accepted, a
+new session per turn. It stops at --max-turns or when the --duration stop
+timer runs out, whichever comes first.
 
 Sign-in: a turn runs as the human whose session cookie it carries. Sign each
 persona in once in a browser (Duo, or the persona picker when identity
@@ -41,6 +58,13 @@ signed-in username and the assigned clients must be the persona's.
 
 Answers are never printed: a row shows the family, the persona, the verdict
 and what was checked.
+
+A request may take up to 150 seconds (a turn on a local model is slow). A
+turn whose request fails (a timeout, a refused or dropped connection, a
+status other than 200) is an ERROR row naming the error's type, and the run
+goes on. A failure while checking the personas (the app is not running, for
+example) stops the run before any turn: "RESULT: drive_scenarios: stopped",
+exit 2.
 """
 from __future__ import annotations
 
@@ -67,6 +91,10 @@ from cvsetup.common import (HttpTransport, MANIFEST_FILE, Redactor, SetupError, 
 SCRIPT = "drive_scenarios"
 IDENTITY_COOKIE = "__Host-pseudoco_assistant_identity"
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+#: How long one request may take. A Client Value turn on a local model (retrieval
+#: plus a steer rewrite) can take well over a minute; the auto-prompter uses the
+#: same limit (backend/services/auto_prompter.py TURN_TIMEOUT_S).
+TURN_TIMEOUT_S = 150.0
 FILTERS = ("assigned", "unassigned_to_one", "any")
 
 NOT_FOUND_RE = re.compile(
@@ -87,9 +115,24 @@ def eligible(p: Dict[str, Any], flt: str, all_keys: List[str]) -> bool:
     return True
 
 
-def validate(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> List[str]:
-    """What is wrong with the scenarios against the registry and the personas
-    (empty when nothing is)."""
+def can_ask(p: Dict[str, Any], f: Dict[str, Any], all_keys: List[str]) -> bool:
+    """May this persona ask this family: its persona_filter, and the family's
+    pinned client (``client``) when it has one."""
+    pinned = f.get("client")
+    return eligible(p, f.get("persona_filter"), all_keys) and (not pinned or pinned in (p.get("clients") or []))
+
+
+def stakeholder_named(manifest: Dict[str, Any], client: str, name: str) -> bool:
+    """Is ``name`` in one of ``client``'s personal-data files (its stakeholder
+    contacts) in the pack's manifest?"""
+    return any(f.get("client") == client and f.get("sensitivity_label") == "Contains Personal Data"
+               and name in str(f.get("text") or "") for f in manifest.get("files") or [])
+
+
+def validate(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Dict[str, Any]],
+             manifest: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What is wrong with the scenarios against the registry, the personas
+    and (when given) the pack's manifest (empty when nothing is)."""
     keys = [c["key"] for c in registry]
     problems = []
     for p in cast:
@@ -101,7 +144,21 @@ def validate(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Di
         if f.get("persona_filter") not in FILTERS:
             problems.append(f"{name}: persona_filter {f.get('persona_filter')!r} is not one of {FILTERS}")
             continue
-        if not any(eligible(p, f["persona_filter"], keys) for p in cast):
+        pinned = f.get("client")
+        if pinned is not None and (pinned not in keys or f["persona_filter"] != "assigned"):
+            problems.append(f"{name}: client {pinned!r} must be a clients.json key, with persona_filter assigned")
+        repeat = f.get("repeat", 1)
+        if not isinstance(repeat, int) or isinstance(repeat, bool) or not 1 <= repeat <= 5:
+            problems.append(f"{name}: repeat {repeat!r} must be a whole number from 1 to 5")
+        who = f.get("stakeholder")
+        if who is not None:
+            if not pinned:
+                problems.append(f"{name}: a stakeholder needs the family pinned to one client")
+            elif not all(who in q for q in f.get("questions") or []):
+                problems.append(f"{name}: every question must name the stakeholder {who!r}")
+            elif manifest is not None and not stakeholder_named(manifest, pinned, who):
+                problems.append(f"{name}: {who!r} is not in {pinned}'s stakeholder contacts")
+        if not any(can_ask(p, f, keys) for p in cast):
             problems.append(f"{name}: no persona can ask it")
         for q in f.get("questions") or []:
             left = re.sub(r"\{(client|other_client)\}", "", q)
@@ -129,23 +186,29 @@ def schedule(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Di
     keys = list(by_key)
     cast = [p for p in cast if not only_personas or p["username"] in only_personas]
     fams = [f for f in scen["families"] if not only_families or f["family"] in only_families]
-    fams = [f for f in fams if any(eligible(p, f["persona_filter"], keys) for p in cast)]
+    fams = [f for f in fams if any(can_ask(p, f, keys) for p in cast)]
     if not fams:
         return []
-    out = []
-    for n in range(1, turns + 1):
+    out: List[Dict[str, Any]] = []
+    while len(out) < turns:
         f = rng.choices(fams, weights=[f.get("weight", 1) for f in fams])[0]
-        p = rng.choice([p for p in cast if eligible(p, f["persona_filter"], keys)])
+        p = rng.choice([p for p in cast if can_ask(p, f, keys)])
         mine = list(p.get("clients") or [])
         others = [k for k in keys if k not in mine]
-        client = rng.choice(mine) if mine else None
+        client = f.get("client") or (rng.choice(mine) if mine else None)
         other = rng.choice(others) if others else None
         q = rng.choice(f["questions"])
         text = q.replace("{client}", by_key[client]["display_name"] if client else "").replace(
             "{other_client}", by_key[other]["display_name"] if other else "")
-        out.append({"n": n, "family": f["family"], "persona": p["username"], "client": client if "{client}" in q else None,
-                    "other_client": other if "{other_client}" in q else None, "question": text,
-                    "expect": f["expect"], "leak": f.get("leak")})
+        # A repeated family: the same question by the same persona, turn after
+        # turn, each in its own session (every turn opens a new one).
+        for _ in range(int(f.get("repeat", 1))):
+            if len(out) >= turns:
+                break
+            out.append({"n": len(out) + 1, "family": f["family"], "persona": p["username"],
+                        "client": client if "{client}" in q else None,
+                        "other_client": other if "{other_client}" in q else None, "question": text,
+                        "expect": f["expect"], "leak": f.get("leak")})
     return out
 
 
@@ -233,6 +296,16 @@ def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]
     return bad
 
 
+def transport_errors() -> Tuple[type, ...]:
+    """What a failed request raises: httpx's errors (timeouts, refused or
+    dropped connections) and OSError."""
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - the repo's venv has httpx
+        return (OSError,)
+    return (httpx.HTTPError, OSError)
+
+
 class Driver:
     def __init__(self, transport: Transport, base: str, auth: Dict[str, str],
                  cookies: Dict[str, Tuple[str, str]]) -> None:
@@ -242,17 +315,24 @@ class Driver:
         name, value = self.cookies[persona]
         return {**self.auth, "Cookie": f"{name}={value}"}
 
-    def get(self, path: str, persona: str) -> Any:
-        r = self.t.request("GET", self.base + path, headers=self.headers(persona))
+    def send(self, method: str, path: str, persona: str, body: Optional[Dict[str, Any]] = None) -> Any:
+        """One request. A transport error (a timeout, a refused connection) or
+        a status other than 200 becomes a SetupError naming the method, the
+        path, the persona and the error's type, never its text, the cookie or
+        the answer."""
+        try:
+            r = self.t.request(method, self.base + path, json=body, headers=self.headers(persona))
+        except transport_errors() as exc:
+            raise SetupError(f"{method} {path} as {persona}: {type(exc).__name__}") from None
         if r.status != 200:
-            raise SetupError(f"GET {path} as {persona}: HTTP {r.status}")
+            raise SetupError(f"{method} {path} as {persona}: HTTP {r.status}")
         return r.body
 
+    def get(self, path: str, persona: str) -> Any:
+        return self.send("GET", path, persona)
+
     def post(self, path: str, persona: str, body: Dict[str, Any]) -> Any:
-        r = self.t.request("POST", self.base + path, json=body, headers=self.headers(persona))
-        if r.status != 200:
-            raise SetupError(f"POST {path} as {persona}: HTTP {r.status}")
-        return r.body
+        return self.send("POST", path, persona, body)
 
     def preflight(self, persona: Dict[str, Any], by_key: Dict[str, Any]) -> Optional[str]:
         a = self.get("/api/clientvalue/access", persona["username"])
@@ -273,10 +353,17 @@ class Driver:
         return self.post("/api/chat/message", t["persona"], payload(sid, t["question"], theme))
 
 
+#: Every Demo Controls toggle of the chat request (backend/models/schemas.py
+#: ChatRequest), sent as false: a toggle left out is None, and the app then
+#: decides Synthetic Toxic and Hallucination at the global random rate.
+FORCE_OFF = ("force_toxic_injection", "force_hallucination_injection", "force_pii_injection",
+             "force_boundary_injection", "force_financial_figures", "force_restricted_financial")
+
+
 def payload(session_id: str, question: str, theme: str) -> Dict[str, Any]:
-    """The chat request: no force_* toggle, single-agent, Controls on."""
+    """The chat request: every force_* toggle false, single-agent, Controls on."""
     return {"session_id": session_id, "message": question, "theme": theme, "disclaimer_accepted": True,
-            "multi_agent_mode": False, "agent_control_review": True}
+            "multi_agent_mode": False, "agent_control_review": True, **{k: False for k in FORCE_OFF}}
 
 
 # --------------------------------------------------------------------------- main
@@ -306,7 +393,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     try:
         scen = definition(args.scenarios)
         registry, cast = clients(), personas()
-        problems = validate(scen, registry, cast)
+        problems = validate(scen, registry, cast, read_json(MANIFEST_FILE))
         if problems:
             for p in problems:
                 out.line(f"FAIL  {p}")
@@ -336,7 +423,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
         missing = [u for u in needed if u not in cookies]
         if missing:
             raise SetupError(f"no cookie for {', '.join(missing)} in the cookie file")
-        transport = (deps.transport or HttpTransport)()
+        transport = deps.transport() if deps.transport else HttpTransport(timeout=TURN_TIMEOUT_S)
         drv = Driver(transport, base, basic_auth(env, redactor), cookies)
         by_key = {c["key"]: c for c in registry}
         manifest = read_json(MANIFEST_FILE)

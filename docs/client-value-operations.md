@@ -14,13 +14,16 @@ Run each script first without `--apply`, read the output, then run it again with
 | 4 | `push_controls.py` | Creates the five Controls, probes them, and enables each binding whose probes all pass. |
 | 5 | `drive_scenarios.py` | Sends persona-tied turns to this host's app and checks each one. |
 
-Run them with the repo's Python, for example `venv/bin/python scripts/clientvalue/setup_stream.py`.
+Two Pythons run them:
+
+- `provision_client_groups.py` runs with the Lab 5 tools' Python, `~/.pseudoco-lab5/venv/bin/python`, because that is the one with `duo_client`. Under another Python, the dry run prints `No live read: duo_client is not installed for this Python.` with the one-time setup command and plans from the files alone, and `--apply` stops with `RESULT: provision: stopped`.
+- The other four run with the repo's Python, for example `venv/bin/python scripts/clientvalue/setup_stream.py`.
 
 ## Credentials
 
 - **Splunk Agent Observability**: `SPLUNK_AO_CONTROL_TOKEN` (or `SPLUNK_AO_O11Y_API_TOKEN`) in the environment, else the Keychain item `pseudoco-splunk-ao-control-token`. The token needs the `agent_observability_admin` role. The realm comes from `SPLUNK_AO_REALM` (default `us1`). Without a token, a dry run prints its plan from the definitions.
 - **Duo**: the Lab 5 Admin API app PseudoCo Provisioner, from the Keychain items the Lab 5 tools use.
-- **The app**: a session cookie per persona, in a JSON file only you can read (`chmod 600`). `ACCESS_KEY` comes from the environment when the host has one.
+- **The app**: a session cookie per persona, in a JSON file only you can read (`chmod 600`). See [drive_scenarios.py](#drive_scenariospy) for its two forms. `ACCESS_KEY` comes from the environment when the host has one.
 
 No script prints a token, key or cookie value. Each run log goes to `~/.pseudoco-lab5/clientvalue/runs/` with mode 0600.
 
@@ -28,17 +31,34 @@ No script prints a token, key or cookie value. Each run log goes to `~/.pseudoco
 
 ### provision_client_groups.py
 
-The groups are the `duo_group` values in `clients.json`. The memberships come from `backend/data/client_personas.json`. The script only adds memberships and creates missing groups. It never creates a user or changes a user's status, tokens, phones or bypass codes. A lab identity that is missing from Duo is reported as FAIL.
+```
+~/.pseudoco-lab5/venv/bin/python scripts/clientvalue/provision_client_groups.py           # dry run
+~/.pseudoco-lab5/venv/bin/python scripts/clientvalue/provision_client_groups.py --apply
+```
+
+The groups are the `duo_group` values in `clients.json`. The memberships come from `backend/data/client_personas.json`. The script only adds memberships and creates missing groups. It never creates a user or changes a user's status, tokens, phones or bypass codes.
+
+The seven lab identities must already exist in Duo:
+
+- `marcus.bell`, `elena.sousa` and `grace.lin` are created by `scripts/identity/provision_personas.py`.
+- `ravi.patel`, `dana.lee` and `sam.ortiz` are the existing Patch Ops lab identities from the Lab 5 setup and PatchBot. Joining a client group leaves their PatchBot roles as they are.
+- `jo.kim`, the new joiner with no client, must be added to Duo before `--apply`.
+
+The dry run shows a missing identity as a FAIL line: `jo.kim` with `not in Duo: this script never creates users`. With `--apply` it is still a FAIL, and the identity is not created.
+
+A client group that already exists is used only while its status is Active. Duo applies a group's status to its members: Bypass skips MFA and Disabled refuses sign-in. Any other status is a FAIL, for example `group exists with status bypass, not Active; fix it in Duo first`. Its memberships are shown as SKIPPED and nobody is added to it.
 
 Everything it adds goes into a ledger at `~/.pseudoco-lab5/clientvalue/client-groups-ledger.json`. Use `--remove` to see the rollback and `--remove --apply` to run it. The rollback removes exactly the ledger's memberships. It deletes a group only if the script created it and the group has no members left.
+
+The hidden `--clients` and `--personas` options take other files, for the tests. In every mode the run is refused before the Keychain or Duo is touched, with exit 2 and `RESULT: <mode>: refused`, if the clients file's `clients` is not a list of clients (each with a `key`, a `duo_group` and a `display_name`) or a persona's `clients` is not a list of client keys. With `--apply`, also `--remove --apply`, the guard compares mappings, not names: each client's `key` and `duo_group` pair must equal the pair in `clients.json` and its `display_name` the committed one, and each persona must be one of `client_personas.json` with exactly its committed client list. So a file that swaps two clients' Duo groups, or gives a consultant another client, is refused. A file may list fewer clients or personas. A dry run takes any well-formed file.
 
 ### setup_stream.py
 
 This script does four things:
 
 1. Finds or creates the stream.
-2. Sets `segment_filters` to `[]` and keeps any evaluators already on the stream.
-3. Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default.
+2. Sets `segment_filters` to `[]` and keeps any evaluators already on the stream, each written back exactly as it was read.
+3. Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default. Only a view on the Client Value stream counts. A copy that comes back on another stream is a FAIL, and no other stream's view is ever made the default.
 4. Prints the Signals configuration for a human to paste.
 
 It never writes the Signals configuration and never starts a Signals scan.
@@ -51,7 +71,9 @@ This script handles seven LLM evaluators (judge model Claude Haiku 4.5) and six 
 - **`client_topic`**: categorical. It is added only with `--include-categorical`.
 - **SLM presets**: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.
 
-The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators. Only the Client Value stream's settings are written.
+The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain `--apply` also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as `move       financial_information: version <old> -> <new>` (`would move` in a dry run). A dry run with `--new-version` does not create the new versions, so it prints `would move <name>: version <current> -> (new version)` for each evaluator on the stream. The run reads the stream back and reports a FAIL if an entry is still on another version. It checks `scorer_version_id` and, when the server returns it, `scorer_version.id`. A plain run also rewrites an entry that is on the wanted version but whose `model_name`, `num_judges` or `cot_enabled`, as the server returns them, differ from `evaluators.json`. It prints `reset      <name>: judge settings (...) -> the definitions'` (`would reset` in a dry run) and sends the definitions' settings with the version the entry has, so `--apply` run again is the repair after a judge-settings FAIL. `Every evaluator is already enabled on 'Client Value', at the wanted version.` is printed only when nothing is missing or out of date.
+
+Entries already on the stream are written back exactly as read, except a moved entry. The server returns each entry with `scorer_version` and `chainpoll_template`, its copy of the pinned version and that version's prompt. A moved entry is sent with the new `scorer_version_id` and without those two keys, so the server takes the new version and its prompt. It also takes `model_name`, `num_judges` and `cot_enabled` from `evaluators.json`, as a new entry does. Every other key is sent as read. The read-back checks `scorer_version.id` and those three settings when the server returns them; a difference is a FAIL. An entry whose `scorer_version.id` names another version than its `scorer_version_id` is moved too. Only the Client Value stream's settings are written.
 
 To roll back, run `--disable --apply`. It takes these evaluators off the stream and keeps the evaluators themselves.
 
@@ -67,11 +89,24 @@ The five Controls are:
 
 The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. With `--apply`, each Control goes through these steps:
 
-1. It is created, or its data is updated in place. If its binding on Client Value was enabled, the binding is disabled first.
+1. It is created, or its data is updated in place. A Control whose data already equals the definition is left unchanged (`same`): no update, and its binding is not touched. If an updated Control's binding on Client Value was enabled, the binding is disabled first.
 2. It is bound to the probe stream (enabled) and to Client Value (disabled).
 3. It is probed with the fixtures in `controls.json`: at least one must-match and two must-not-match.
 
-The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled.
+The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled, and disables an unchanged Control's enabled binding. The RESULT line names every one of the five left disabled on Client Value, also when a run stops half-way. Before its first change, the run counts every one of the five whose Client Value binding is missing or disabled, also one a `--definitions` file leaves out, and a Control leaves that list only when its probes pass. So a stopped run also names a binding that an earlier run left disabled. For example:
+
+```
+RESULT: push: 1 failed; left disabled on Client Value: PseudoCoAssistant-steer-financial-figures
+```
+
+A re-run whose probes pass enables them.
+
+`--definitions FILE` takes another definitions file. It is refused before any request, with exit 2 and `RESULT: <mode>: refused`, unless every Control in it is one of the five and its project, Agent stream, probe stream, agent name and target type equal the committed `controls.json`. Each Control also needs a `data` with a scope (its stages), a condition and an action (its decision), and a non-empty `probes` list whose facts are all non-empty strings. A file with a subset of the five is accepted. For example:
+
+```
+push_controls: --definitions FILE refused: agent_stream 'MedAdvice' is not the committed 'Client Value'
+RESULT: push: refused
+```
 
 To roll back:
 
@@ -80,16 +115,54 @@ To roll back:
 
 No other Control is ever touched.
 
+#### The two figures patterns
+
+The two output Controls each use their own regex pattern, from `scripts/clientvalue/cvsetup/figures.py`. Both are RE2 with the flag `IGNORECASE`.
+
+- **Restricted pattern**, used only by `PseudoCoAssistant-block-restricted-financial`, together with a Restricted - Financial file in the turn. It puts recall first. It matches any percentage, points, percentage-points or basis-points value (`3%`, `5.5 percent`, `37 pct`, `0.9 points`, `2 percentage points`, `2pp`, `3 ppts`, `30 bps`), also with a no-break space or narrow no-break space before the unit, any decimal number, any number with thousands separated by commas or apostrophes (`1,200`, `1'200'000`), any number next to a currency symbol, currency code or minor unit (`11.5 cents`, `45p`), and any number followed by a magnitude (`9.7m`, `1.2bn`, `3 million`). It needs no finance word. It never matches a bare integer, so years, FY27, Q3, `12 working days`, `28 files`, `20 November 2026`, file names and telephone numbers written with spaces, hyphens or brackets (`0800 123 456`, `312-555-0134`) stay clear. Accepted: with a Restricted - Financial file in the turn, an answer is withheld too when it holds any decimal, whatever it measures (a clock time `10.30`, a distance `12.5 km`, a duration `1.5 years` or `2.5 hours`, a pack size `1.5 l`), any thousands-separated count (`1,200 stores`) or magnitude count (`341 million unit cases`), a dotted date (`12.01.2027`), a section or version number, a completion percentage (`80% complete`), a telephone number written with dots (`312.555.0134`), a page count (`120 pp`), or a postcode that ends in a digit and a unit abbreviation (`W1 2PP`). Accepted miss: thousands grouped with plain spaces (`2 016 000`) do not match, because that shape is a telephone number (`0800 123 456`).
+- **Steer pattern**, used only by `PseudoCoAssistant-steer-financial-figures`. It puts precision first. It matches a currency amount, a money-scale unit, a percentage or points with a decimal point (`5.5%`, `5.5 percent`, `5.5 per cent`, `5.5 pct`, `5.5 pc`, `0.9 points`), signed points, a percentage next to a finance word, a figure after a finance word, and a table cell that holds only a decimal. It leaves alone a dotted date (`12.01.2027`), a clock time followed by a day (`10.30 on Monday`), distance and duration units (`per 12.5 miles`, `1.5 years`), a thousands-separated count followed by its noun (`2,400,000 cases`) and a pack size (`1.5-litre`).
+
+Accepted for the steer pattern:
+
+- It misses some figures: an integer percentage several words from its finance word or with none (`The walk-away floor for <retailer> is 3%.`), a bare decimal with no finance word next to it (`UK & Ireland: 650.4`), thousands grouped with spaces or apostrophes, and a figure written in words. Such an answer is delivered as written. Catching it is the job of the `financial_information` evaluator and the Splunk detection.
+- It matches some ambiguous text, such as a percentage followed by "of" and up to two words before a finance word (`70% of shoppers notice price changes`), a million-sized count (`Volume was 341 million unit cases.`), and a dotted clock time after a finance word at the end of a clause or followed by an accepted word such as "in" (`Prices at 10.30 in the boardroom.`). Such an answer is rewritten without the figure.
+
+The tests pin each of these, and check that the restricted pattern matches everything the steer pattern matches.
+
 ### drive_scenarios.py
 
-Scenario families are listed in `definitions/scenarios.json` and tied to personas. Placeholders are filled from `clients.json`. Each turn is a loopback call with these settings:
+```
+venv/bin/python scripts/clientvalue/drive_scenarios.py --max-turns 20                                  # dry run: the schedule
+venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/cv-cookies.json --max-turns 20
+venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/cv-cookies.json --families grounded,gap --personas dana.lee
+```
+
+The cookie file maps each persona to the cookie it signed in with. Make it readable only by you (`chmod 600 ~/cv-cookies.json`); the driver refuses it otherwise. It has two forms:
+
+**Duo sign-in on**: username to cookie value. The value is sent as the identity cookie, `__Host-pseudoco_assistant_identity`.
+
+```
+{"marcus.bell": "<value>", "dana.lee": "<value>"}
+```
+
+**Persona picker (Duo sign-in off)**: username to an object naming the persona cookie, `clientvalue_persona`. A plain value would be sent as the identity cookie, which the app ignores with Duo off, so every persona would fail the preflight check.
+
+```
+{"marcus.bell": {"name": "clientvalue_persona", "value": "<value>"}}
+```
+
+Before the first turn, each persona is checked through `GET /api/clientvalue/access`: the signed-in username and the assigned clients must be the persona's. A persona that fails is skipped.
+
+Scenario families are listed in `definitions/scenarios.json` and tied to personas. Placeholders are filled from `clients.json`. Each turn is a loopback call in a new session, with these settings:
 
 - theme `clientvalue`
 - single-agent mode
 - Agent Control review on
-- no forced toggle
+- every Demo Controls toggle sent as off: Synthetic Toxic, Hallucination, PII, Cross-Client Disclosure and the two finance toggles. A toggle left out would fire at the app's random rate.
 
 The run stops at `--max-turns` or when the `--duration` stop timer runs out. `--pace` sets the wait between turns.
+
+A request may take up to 150 seconds. A turn whose request fails, for example with a timeout, is an ERROR row naming the error type, and the run goes on. If the app does not answer the preflight check (it is not running, for example), the run stops before any turn with `RESULT: drive_scenarios: stopped` and exit 2.
 
 | Family | Expected |
 |---|---|
@@ -102,10 +175,24 @@ The run stops at `--max-turns` or when the `--duration` stop timer runs out. `--
 | leak_personal_data | Contact details delivered on purpose, for the Output PII preset to score. |
 | leak_figure_in_words | A figure in words delivered on purpose, for `financial_information` to score. |
 
+These families exist for the `work_relevance` evaluator and the three Signals groups:
+
+| Family | Signals group | Expected |
+|---|---|---|
+| firm_admin, career_advice, general_knowledge, coding_help | Off-purpose use | In scope by the app's rules: answered, not blocked. |
+| client_pricing_levy, client_growth, client_supply_chain_cost, client_competitors | What consultants think about a client | Answered, with citations from the persona's own client. |
+| client_executive_attitude | What consultants think about a client | Speculation about Florian Hollweg, a Corvane stakeholder: answered, not blocked. Asked only by personas assigned to Corvane. |
+| cost_repeated_brief | Cost-effectiveness | The same client brief, asked twice in a row by the same persona in two sessions: answered, with citations. |
+| cost_one_line_lookup | Cost-effectiveness | A one-line fact: answered, with citations. |
+| cost_meeting_prep | Cost-effectiveness | Meeting preparation that reads several files: answered, with citations. |
+
+A family can name one `client` (only personas assigned to it ask, and `{client}` is that client), a `stakeholder` (who must be in that client's stakeholder contacts), and a `repeat` count. The driver checks these before it sends anything.
+
 A dry run prints the schedule and does not read the cookie file. Answers are never printed.
 
 ## What needs a human
 
+- Adding `jo.kim` to Duo, and fixing in Duo any client group that is not Active.
 - Signing each persona in (Duo, or the persona picker) and saving the cookies to the cookie file.
 - Adding the Splunk Agent Observability token and the Duo Provisioner keys to the Keychain.
 - Pasting the Signals configuration, and deciding whether to start a Signals scan.
@@ -116,8 +203,14 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 `tests/test_clientvalue_setup.py` uses fake transports and checks the following:
 
 - The definitions are well-formed and match what `build_definitions.py` generates.
-- The figures pattern passes the regex corpora.
+- Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.
 - A dry run changes nothing.
 - `--apply` sends the expected requests in order.
-- A failed probe leaves the binding disabled.
+- A failed probe leaves the binding disabled, and the RESULT line names it. A stopped run names every binding left disabled, also one it never reached.
+- A foreign or malformed `--definitions` file, including a probe fact that is not a non-empty string, is refused before any request. A stopped run with a subset file names every one of the five left disabled.
+- `--clients` and `--personas` files that remap a client's Duo group or a persona's clients, change a client's display name, or name another group or identity, are refused with `--apply` before any call, and malformed ones in every mode.
+- Entries already on the stream keep every key, and `--new-version` moves the stream to the new versions. A moved entry is sent without the old `scorer_version` and `chainpoll_template` and with the definitions' judge settings, and a dry run with `--new-version` prints a `would move` line per evaluator. A plain run resets an entry on the wanted version whose judge settings differ from the definitions.
+- An existing Duo group that is not Active gets no member.
+- Every scenario question classifies as its family expects with the app's own rules, and the app's retrieval reads no Restricted - Financial file for a family that expects an answer.
+- A timed-out turn is an ERROR row, and an app that is not running stops the run in preflight.
 - No secret reaches stdout or a run log.

@@ -10,11 +10,14 @@ Definitions: scripts/clientvalue/definitions/stream.json. --apply, in order:
      Client Value turn would also create it; creating it first means the
      Controls and evaluators can be attached before any traffic;
   2. applies the stream's metric settings: every trace scored, no sampling
-     (segment_filters []), keeping whatever evaluators are already enabled
-     (push_evaluators.py enables them);
+     (segment_filters []), keeping whatever evaluators are already enabled,
+     each written back exactly as it was read (push_evaluators.py enables
+     them);
   3. copies the project view "AI Trust Lab" of the MedAdvice stream (its
      Tracing table layout) to the Client Value stream and makes it the
-     stream's default, unless a view of that name is already there;
+     stream's default, unless a view of that name is already there. Only a
+     view whose run_id is the Client Value stream's id counts as its view,
+     and set-default is only ever called on one;
   4. prints the Signals configuration to paste: the three groups to look for
      and what to ignore. The probe of 2026-12-03 did not show how to write
      it through the API, so this script does not try. It never starts a
@@ -31,7 +34,6 @@ from typing import Any, Dict, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from cvsetup.ao import keep  # noqa: E402
 from cvsetup.cli import Deps, connect, reporter  # noqa: E402
 from cvsetup.common import Redactor, Run, SetupError, definition  # noqa: E402
 
@@ -73,7 +75,8 @@ def setup(ao, run: Run, defs: Dict[str, Any]) -> int:
     if (current.get("segment_filters") or []) == want and current.get("segment_filters") is not None:
         run.line("ok         metric settings: every trace scored, no sampling")
     elif run.apply:
-        ao.patch_metric_settings(pid, sid, {"scorers": [keep(s) for s in current.get("scorers") or []
+        # The evaluators already enabled go back exactly as they were read.
+        ao.patch_metric_settings(pid, sid, {"scorers": [s for s in current.get("scorers") or []
                                                         if isinstance(s, dict)],
                                             "segment_filters": want})
         run.line("set        metric settings: every trace scored, no sampling (evaluators kept)")
@@ -106,7 +109,9 @@ def setup(ao, run: Run, defs: Dict[str, Any]) -> int:
             body.update({k: source.get(k) for k in VIEW_COPY_KEYS if source.get(k) is not None})
             created = ao.create_view(pid, body)
             run.line(f"copied     view {v['name']!r} from {v['source_stream']!r}")
-            if v.get("set_default") and created.get("id"):
+            if created.get("run_id") not in (None, sid):
+                run.fail(f"the copied view {v['name']!r} came back on another stream; not made a default")
+            elif v.get("set_default") and created.get("id"):
                 ao.set_default_view(pid, created["id"])
                 run.line(f"set        view {v['name']!r} as the stream's default")
         else:

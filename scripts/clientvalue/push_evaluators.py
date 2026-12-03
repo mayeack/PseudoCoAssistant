@@ -20,8 +20,23 @@ preset measures.
 --apply: an evaluator that exists by name is reused (a new version only with
 --new-version); a missing one is created (POST /scorers, then its prompt
 with POST /scorers/{id}/version/llm). Then the Client Value stream's
-metric_settings are read and PATCHed with its current entries kept and the
-missing ones added. Preset entries are copied from the reference stream's
+metric_settings are read and PATCHed: the entries already there are written
+back exactly as they were read, the missing ones are added, and an LLM
+evaluator pinned to a version other than the wanted one (the new one with
+--new-version, else the latest) is moved to it, printed as "old -> new". A
+moved entry is sent without the server's hydrated copy of its old version
+(``scorer_version`` and ``chainpoll_template``, which hold the old prompt),
+so the server takes the version from ``scorer_version_id``, and with
+``model_name``, ``num_judges`` and ``cot_enabled`` from the definitions, as a
+newly built entry; the read-back checks ``scorer_version_id`` and, when the
+server returns them, ``scorer_version.id`` and those three settings. An
+evaluator on the wanted version whose judge settings, as the server returns
+them, differ from the definitions is rewritten with the definitions'
+settings and the version it has, printed as "reset" ("would reset" in a dry
+run), so a plain --apply repairs it and never calls it "already enabled".
+A dry run with --new-version prints a "would move" line for every evaluator
+on the stream that would get a new version.
+Preset entries are copied from the reference stream's
 metric_settings (MedAdvice, read only) or, for a preset no stream runs, built
 from GET /scorers/{id}. No other stream's settings are ever written.
 
@@ -71,6 +86,50 @@ def llm_entry(defs: Dict[str, Any], e: Dict[str, Any], scorer_id: str, version_i
             "num_judges": defs["num_judges"], "scoreable_node_types": list(defs["scoreable_node_types"]),
             "cot_enabled": defs["cot_enabled"], "output_type": e["output_type"], "input_type": defs["input_type"],
             "scorer_version_id": version_id, "roll_up_method": ROLL_UP[e["output_type"]]}
+
+
+#: Keys of a metric_settings entry that the server fills in from the pinned
+#: version (the saved MedAdvice response carries both): the version object,
+#: with its prompt, and the prompt template. A moved entry is sent without
+#: them, so they cannot hold the old version.
+HYDRATED_VERSION_KEYS = ("scorer_version", "chainpoll_template")
+
+
+#: The judge settings of an LLM entry. A moved entry takes them from the
+#: definitions, as a newly built entry (llm_entry) does, because the entry
+#: read back holds the old version's values.
+JUDGE_KEYS = ("model_name", "num_judges", "cot_enabled")
+
+
+def judge_settings(defs: Dict[str, Any]) -> Dict[str, Any]:
+    return {"model_name": defs["judge_model"], "num_judges": defs["num_judges"], "cot_enabled": defs["cot_enabled"]}
+
+
+def moved_entry(entry: Dict[str, Any], version_id: str, defs: Dict[str, Any]) -> Dict[str, Any]:
+    """``entry`` as read, pinned to ``version_id``, without the hydrated copy
+    of its old version, and with the definitions' judge settings. Every
+    other key is kept."""
+    out = {k: v for k, v in entry.items() if k not in HYDRATED_VERSION_KEYS}
+    out["scorer_version_id"] = version_id
+    out.update(judge_settings(defs))
+    return out
+
+
+def judge_differs(entry: Dict[str, Any], defs: Dict[str, Any]) -> List[str]:
+    """The judge settings an entry read back holds that differ from the
+    definitions (only the keys the server returns)."""
+    want = judge_settings(defs)
+    return [f"{k} {entry[k]!r}" for k in JUDGE_KEYS if k in entry and entry[k] != want[k]]
+
+
+def pinned_versions(entry: Dict[str, Any]) -> List[str]:
+    """The version ids an entry read back names: scorer_version_id and, when
+    the server returns it, scorer_version.id."""
+    ids = [entry.get("scorer_version_id")]
+    sv = entry.get("scorer_version")
+    if isinstance(sv, dict) and "id" in sv:
+        ids.append(sv.get("id"))
+    return [str(i) if i is not None else "(none)" for i in ids]
 
 
 def _version_id(ao, scorer: Dict[str, Any]) -> Optional[str]:
@@ -131,6 +190,8 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     have = ao.llm_scorers()
     entries: List[Dict[str, Any]] = []
     rows = []
+    would_version: Dict[str, str] = {}   # dry run, --new-version: scorer id -> name
+    would_create: List[str] = []         # dry run: evaluators that do not exist yet
     for e in wanted_llm(defs, categorical):
         s = have.get(e["name"])
         if s and not new_version:
@@ -140,6 +201,10 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
             continue
         if not run.apply:
             rows.append([e["name"], "would add a version" if s else "would create", s["id"] if s else "-"])
+            if s:
+                would_version[s["id"]] = e["name"]
+            else:
+                would_create.append(e["name"])
             continue
         if s:
             sid_ = s["id"]
@@ -162,23 +227,66 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     now = [s for s in current.get("scorers") or [] if isinstance(s, dict)]
     present = {s.get("id") for s in now}
     add = [x for x in entries + presets if x["id"] not in present]
-    if not add:
-        run.line(f"Every evaluator is already enabled on {defs['agent_stream']!r}.")
+    # An LLM evaluator already on the stream but pinned to another version
+    # (after --new-version, or left behind by an earlier run) moves to the
+    # wanted one. scorer_version_id changes and the hydrated copy of the old
+    # version (HYDRATED_VERSION_KEYS) is left out; every other key the entry
+    # holds is written back as it was read.
+    want_version = {x["id"]: x for x in entries if x.get("scorer_version_id")}
+    # (An entry whose scorer_version_id is right but whose hydrated
+    # scorer_version names another version, left by an earlier run, moves too.)
+    # An entry on the wanted version whose judge settings differ from the
+    # definitions (kept by the server after a move, or changed by hand) is
+    # rewritten the same way, with the version it already has: "reset".
+    moves = [(s, want_version[s.get("id")]["scorer_version_id"]) for s in now
+             if s.get("id") in want_version
+             and (set(pinned_versions(s)) != {want_version[s["id"]]["scorer_version_id"]}
+                  or judge_differs(s, defs))]
+    for s, new in moves:
+        old = pinned_versions(s)
+        if set(old) == {new}:
+            run.line(f"{'reset' if run.apply else 'would reset':<10} {s.get('name')}: judge settings "
+                     f"({', '.join(judge_differs(s, defs))}) -> the definitions'")
+            continue
+        shown = old[0] if len(set(old)) == 1 else f"{old[0]} (scorer_version {old[1]})"
+        run.line(f"{'move' if run.apply else 'would move':<10} {s.get('name')}: version {shown} -> {new}")
+    # A dry run does not create the new versions, so their ids are unknown.
+    would_move = [s for s in now if s.get("id") in would_version]
+    for s in would_move:
+        run.line(f"{'would move':<10} {s.get('name')}: version {s.get('scorer_version_id') or '(none)'} "
+                 f"-> (new version)")
+    off_stream = [n for i, n in would_version.items() if i not in present] + would_create
+    if not add and not moves and not would_version and not would_create:
+        run.line(f"Every evaluator is already enabled on {defs['agent_stream']!r}, at the wanted version.")
         return 0
     if not run.apply:
-        run.line(f"Would enable on {defs['agent_stream']!r}: {', '.join(x['name'] for x in add)}. Dry run: nothing changed.")
+        if add or off_stream:
+            run.line(f"Would enable on {defs['agent_stream']!r}: "
+                     f"{', '.join([x['name'] for x in add] + off_stream)}.")
+        run.line("Dry run: nothing changed.")
         return 0
-    body = {"scorers": [keep(s) for s in now] + add,
+    moved = {id(s): new for s, new in moves}
+    body = {"scorers": [moved_entry(s, moved[id(s)], defs) if id(s) in moved else s for s in now] + add,
             "segment_filters": current.get("segment_filters") or []}
     ao.patch_metric_settings(pid, sid, body)
     after = ao.metric_settings(pid, sid)
-    names = [s.get("name") for s in after.get("scorers") or []]
+    scorers_after = [s for s in after.get("scorers") or [] if isinstance(s, dict)]
+    names = [s.get("name") for s in scorers_after]
+    versions = {s.get("id"): pinned_versions(s) for s in scorers_after}
     missing = [x["name"] for x in add if x["name"] not in names]
+    stale = [f"{s.get('name')} ({' / '.join(versions.get(s.get('id')) or ['(gone)'])})"
+             for s, new in moves if set(versions.get(s.get("id")) or ["(gone)"]) != {new}]
+    by_id = {s.get("id"): s for s in scorers_after}
+    judged = [f"{s.get('name')} ({', '.join(judge_differs(by_id[s.get('id')], defs))})" for s, _ in moves
+              if s.get("id") in by_id and judge_differs(by_id[s.get("id")], defs)]
     run.line(f"{defs['agent_stream']} now scores: {', '.join(n for n in names if n)}")
     if missing:
         run.fail(f"not enabled after the PATCH: {', '.join(missing)}")
-        return 1
-    return 0
+    if stale:
+        run.fail(f"still on another version after the PATCH: {', '.join(stale)}")
+    if judged:
+        run.fail(f"judge settings differ after the PATCH: {', '.join(judged)}")
+    return 1 if missing or stale or judged else 0
 
 
 def disable(ao, run: Run, defs: Dict[str, Any]) -> int:
@@ -197,7 +305,7 @@ def disable(ao, run: Run, defs: Dict[str, Any]) -> int:
     if not run.apply:
         run.line(f"Would take off {defs['agent_stream']!r}: {', '.join(drop)}. Dry run: nothing changed.")
         return 0
-    ao.patch_metric_settings(pid, sid, {"scorers": [keep(s) for s in now if s.get("name") not in ours],
+    ao.patch_metric_settings(pid, sid, {"scorers": [s for s in now if s.get("name") not in ours],
                                         "segment_filters": current.get("segment_filters") or []})
     run.line(f"taken off {defs['agent_stream']!r}: {', '.join(drop)} (the evaluators themselves are kept)")
     return 0

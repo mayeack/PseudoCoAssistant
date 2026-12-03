@@ -8,7 +8,8 @@ Controls and bindings, and evaluates a Control's condition tree the way the
 probe of 2026-12-03 showed the server does: a missing fact fails open,
 ``contains`` is a case-insensitive word-boundary match, regex is searched,
 only enabled bindings on the target count. ``sabotage`` names Controls whose
-matches are dropped, so a probe fails. Every request is recorded.
+matches are dropped, so a probe fails; ``refuse_data`` names Controls whose
+data update is answered 422. Every request is recorded.
 """
 from __future__ import annotations
 
@@ -70,6 +71,18 @@ class FakeAO:
         self.requests: List[tuple] = []
         self.sabotage: set = set()
         self.error_echo: Optional[str] = None   # a path prefix answered 400 with the token echoed
+        self.refuse_data: set = set()            # Control names whose PUT .../data is answered 422
+        self.views_unfiltered = False            # GET /views answers every view, whatever run_id asks
+        # hydrate: like the live server (ao-probe metric_settings_medadvice.json), a
+        # metric_settings entry is stored with a hydrated "scorer_version" object and
+        # "chainpoll_template" for its scorer_version_id, unless the PATCH sent them
+        # (then what was sent is kept). hydrate_stuck maps a scorer id to the version
+        # its hydrated scorer_version keeps naming whatever is sent.
+        self.hydrate = False
+        self.hydrate_stuck: Dict[str, str] = {}
+        # judge_stuck maps a scorer id to entry keys (model_name, num_judges,
+        # cot_enabled) the stored entry keeps whatever a PATCH sends.
+        self.judge_stuck: Dict[str, Dict[str, Any]] = {}
         med = self.add_stream("MedAdvice")
         # MedAdvice runs the first three presets; the rest only exist as scorers.
         self.metric[med]["scorers"] = [
@@ -116,6 +129,22 @@ class FakeAO:
     def control_named(self, name: str) -> Optional[Dict[str, Any]]:
         return next((c for c in self.controls.values() if c["name"] == name), None)
 
+    def _hydrate(self, e: Dict[str, Any]) -> None:
+        vid = e.get("scorer_version_id")
+        if not vid:
+            return
+        vid = self.hydrate_stuck.get(e.get("id"), vid)
+        prompt = {"metric_system_prompt": f"prompt of {vid}"}
+        if "scorer_version" not in e or e.get("id") in self.hydrate_stuck:
+            e["scorer_version"] = {"id": vid, "version": 1, "scorer_id": e.get("id"), "code_sha256": None,
+                                   "generated_scorer": {"id": "gen-" + str(vid), "chain_poll_template": prompt},
+                                   "registered_scorer": None, "finetuned_scorer": None, "luna3_scorer": None,
+                                   "decision_scorer": None, "model_name": e.get("model_name"),
+                                   "num_judges": e.get("num_judges"), "cot_enabled": e.get("cot_enabled"),
+                                   "runtime": None}
+        if "chainpoll_template" not in e or e.get("id") in self.hydrate_stuck:
+            e["chainpoll_template"] = prompt
+
     # ------------------------------------------------------------------ transport
     def __call__(self):
         return self
@@ -150,9 +179,15 @@ class FakeAO:
                     return Resp(200, copy.deepcopy(self.metric[rest[1]]))
                 assert method == "PATCH"
                 self.metric[rest[1]] = copy.deepcopy(body)
+                if self.hydrate:
+                    for e in self.metric[rest[1]].get("scorers") or []:
+                        self._hydrate(e)
+                for e in self.metric[rest[1]].get("scorers") or []:
+                    e.update(self.judge_stuck.get(e.get("id"), {}))
                 return Resp(200, body)
             if rest == ["views"] and method == "GET":
-                return Resp(200, [dict(v) for v in self.views if v["run_id"] == params.get("run_id")])
+                return Resp(200, [dict(v) for v in self.views
+                                  if self.views_unfiltered or v["run_id"] == params.get("run_id")])
             if rest == ["views"] and method == "POST":
                 v = dict(body, id=f"view-{next(self._ids)}", is_default=False)
                 self.views.append(v)
@@ -190,6 +225,8 @@ class FakeAO:
             c = self.controls[int(parts[1])]
             if method == "GET":
                 return Resp(200, {"data": dict(copy.deepcopy(c["data"]), server_default=True)})
+            if c["name"] in self.refuse_data:
+                return Resp(422, {"detail": "invalid"})
             c["data"] = copy.deepcopy(body["data"])
             return Resp(200, {})
         if parts[:1] == ["controls"] and len(parts) == 2 and method == "DELETE":

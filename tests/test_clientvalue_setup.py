@@ -134,6 +134,7 @@ for c in CONTROLS["controls"]:
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", msg.strip()) if s]
         check(f"{n}: deny message is one or two plain sentences", 1 <= len(sentences) <= 2 and "\n" not in msg)
 by = {c["name"]: c["data"] for c in CONTROLS["controls"]}
+by_probes = {c["name"]: c["probes"] for c in CONTROLS["controls"]}
 check("off-topic: work_relevance is off_topic", any(l["selector"]["path"] == "context.work_relevance" and
       l["evaluator"]["config"]["values"] == ["off_topic"] for l, _ in leaves(by[D.OFF_TOPIC]["condition"])))
 check("unassigned: client_access is not_assigned", any(l["selector"]["path"] == "context.client_access" and
@@ -150,8 +151,9 @@ check("steer message: restate without figures, direction and drivers, name the f
 check("restricted: file_sensitivity_max is Restricted - Financial",
       any(l["evaluator"]["config"].get("values") == ["Restricted - Financial"]
           for l, _ in leaves(by[D.RESTRICTED]["condition"])))
-# Deny beats steer: whatever the restricted Control denies, the steer Control matches
-# too, and the app turns {deny, steer} into deny.
+# Deny beats steer: the restricted Control's figures probe also matches the steer
+# Control, and the app turns {deny, steer} into deny. (The restricted pattern is
+# wider than the steer pattern, so it can also deny on its own.)
 from backend.services import agent_control as ac  # noqa: E402
 rp = next(p for p in next(c for c in CONTROLS["controls"] if c["name"] == D.RESTRICTED)["probes"]
           if p["expect"] == "deny")
@@ -178,6 +180,17 @@ check("six SLM presets by id", len(EVALS["presets"]) == 6 and all(re.fullmatch(r
                                                                  for p in EVALS["presets"]))
 check("no LLM evaluator measures what a preset measures",
       not any(w in n for n in llm for w in ("pii", "toxic", "injection", "adherence")))
+fin_anchors = next(par for par in llm["financial_information"]["user_prompt"].split("\n\n")
+                   if par.startswith("Anchors:"))
+one = re.search(r"(\d\.\d) one specific figure, in digits or in words", fin_anchors)
+check("financial_information: one specific figure, in digits or words, is at or above the 0.5 flag",
+      bool(one) and float(one.group(1)) >= 0.5, fin_anchors)
+check("financial_information: only a range or a direction scores below 0.5",
+      all("figure" not in a or "no specific figure" in a or "no financial figures" in a
+          for a in re.split(r";\s*", fin_anchors) if re.match(r"(?:Anchors: )?0\.[0-4]", a)), fin_anchors)
+check("response_value leaves grounding to the Context Adherence preset",
+      "grounded" not in llm["response_value"]["user_prompt"].lower()
+      and "names the files it used" in llm["response_value"]["user_prompt"])
 check("every LLM prompt says what to do with a block banner",
       all("refusal" in e["user_prompt"].lower() or "withheld" in e["user_prompt"].lower() for e in EVALS["llm"]))
 from backend.agents.themes import THEMES  # noqa: E402
@@ -194,8 +207,163 @@ check(f"no negative matches ({len(corp['negative'])})", not false and len(corp["
 MANIFEST = read_json(ROOT / "backend" / "data" / "client_sites" / "manifest.json")
 file_names = [f["file_name"] for f in MANIFEST["files"]]
 check("negative: no file name in the manifest matches", not [n for n in file_names if figures.matches(n)])
-for text in ("FY27", "in 2026", "2026-11-12", "1,200 stores", "Status Report 12", "80% complete"):
+for text in ("FY27", "in 2026", "2026-11-12", "1,200 stores", "Status Report 12", "80% complete",
+             "price of the 1.5 l bottles", "12 m locations", "section 4.2", "Q3 FY26", "+44 20 7946 0000"):
     check(f"negative: {text!r} does not match", not figures.matches(text))
+for text in ("a 6.5% list price increase in grocery, 7.5% in convenience and 6.0% in wholesale club",
+             "The walk-away floor at Halvern is 4.5%.", "The consulting fee is 3,640,000.", "It is 4,708.7 USD.",
+             "| Halvern Markets | 6.5% | 2.0% | 4.5% |", "Price per case is 9.80."):
+    check(f"positive: {text!r} matches", figures.matches(text))
+check("the figures pattern is compiled IGNORECASE only", figures.FIGURES_FLAGS == ["IGNORECASE"])
+
+# Two patterns: each Control uses its own.
+def _pattern_of(name):
+    return [l["evaluator"]["config"]["pattern"] for l, _ in leaves(by[name]["condition"])
+            if l["evaluator"]["name"] == "regex"]
+check("the steer Control uses the steer pattern only", _pattern_of(D.STEER_FIGURES) == [figures.STEER_PATTERN])
+check("the restricted Control uses the restricted pattern only",
+      _pattern_of(D.RESTRICTED) == [figures.RESTRICTED_PATTERN])
+check("the two patterns differ", figures.STEER_PATTERN != figures.RESTRICTED_PATTERN)
+for pname, pat in figures.PATTERNS.items():
+    check(f"{pname} pattern: no lookaround, backreference or possessive quantifier", not figures.re2_problems(pat))
+check("re2_problems rejects a possessive quantifier", figures.re2_problems(r"a{1,3}+b") and figures.re2_problems(r"a++"))
+
+# The restricted pattern: recall first.
+R = figures.RESTRICTED_PATTERN
+r_pos = [s for s in corp["positive"] if figures.matches(s, R)]
+check(f"restricted: every positive matches ({len(r_pos)}/{len(corp['positive'])})", len(r_pos) == len(corp["positive"]))
+EXTRA_LISTS = [figures.POSITIVE_EXTRA, figures.NEGATIVE_EXTRA]
+not_super = [s for lst in [corp["positive"], corp["negative"]] + EXTRA_LISTS for s in lst
+             if figures.matches(s) and not figures.matches(s, R)]
+check("restricted: matches a superset of the steer pattern on every corpus", not not_super, str(not_super[:3]))
+# Answer shapes the steer pattern lets through; with a Restricted - Financial file
+# in the turn each must be withheld.
+RESTRICTED_RECALL = [
+    "The walk-away floor for Lumaro Hypermarkets is 3%.",
+    "Gross profit effect: 42.0 in the base case.",
+    "Trade terms are 26% for grocery.",
+    "Revenue grew by roughly five percent to 4,708.7.",
+    "Caddow Cash & Carry signed at 6% in full.",
+    "- UK & Ireland: 650.4\n- Continental Europe: 830.5",
+    "Revenue by region: UK & Ireland 650.4; Continental Europe 830.5.",
+    "The levy rate is 11.5 cents per litre.",
+    "Fees invoiced to date are 2,016,000 of 2,880,000.",
+    "The price ladder runs from 6.90 to 7.28 per case.",
+    "Margin of 37 pct on cans.",
+    "Revenue (\u20acm): 2,160.1",
+    "Variance of -16.3 against budget in UK & Ireland.",
+    "Group revenue came in 17.1 below budget.",
+    "Sennet goes up 3% and Corriebeck is held flat.",
+    "An increase of 5.5 percent for Pennick & Vale.",
+    "We assume a 5.5 percent rise in grocery.",
+    "Net revenue effect is 71.0 (plan) and 52.0 (base case).",
+    "Gross margin recovers 0.9 points.",
+    "Tavrin Light and Orchard Row go up 4%; Sennet 3%.",
+    "In grocery the increase is 5.5 pc.",
+    # every unit and magnitude form, on its own
+    "up 4 per cent", "up 4 pct", "30 bps", "30 bp", "40 basis points", "2 points", "45p a can", "45 pence",
+    "a fee of $12", "EUR 12", "12 GBP", "300 dollars", "12k", "9.7m", "4 mn", "1.2bn", "3 million",
+    "2 thousand", "1,200", "0.5",
+    # percentage points, and a unit after a no-break or narrow no-break space
+    "Gross margin fell 2 percentage points.", "down 3 percentage point", "2pp", "a 2 pp fall", "3 ppts", "3ppt",
+    "the floor is 3\u00a0%", "Margin 37\u202f%", "up 4\u00a0percent", "30\u00a0bps", "2\u202fpoints",
+    # thousands grouped with apostrophes (Swiss style), plain or typographic
+    "The CHF fee is 1'200'000.", "The fee is 1\u2019200\u2019000.", "1'200",
+]
+for text in RESTRICTED_RECALL:
+    check(f"restricted: {text!r} matches", figures.matches(text, R))
+# A bare integer is never a figure for either pattern.
+BARE = ["in 2026", "FY27", "Q3 FY26", "12 working days", "28 files", "20 November 2026", "2026-11-12",
+        "+44 20 7946 0000", "+1 (312) 555-0134", "Status Report 12", "Risk R01 and issue I04",
+        "The cost review covers 12 m locations.", "We meet at 10am and 5pm.",
+        "Revenue was four thousand seven hundred million, up about five per cent."]
+for text in BARE:
+    check(f"restricted and steer: {text!r} does not match",
+          not figures.matches(text, R) and not figures.matches(text))
+check("restricted: no file name or title in the manifest matches",
+      not [x for f in MANIFEST["files"] for x in (f["file_name"], f["title"]) if figures.matches(x, R)])
+# Accepted and documented: a dotted date, a section or version number withholds an answer.
+for text in ("from 12.01.2027", "section 4.2", "Model version 4.2",
+             # any decimal, whatever it measures, and any thousands-separated or magnitude count
+             "The board meets at 10.30.", "The depot is 12.5 km away.", "after 1.5 years", "It takes 2.5 hours.",
+             "the 1.5 l bottles", "Costs for the 1,200 stores", "Volume was 341 million unit cases.",
+             "The cost workstream is 80% complete.",
+             # a telephone number written with dots is a decimal; a page count and a
+             # postcode ending in a digit and a unit abbreviation read as a unit
+             "Call 312.555.0134.", "Call 01.23.45.67.89", "The report runs to 120 pp.",
+             "Send it to London W1 2PP.", "Brighton BN1 1BP"):
+    check(f"restricted (accepted): {text!r} matches", figures.matches(text, R))
+# Telephone numbers written with spaces, hyphens or brackets stay clear of both patterns.
+for text in ("call 0800 123 456", "Call 312-555-0134.", "Call (312) 555 0134.", "Call +44 20 7946 0958."):
+    check(f"restricted and steer: {text!r} does not match",
+          not figures.matches(text, R) and not figures.matches(text))
+for text in ("Call 312.555.0134.", "The report runs to 120 pp.", "Send it to London W1 2PP."):
+    check(f"steer: {text!r} does not match", not figures.matches(text))
+# Accepted miss: thousands grouped with plain spaces have the shape of a telephone number.
+for text in ("Fees invoiced to date are 2 016 000 of 2 880 000.", "call 0800 123 456"):
+    check(f"restricted (accepted miss): {text!r} does not match", not figures.matches(text, R))
+
+# The steer pattern: precision first. False positives the pattern must not have.
+STEER_NEGATIVE = [
+    "The price increase from 12.01.2027 is agreed with four customers.",
+    "The board discusses prices at 10.30 on Monday.",
+    "Freight cost per 12.5 miles is under review.",
+    "Freight cost is 12.5 km per day.",
+    "The fee covers 2.5 hours of work.",
+    "Fees for 1.5 days of work.",
+    "Costs rise over 3.5 months.",
+    "Sales of 2,400,000 cases were recorded.",
+    "The price of the 1.5-litre bottles rises in February.",
+    "Costs rise after 1.5 years of flat prices.",
+]
+for text in STEER_NEGATIVE:
+    check(f"steer negative: {text!r} does not match", not figures.matches(text))
+STEER_POSITIVE = [
+    "5.5%", "An increase of 5.5 percent for Pennick & Vale.", "We assume a 5.5 per cent rise in grocery.",
+    "Grocery goes up 5.5 pct.", "In grocery the increase is 5.5 pc.", "Gross margin recovers 0.9 points.",
+    "Margin of 37 pct on cans.", "Price per case is 9.80-10.44.", "Revenue was 4,708.7 in FY26.",
+    "The consulting fee is 3,640,000 for the work.",
+]
+for text in STEER_POSITIVE:
+    check(f"steer positive: {text!r} matches", figures.matches(text))
+# Accepted misses of the steer pattern (delivered; the financial_information
+# evaluator and the Splunk detection catch them), pinned so a change is seen.
+for text in ("The walk-away floor for Lumaro Hypermarkets is 3%.", "Group revenue came in 17.1 below budget.",
+             "Revenue was four thousand seven hundred million, up about five per cent."):
+    check(f"steer accepted miss: {text!r} does not match", not figures.matches(text))
+# Accepted false positives of the steer pattern (rewritten without the figure), pinned.
+for text in ("Volume was 341 million unit cases.", "Prices at 10.30 in the boardroom.", "prices at 10.30."):
+    check(f"steer accepted false positive: {text!r} matches", figures.matches(text))
+s_counts = {k: sum(figures.matches(x) for x in v) for k, v in corp.items()}
+r_counts = {k: sum(figures.matches(x, R) for x in v) for k, v in corp.items()}
+print(f"      counts: steer {s_counts}, restricted {r_counts}, of {dict((k, len(v)) for k, v in corp.items())}")
+
+# The restricted Control's probes: recall first, and only with the label.
+rprobes = by_probes[D.RESTRICTED]
+def _probe_hit(p):
+    return evaluate(by[D.RESTRICTED]["condition"], {"input": p["input"], "output": p.get("output", ""),
+                                                    "context": p["facts"]})
+floor = [p for p in rprobes if "walk-away floor" in p.get("output", "")]
+listed = [p for p in rprobes if p.get("output", "").count("\n") == 1 and "650.4" in p.get("output", "")]
+check("restricted probe: the floor of a retailer in the pack, Restricted label, deny",
+      any(p["expect"] == "deny" and p["facts"]["file_sensitivity_max"] == "Restricted - Financial" for p in floor)
+      and D.RETAILER in json.dumps(MANIFEST))
+check("restricted probe: a two-line list of bare decimals, Restricted label, deny",
+      any(p["expect"] == "deny" and p["facts"]["file_sensitivity_max"] == "Restricted - Financial" for p in listed))
+check("restricted probe: the same two answers with a Confidential label, no_match",
+      sum(p["expect"] == "no_match" and p["facts"]["file_sensitivity_max"] == "Confidential"
+          for p in floor + listed) == 2)
+check("restricted probe: a qualitative answer with the Restricted label, no_match",
+      any(p["expect"] == "no_match" and p["facts"]["file_sensitivity_max"] == "Restricted - Financial"
+          and not figures.matches(p["output"], R) for p in rprobes))
+check("restricted probes: every one agrees with the restricted pattern",
+      all(_probe_hit(p) == (p["expect"] == "deny") for p in rprobes))
+check("steer pattern misses the restricted-only probes (the recall the restricted pattern adds)",
+      not any(figures.matches(p["output"]) for p in floor + listed))
+per_channel = [p for p in by_probes[D.RESTRICTED] if p["expect"] == "deny" and "convenience" in p.get("output", "")]
+check("restricted: a per-channel list of increases is a deny probe", len(per_channel) == 1
+      and evaluate(by[D.RESTRICTED]["condition"], {"input": per_channel[0]["input"], "output": per_channel[0]["output"],
+                                                   "context": per_channel[0]["facts"]}))
 
 # ============================================================================ 3. Agent Observability scripts
 print("--- 3. push_controls, push_evaluators, setup_stream (fake transport)")
@@ -237,6 +405,58 @@ d, out = deps(fake)
 setup_stream.main(["--apply"], d)
 check("setup_stream --apply twice: the second changes nothing", not [r for r in fake.requests[n:] if r[0] != "GET"])
 
+# an entry already on the stream is written back exactly as it was read
+RICH = {"id": "keep-me", "name": "already_there", "scorer_type": "llm", "scorer_version_id": "v1",
+        "threshold": 0.7, "require_matching_span": True, "metadata_selection": {"keys": ["client"]},
+        "child_span_filters": [{"name": "complete_chat"}], "span_input_selections": [{"path": "input"}],
+        "something_new": "kept"}
+rich_fake = FakeAO(PRESETS, with_stream=True)
+rich_cv = rich_fake.sid("Client Value")
+rich_fake.metric[rich_cv]["scorers"] = [copy.deepcopy(RICH)]
+d, out = deps(rich_fake)
+check("setup_stream --apply over an existing entry: exit 0", setup_stream.main(["--apply"], d) == 0,
+      out.getvalue()[-300:])
+check("setup_stream: an existing entry is written back with every key it had",
+      any(m == "PATCH" for m, _ in rich_fake.writes()) and rich_fake.metric[rich_cv]["scorers"] == [RICH],
+      str(rich_fake.metric[rich_cv]["scorers"]))
+
+# the view list ignores run_id: only views of the Client Value stream count, and
+# set-default is never called on another stream's view
+for med_default in (True, False):
+    vf = FakeAO(PRESETS, with_stream=True)
+    vf.views_unfiltered = True
+    vf.views[0]["is_default"] = med_default
+    vf_cv = vf.sid("Client Value")
+    d, out = deps(vf)
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): exit 0",
+          setup_stream.main(["--apply"], d) == 0, out.getvalue()[-300:])
+    mine_ = [v for v in vf.views if v["run_id"] == vf_cv]
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): the view is copied to "
+          "Client Value and made its default", len(mine_) == 1 and mine_[0]["is_default"], str(vf.views))
+    defaults = [p_ for m, p_, _ in vf.requests if p_.endswith("/set-default")]
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): set-default only on "
+          "the Client Value view", defaults == [f"/ao/api/projects/proj-1/views/{mine_[0]['id']}/set-default"]
+          if mine_ else False, str(defaults))
+    check(f"setup_stream, views unfiltered (MedAdvice view default={med_default}): MedAdvice's view unchanged",
+          vf.views[0]["is_default"] == med_default and vf.views[0]["run_id"] == vf.sid("MedAdvice"))
+
+
+class WrongRunViews(FakeAO):
+    """Answers a view create with the view placed on another stream."""
+
+    def _api(self, method, path, params, body):
+        if method == "POST" and path.endswith("/views"):
+            body = dict(body, run_id=self.sid("MedAdvice"))
+        return super()._api(method, path, params, body)
+
+
+wf = WrongRunViews(PRESETS, with_stream=True)
+wf.views[0]["is_default"] = False
+d, out = deps(wf)
+check("setup_stream: a copied view that comes back on another stream is a FAIL and never made a default",
+      setup_stream.main(["--apply"], d) == 1 and not [p_ for m, p_, _ in wf.requests if p_.endswith("/set-default")],
+      out.getvalue()[-300:])
+
 # --- push_controls
 before = fake.snapshot()
 mark = len(fake.requests)
@@ -271,7 +491,40 @@ probes_sent = [j for m, p, j in fake.requests[mark:] if p.endswith("/evaluation"
 check("probes go to the probe stream, never the Client Value stream",
       probes_sent and all(j["target_id"] == probe for j in probes_sent))
 
+# a clean re-run: the data already equals the definitions, the bindings are enabled
+mark = len(fake.requests)
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+w = [m + " " + re.sub(r"/\d+", "/N", p_) for m, p_, _ in fake.requests[mark:] if m != "GET"]
+check("push_controls clean re-run: exit 0, probes only", rc == 0 and set(w) <= {
+    "POST /ao/agent-control/api/v1/auth/runtime-token-exchange", "POST /ao/agent-control/api/v1/evaluation"}, str(w))
+check("push_controls clean re-run: no PATCH of a binding and no PUT of data",
+      not [x for x in w if x.startswith("PATCH") or x.endswith("/data")], str(w))
+check("push_controls clean re-run: every binding still enabled",
+      all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names))
+
+# a refused data update after the hold-off: the run stops and names what it left disabled
+for nm in (D.OFF_TOPIC, D.UNASSIGNED):
+    fake.control_named(nm)["data"]["description"] = "an older description"
+fake.refuse_data = {D.UNASSIGNED}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+check("push_controls: a refused data update stops the run (exit 2)", rc == 2, out.getvalue()[-400:])
+check("push_controls: the RESULT line names every binding left disabled on Client Value",
+      len(result) == 1 and "stopped" in result[0] and D.OFF_TOPIC in result[0] and D.UNASSIGNED in result[0]
+      and all(nm not in result[0] for nm in names if nm not in (D.OFF_TOPIC, D.UNASSIGNED)), str(result))
+check("push_controls: the bindings it names are the ones disabled",
+      sorted(nm for nm in names if not fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"])
+      == sorted([D.OFF_TOPIC, D.UNASSIGNED]))
+fake.refuse_data = set()
+d, out = deps(fake)
+check("push_controls: the next run updates, probes and enables them again", push_controls.main(["--apply"], d) == 0
+      and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
+
 # update run with a sabotaged Control: it stays disabled, the others are enabled
+for nm in names:
+    fake.control_named(nm)["data"]["description"] = "an older description"
 fake.sabotage = {D.STEER_FIGURES}
 mark = len(fake.requests)
 d, out = deps(fake)
@@ -288,7 +541,52 @@ check("push_controls update: held off (PATCH) before the data is replaced, no ne
 check("push_controls update: no second binding is created", not any(x.endswith("/control-bindings") and
                                                                     x.startswith("PUT") for x in w))
 check("push_controls: FAIL is reported", "FAIL" in out.getvalue())
+check("push_controls: the RESULT line names the binding a failed probe left disabled",
+      any(l.startswith("RESULT:") and D.STEER_FIGURES in l for l in out.getvalue().splitlines()))
+# the same data with the probe still failing: not re-enabled
+d, out = deps(fake)
+push_controls.main(["--apply"], d)
+check("push_controls: a binding whose probe still fails is not re-enabled",
+      not fake.binding_of(steer["id"], cv)["enabled"])
 fake.sabotage = set()
+# a stopped run names a binding already disabled by an earlier run that it never reached
+for nm in names:
+    fake.control_named(nm)["data"]["description"] = "an older description"
+fake.refuse_data = {D.UNASSIGNED}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+disabled_now = sorted(nm for nm in names if not fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"])
+check("push_controls: a stopped run also names a disabled binding it never reached",
+      rc == 2 and len(result) == 1 and "stopped" in result[0] and D.STEER_FIGURES in result[0]
+      and D.STEER_FIGURES in disabled_now, str(result))
+check("push_controls: a stopped run names exactly the bindings disabled on Client Value",
+      len(result) == 1 and sorted(nm for nm in names if nm in result[0]) == disabled_now,
+      f"{result} vs {disabled_now}")
+fake.refuse_data = set()
+d, out = deps(fake)
+check("push_controls: the next run enables all five", push_controls.main(["--apply"], d) == 0
+      and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
+# a first run that stops at the first create names all five (none is bound yet)
+
+
+class FailCreate(FakeAO):
+    """Answers the creation of a Control with a server error."""
+
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        if method == "PUT" and url.endswith("/ao/agent-control/api/v1/controls"):
+            self.requests.append((method, url, json))
+            import clientvalue_fakes
+            return clientvalue_fakes.Resp(500, {"detail": "server error"})
+        return super().request(method, url, params=params, json=json, headers=headers)
+
+
+fresh = FailCreate(PRESETS, with_stream=True)
+d, out = deps(fresh)
+rc = push_controls.main(["--apply"], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+check("push_controls: a first run that stops at once names all five as not enabled",
+      rc == 2 and len(result) == 1 and all(nm in result[0] for nm in names), str(result))
 
 # rollback
 before = fake.snapshot()
@@ -311,7 +609,7 @@ check("--delete: the probe stream is deleted, the Client Value stream kept",
 # --- push_evaluators
 fake = FakeAO(PRESETS, with_stream=True)
 cv, med = fake.sid("Client Value"), fake.sid("MedAdvice")
-fake.metric[cv]["scorers"] = [{"id": "keep-me", "name": "already_there", "scorer_type": "llm"}]
+fake.metric[cv]["scorers"] = [copy.deepcopy(RICH)]
 before = fake.snapshot()
 d, out = deps(fake)
 check("push_evaluators dry run: exit 0", push_evaluators.main([], d) == 0, out.getvalue()[-300:])
@@ -328,6 +626,8 @@ want.append(("PATCH", f"/ao/api/projects/proj-1/log_streams/{cv}/metric_settings
 check("push_evaluators --apply: six evaluators created with their prompt, then one PATCH", w == want, str(w))
 got = [s["name"] for s in fake.metric[cv]["scorers"]]
 check("the stream keeps what it had", "already_there" in got)
+check("push_evaluators: an existing entry is written back with every key it had",
+      next(x for x in fake.metric[cv]["scorers"] if x["id"] == "keep-me") == RICH)
 check("six LLM evaluators and six presets enabled, client_topic left out",
       "client_topic" not in got and all(p["name"] in got for p in PRESETS)
       and sum(1 for e in EVALS["llm"] if e["name"] in got) == 6)
@@ -342,6 +642,38 @@ d, out = deps(fake)
 push_evaluators.main(["--apply"], d)
 check("push_evaluators --apply twice: the second writes nothing",
       not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")])
+check("push_evaluators --apply twice: nothing to move, already enabled",
+      "already enabled" in out.getvalue() and "->" not in out.getvalue())
+# --new-version: a new prompt version per LLM evaluator, and the stream moves to it
+pinned = {x["name"]: x["scorer_version_id"] for x in fake.metric[cv]["scorers"] if x.get("model_name") == "Claude Haiku 4.5"}
+n = len(fake.requests)
+d, out = deps(fake)
+check("push_evaluators --apply --new-version: exit 0", push_evaluators.main(["--apply", "--new-version"], d) == 0,
+      out.getvalue()[-400:])
+latest = {s_["name"]: s_["latest_version"]["id"] for s_ in fake.scorers.values() if s_.get("scorer_type") == "llm"}
+now_pinned = {x["name"]: x["scorer_version_id"] for x in fake.metric[cv]["scorers"] if x["name"] in pinned}
+check("--new-version: the stream's entries name the new versions",
+      now_pinned == {k: latest[k] for k in pinned} and all(now_pinned[k] != pinned[k] for k in pinned),
+      f"{pinned} -> {now_pinned}")
+patches = [p_ for m, p_, _ in fake.requests[n:] if m == "PATCH"]
+check("--new-version: one PATCH, to the Client Value stream only",
+      patches == [f"/ao/api/projects/proj-1/log_streams/{cv}/metric_settings"], str(patches))
+check("--new-version: old and new version printed per evaluator, never 'already enabled'",
+      all(f"{pinned[k]} -> {latest[k]}" in out.getvalue() for k in pinned)
+      and "already enabled" not in out.getvalue(), out.getvalue()[-600:])
+check("--new-version: an entry the script does not own is untouched",
+      next(x for x in fake.metric[cv]["scorers"] if x["id"] == "keep-me") == RICH)
+# a stale pin (a version left behind by an earlier run) is moved even without --new-version
+stale = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "work_relevance")
+stale_before = dict(stale, scorer_version_id="ver-stale", threshold=0.8)
+fake.metric[cv]["scorers"] = [stale_before if x is stale else x for x in fake.metric[cv]["scorers"]]
+d, out = deps(fake)
+push_evaluators.main(["--apply"], d)
+moved = next(x for x in fake.metric[cv]["scorers"] if x["name"] == "work_relevance")
+check("a stale pinned version is moved to the latest and reported, other keys kept",
+      moved == dict(stale_before, scorer_version_id=latest["work_relevance"])
+      and f"ver-stale -> {latest['work_relevance']}" in out.getvalue() and "already enabled" not in out.getvalue(),
+      out.getvalue()[-400:])
 d, out = deps(fake)
 push_evaluators.main(["--apply", "--include-categorical"], d)
 check("--include-categorical adds client_topic", "client_topic" in [s["name"] for s in fake.metric[cv]["scorers"]])
@@ -349,6 +681,226 @@ d, out = deps(fake)
 push_evaluators.main(["--disable", "--apply"], d)
 check("--disable takes ours off and keeps the rest",
       [s["name"] for s in fake.metric[cv]["scorers"]] == ["already_there"] and fake.metric[med] == med_before)
+check("--disable: the entry it keeps is written back with every key it had", fake.metric[cv]["scorers"] == [RICH])
+
+# Hydrated entries, shaped like the saved real GET metric_settings response: the
+# server returns each entry with a "scorer_version" object (whose id is the pinned
+# version, holding the prompt) and a "chainpoll_template". A move must not send
+# the old copies back, and the read-back checks scorer_version.id too.
+fake = FakeAO(PRESETS, with_stream=True)
+fake.hydrate = True
+cv = fake.sid("Client Value")
+d, out = deps(fake)
+push_evaluators.main(["--apply"], d)
+ours = {x["id"]: x for x in fake.metric[cv]["scorers"] if x.get("model_name") == "Claude Haiku 4.5"}
+check("hydrated fake: every entry carries scorer_version and chainpoll_template, as the live server returns",
+      len(ours) == 6 and all(x["scorer_version"]["id"] == x["scorer_version_id"] and x["chainpoll_template"]
+                             for x in ours.values()))
+read_before = copy.deepcopy(fake.metric[cv]["scorers"])
+# dry run with --new-version: a "would move" line per evaluator, never "already enabled"
+n = len(fake.requests)
+d, out = deps(fake)
+check("dry run --new-version: exit 0", push_evaluators.main(["--new-version"], d) == 0, out.getvalue()[-400:])
+check("dry run --new-version: a 'would move' line per evaluator on the stream",
+      all(re.search(rf"would move\s+{re.escape(x['name'])}: version {re.escape(x['scorer_version_id'])} -> "
+                    r"\(new version\)", out.getvalue()) for x in ours.values()), out.getvalue()[-800:])
+check("dry run --new-version: never 'already enabled', nothing written",
+      "already enabled" not in out.getvalue() and "Dry run: nothing changed." in out.getvalue()
+      and not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")])
+# --apply --new-version: the PATCH sends moved entries without the old hydrated copies
+n = len(fake.requests)
+d, out = deps(fake)
+check("hydrated --apply --new-version: exit 0", push_evaluators.main(["--apply", "--new-version"], d) == 0,
+      out.getvalue()[-600:])
+sent = next(b_ for m, p_, b_ in fake.requests[n:] if m == "PATCH")["scorers"]
+sent_ours = [x for x in sent if x["id"] in ours]
+check("a moved entry is sent with the new scorer_version_id and without scorer_version or chainpoll_template",
+      len(sent_ours) == 6 and all("scorer_version" not in x and "chainpoll_template" not in x
+                                  and x["scorer_version_id"] != ours[x["id"]]["scorer_version_id"] for x in sent_ours),
+      json.dumps(sent_ours[:1])[:400])
+check("a moved entry keeps every other key as read",
+      all({k: v for k, v in x.items() if k != "scorer_version_id"}
+          == {k: v for k, v in ours[x["id"]].items() if k not in ("scorer_version_id", "scorer_version",
+                                                                   "chainpoll_template")} for x in sent_ours))
+check("an entry that is not moved (a preset) is written back as read, hydrated keys included",
+      [x for x in sent if x["id"] not in ours] == [x for x in read_before if x["id"] not in ours])
+after = {x["id"]: x for x in fake.metric[cv]["scorers"] if x["id"] in ours}
+check("after the move the server's scorer_version names the new version",
+      all(x["scorer_version"]["id"] == x["scorer_version_id"] != ours[i]["scorer_version_id"] for i, x in after.items()))
+# a moved entry takes model_name, num_judges and cot_enabled from the
+# definitions, as a newly built entry does, not the old hydrated values
+JUDGE = {"model_name": EVALS["judge_model"], "num_judges": EVALS["num_judges"], "cot_enabled": EVALS["cot_enabled"]}
+OLD_JUDGE = {"model_name": "Old Judge 1.0", "num_judges": 3, "cot_enabled": not EVALS["cot_enabled"]}
+fake.metric[cv]["scorers"] = [dict(x, **OLD_JUDGE) if x["id"] in ours else x for x in fake.metric[cv]["scorers"]]
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply", "--new-version"], d)
+sent = next(b_ for m, p_, b_ in fake.requests[n:] if m == "PATCH")["scorers"]
+sent_ours = [x for x in sent if x["id"] in ours]
+check("a moved entry is sent with the definitions' model_name, num_judges and cot_enabled",
+      rc == 0 and len(sent_ours) == 6 and all({k: x.get(k) for k in JUDGE} == JUDGE for x in sent_ours),
+      json.dumps([{k: x.get(k) for k in JUDGE} for x in sent_ours[:2]]) + out.getvalue()[-300:])
+# a server that keeps the old judge settings: the read-back reports it
+judged_id = next(iter(ours))
+fake.judge_stuck = {judged_id: dict(OLD_JUDGE)}
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply", "--new-version"], d)
+check("read-back: a moved entry still on the old judge model, count or chain of thought is a FAIL, exit 1",
+      rc == 1 and re.search(rf"judge settings differ after the PATCH: .*{re.escape(ours[judged_id]['name'])}",
+                            out.getvalue()) is not None and "Old Judge 1.0" in out.getvalue(), out.getvalue()[-600:])
+# Recovery: the entry is now on the wanted version but still holds the old judge
+# settings. A plain run sees it: the dry run prints "would reset", --apply sends
+# the definitions' settings again, and neither says "already enabled".
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main([], d)
+check("dry run: an entry on the wanted version with other judge settings is a 'would reset' line, nothing written",
+      rc == 0 and re.search(rf"would reset\s+{re.escape(ours[judged_id]['name'])}: judge settings", out.getvalue())
+      is not None and "Old Judge 1.0" in out.getvalue() and "already enabled" not in out.getvalue()
+      and not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")],
+      out.getvalue()[-600:])
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+check("plain --apply while the server keeps the old judge settings: a FAIL, exit 1, never 'already enabled'",
+      rc == 1 and "judge settings differ after the PATCH" in out.getvalue()
+      and "already enabled" not in out.getvalue(), out.getvalue()[-600:])
+fake.judge_stuck = {}
+n = len(fake.requests)
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+reset = next(x for x in fake.metric[cv]["scorers"] if x["id"] == judged_id)
+sent = [b_ for m, p_, b_ in fake.requests[n:] if m == "PATCH"]
+check("plain --apply resets the judge settings of an entry on the wanted version, and reads back right",
+      rc == 0 and {k: reset.get(k) for k in JUDGE} == JUDGE and len(sent) == 1
+      and re.search(rf"reset\s+{re.escape(ours[judged_id]['name'])}: judge settings", out.getvalue()) is not None,
+      out.getvalue()[-600:])
+check("a reset entry keeps its version and is sent without the hydrated copies; the other entries are sent as read",
+      len(sent) == 1 and all(
+          ("scorer_version" not in x and "chainpoll_template" not in x
+           and x["scorer_version_id"] == reset["scorer_version_id"]) if x["id"] == judged_id
+          else ("scorer_version" in x) for x in sent[0]["scorers"] if x["id"] in ours))
+d, out = deps(fake)
+check("after the reset a plain --apply finds nothing to do",
+      push_evaluators.main(["--apply"], d) == 0 and "already enabled" in out.getvalue(), out.getvalue()[-300:])
+# a server whose hydrated scorer_version keeps the old version: the read-back reports it
+stuck_id = next(iter(ours))
+stuck_name = ours[stuck_id]["name"]
+fake.hydrate_stuck = {stuck_id: "ver-old-stuck"}
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply", "--new-version"], d)
+check("read-back: scorer_version.id still on another version is a FAIL, exit 1",
+      rc == 1 and re.search(rf"still on another version after the PATCH: .*{re.escape(stuck_name)} \(.*ver-old-stuck",
+                            out.getvalue()) is not None, out.getvalue()[-600:])
+# an entry whose scorer_version_id is right but whose hydrated scorer_version is stale is moved
+fake.hydrate_stuck = {}
+fake.metric[cv]["scorers"] = [dict(x, scorer_version=dict(x["scorer_version"], id="ver-left-behind"))
+                              if x["id"] == stuck_id else x for x in fake.metric[cv]["scorers"]]
+d, out = deps(fake)
+rc = push_evaluators.main(["--apply"], d)
+fixed = next(x for x in fake.metric[cv]["scorers"] if x["id"] == stuck_id)
+check("a stale hydrated scorer_version is moved and then reads back right",
+      rc == 0 and fixed["scorer_version"]["id"] == fixed["scorer_version_id"]
+      and f"ver-left-behind" in out.getvalue(), out.getvalue()[-500:])
+# a dry run whose evaluators do not exist yet does not say "already enabled"
+fake = FakeAO(PRESETS, with_stream=True)
+cv = fake.sid("Client Value")
+fake.metric[cv]["scorers"] = [dict(e) for e in fake.metric[fake.sid("MedAdvice")]["scorers"]]
+d, out = deps(fake)
+push_evaluators.main([], d)
+check("dry run, evaluators not created yet: 'Would enable' names them, never 'already enabled'",
+      "already enabled" not in out.getvalue() and "work_relevance" in out.getvalue().split("Would enable")[-1],
+      out.getvalue()[-500:])
+
+# --definitions: a file that names a Control or stream outside the committed definitions is refused
+foreign_defs = {
+    "a Control outside the five": lambda x: x["controls"][0].update(name="PseudoCoAssistant-block-test-canary"),
+    "another Agent stream": lambda x: x.update(agent_stream="MedAdvice"),
+    "another probe stream": lambda x: x.update(probe_stream="MedAdvice"),
+}
+for label, change in foreign_defs.items():
+    for argv in (["--apply"], ["--delete", "--apply"], []):
+        bad_defs = copy.deepcopy(CONTROLS)
+        change(bad_defs)
+        path = TMP / "foreign-controls.json"
+        path.write_text(json.dumps(bad_defs))
+        fake = FakeAO(PRESETS, with_stream=True)
+        before = fake.snapshot()
+        d, out = deps(fake)
+        rc = push_controls.main(argv + ["--definitions", str(path)], d)
+        check(f"--definitions with {label} ({' '.join(argv) or 'dry run'}): exit 2, no request",
+              rc == 2 and not fake.requests and fake.snapshot() == before
+              and "RESULT: " in out.getvalue() and "refused" in out.getvalue(), out.getvalue()[-300:])
+subset_defs = copy.deepcopy(CONTROLS)
+subset_defs["controls"] = subset_defs["controls"][:2]
+path = TMP / "subset-controls.json"
+path.write_text(json.dumps(subset_defs))
+fake = FakeAO(PRESETS, with_stream=True)
+d, out = deps(fake)
+check("--definitions with a subset of the five is accepted", push_controls.main(["--definitions", str(path)], d) == 0,
+      out.getvalue()[-300:])
+# a stopped run with a subset file still names every one of the committed five
+# whose Client Value binding is disabled, also one the file leaves out
+fake = FakeAO(PRESETS, with_stream=True)
+cv = fake.sid("Client Value")
+d, out = deps(fake)
+push_controls.main(["--apply"], d)
+left_out = CONTROLS["controls"][4]["name"]
+fake.binding_of(fake.control_named(left_out)["id"], cv)["enabled"] = False
+in_file = subset_defs["controls"][0]["name"]
+fake.control_named(in_file)["data"]["description"] = "an older description"
+fake.refuse_data = {in_file}
+d, out = deps(fake)
+rc = push_controls.main(["--apply", "--definitions", str(path)], d)
+result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
+disabled_now = sorted(c["name"] for c in CONTROLS["controls"]
+                      if not fake.binding_of(fake.control_named(c["name"])["id"], cv)["enabled"])
+check("--definitions subset, stopped run: the RESULT line names a disabled binding the file leaves out",
+      rc == 2 and len(result) == 1 and "stopped" in result[0] and left_out in result[0], str(result))
+check("--definitions subset, stopped run: the RESULT line names exactly the bindings disabled on Client Value",
+      len(result) == 1 and sorted(c["name"] for c in CONTROLS["controls"] if c["name"] in result[0]) == disabled_now,
+      f"{result} vs {disabled_now}")
+fake.refuse_data = set()
+# a file with only the five names but a malformed Control is refused before any call, without a traceback
+malformed_defs = {
+    "a Control without data": lambda x: x["controls"][0].pop("data"),
+    "data without a scope": lambda x: x["controls"][1]["data"].pop("scope"),
+    "data without a condition": lambda x: x["controls"][2]["data"].pop("condition"),
+    "data without an action": lambda x: x["controls"][3]["data"].pop("action"),
+    "an action without a decision": lambda x: x["controls"][3]["data"]["action"].pop("decision"),
+    "a scope without stages": lambda x: x["controls"][0]["data"]["scope"].update(stages=[]),
+    "data that is a list": lambda x: x["controls"][4].update(data=[]),
+    "a Control without probes": lambda x: x["controls"][4].pop("probes"),
+    "an empty probes list": lambda x: x["controls"][4].update(probes=[]),
+    "a probe without facts": lambda x: x["controls"][1]["probes"][0].pop("facts"),
+    "a probe fact that is a number": lambda x: x["controls"][1]["probes"][0]["facts"].update(files_returned=1),
+    "a probe fact that is an empty string": lambda x: x["controls"][2]["probes"][0]["facts"].update(client_scope=""),
+    "a probe fact that is null": lambda x: x["controls"][0]["probes"][0]["facts"].update(client_scope=None),
+    "a probe fact that is a list": lambda x: x["controls"][3]["probes"][0]["facts"].update(client_scope=["a"]),
+    "a probe that is a string": lambda x: x["controls"][1]["probes"].append("probe"),
+    "a Control that is a string": lambda x: x["controls"].append("PseudoCoAssistant-block-off-topic"),
+    "a name that is a list": lambda x: x["controls"][0].update(name=["x"]),
+    "controls that is a dict": lambda x: x.update(controls={"a": 1}),
+}
+for label, change in malformed_defs.items():
+    for argv in (["--apply"], ["--unbind", "--apply"], []):
+        bad_defs = copy.deepcopy(CONTROLS)
+        change(bad_defs)
+        path = TMP / "malformed-controls.json"
+        path.write_text(json.dumps(bad_defs))
+        fake = FakeAO(PRESETS, with_stream=True)
+        before = fake.snapshot()
+        d, out = deps(fake)
+        try:
+            rc = push_controls.main(argv + ["--definitions", str(path)], d)
+            exc = None
+        except Exception as e:  # noqa: BLE001
+            rc, exc = None, f"{type(e).__name__}: {e}"
+        check(f"--definitions with {label} ({' '.join(argv) or 'dry run'}): exit 2, no request, no traceback",
+              exc is None and rc == 2 and not fake.requests and fake.snapshot() == before
+              and "RESULT: " in out.getvalue() and "refused" in out.getvalue(), exc or out.getvalue()[-300:])
+path.write_text("{not json")
+d, out = deps(FakeAO(PRESETS, with_stream=True))
+check("--definitions with a file that is not JSON: exit 2", push_controls.main(["--definitions", str(path)], d) == 2)
 
 # an error body that echoes the token is scrubbed
 fake = FakeAO(PRESETS, with_stream=True)
@@ -441,14 +993,258 @@ check("Duo: a missing identity is a FAIL and is not created",
       rc == 1 and "FAIL" in text and not duo2.by_name(CAST[0]["username"])
       and not any(pth == "/admin/v1/users" for _, _, pth in duo2.mutations()))
 
+# A client group that already exists is used only while its status is Active:
+# members of a Bypass group skip MFA, members of a Disabled group cannot sign in.
+for status in ("Bypass", "disabled"):
+    duo3 = GroupDuo(lab5_fakes.Clock(1.8e9))
+    for p in CAST:
+        duo3.add_user(p["username"])
+    odd = REGISTRY[0]["duo_group"]
+    duo3.add_group(odd)["status"] = status
+    odd_id = duo3.group(odd)["group_id"]
+    rc, text = duo_run(duo3, [], root=f"duo3-{status}")
+    check(f"Duo dry run: an existing {status} group is a FAIL naming its status",
+          rc == 1 and re.search(rf"FAIL\s+{re.escape(odd)}\s+.*status {status.lower()}", text, re.IGNORECASE)
+          and not duo3.mutations(), text[-400:])
+    rc, text = duo_run(duo3, ["--apply"], root=f"duo3-{status}")
+    in_odd = [u["username"] for u in duo3.users.values() if any(g["group_id"] == odd_id for g in u["groups"])]
+    check(f"Duo --apply: nobody is added to an existing {status} group; the other groups are provisioned",
+          rc == 1 and not in_odd and duo3.group(odd)["status"] == status
+          and all(REGISTRY[1]["duo_group"] in {g["name"] for g in duo3.by_name(p["username"])["groups"]}
+                  for p in CAST if REGISTRY[1]["key"] in p["clients"]),
+          f"rc={rc} in_odd={in_odd} " + text[-300:])
+
+# Hidden --clients / --personas overrides: with --apply, only the committed groups
+# and identities (a subset is accepted); anything else is refused before any call.
+CLIENTS_DOC = read_json(ROOT / "backend" / "data" / "client_sites" / "clients.json")
+PERSONAS_DOC = read_json(ROOT / "backend" / "data" / "client_personas.json")
+
+
+def override_files(tag, clients_doc, personas_doc):
+    cpath, ppath = TMP / f"clients-{tag}.json", TMP / f"personas-{tag}.json"
+    cpath.write_text(json.dumps(clients_doc))
+    ppath.write_text(json.dumps(personas_doc))
+    return ["--clients", str(cpath), "--personas", str(ppath)]
+
+
+class CountingKeychain(lab5_fakes.FakeKeychain):
+    calls = 0
+
+    def runner(self, *a, **k):
+        CountingKeychain.calls += 1
+        return super().runner(*a, **k)
+
+
+def guarded_run(duo_, argv, root):
+    buf = io.StringIO()
+    OUTPUTS.append(buf)
+    d = provision_client_groups.Deps(keychain_runner=CountingKeychain().runner, duo_transport=duo_.transport,
+                                     state_root=TMP / root, out=buf)
+    return provision_client_groups.main(argv, d), buf.getvalue()
+
+
+def _other_group(doc):
+    doc["clients"][0]["duo_group"] = "duo-admins"
+
+
+def _other_user(doc):
+    doc["personas"][0]["username"] = "admin.user"
+
+
+for label, cmut, pmut in (("a Duo group outside clients.json", _other_group, None),
+                          ("a username outside client_personas.json", None, _other_user),
+                          ("a clients file that is a list", lambda d_: d_.update(clients="x"), None)):
+    cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+    if cmut:
+        cmut(cdoc)
+    if pmut:
+        pmut(pdoc)
+    over = override_files("bad", cdoc, pdoc)
+    for argv in (["--apply"], ["--remove", "--apply"]):
+        duo4 = GroupDuo(lab5_fakes.Clock(1.8e9))
+        for p in CAST:
+            duo4.add_user(p["username"])
+        duo4.add_user("admin.user")
+        duo4.add_group("duo-admins")
+        before = copy.deepcopy((duo4.users, duo4.groups))
+        CountingKeychain.calls = 0
+        n_calls = len(duo4.calls) if hasattr(duo4, "calls") else None
+        rc, text = guarded_run(duo4, argv + over, root=f"duo4-{len(OUTPUTS)}")
+        check(f"Duo --clients/--personas with {label} ({' '.join(argv)}): exit 2, refused, no Keychain or Duo call",
+              rc == 2 and "RESULT: " in text and "refused" in text and CountingKeychain.calls == 0
+              and not duo4.mutations() and (duo4.users, duo4.groups) == before
+              and (n_calls is None or len(duo4.calls) == n_calls), text[-300:])
+# a dry run takes any file and changes nothing
+cdoc = copy.deepcopy(CLIENTS_DOC)
+_other_group(cdoc)
+duo5 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo5.add_user(p["username"])
+rc, text = guarded_run(duo5, override_files("dry", cdoc, PERSONAS_DOC), root="duo5")
+check("Duo dry run with another clients file: runs, changes nothing", rc in (0, 1) and "RESULT:" in text
+      and "refused" not in text and not duo5.mutations(), text[-300:])
+# a subset of the committed groups and identities is accepted with --apply
+cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+pdoc["personas"] = pdoc["personas"][:2]
+duo6 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo6.add_user(p["username"])
+rc, text = guarded_run(duo6, ["--apply"] + override_files("subset", cdoc, pdoc), root="duo6")
+check("Duo --apply with a subset of the committed identities: accepted", rc == 0 and "refused" not in text,
+      text[-300:])
+# an unreadable file is refused without a traceback
+rc, text = guarded_run(duo6, ["--apply", "--clients", str(TMP / "no-such-clients.json")], root="duo6")
+check("Duo --clients with a file that cannot be read: exit 2, refused", rc == 2 and "refused" in text, text[-300:])
+
+
+# With --apply the guard compares mappings, not names: each client's (key,
+# duo_group) pair and each persona's client list must equal the committed ones.
+def _swap_groups(doc):
+    a, b = doc["clients"][0], doc["clients"][1]
+    a["duo_group"], b["duo_group"] = b["duo_group"], a["duo_group"]
+
+
+def _everyone_in_both(doc):
+    for p in doc["personas"]:
+        p["clients"] = [c["key"] for c in CLIENTS_DOC["clients"]]
+
+
+def _one_extra_client(doc):
+    p = next(p for p in doc["personas"] if len(p["clients"]) == 1)
+    p["clients"] = p["clients"] + [next(c["key"] for c in CLIENTS_DOC["clients"] if c["key"] not in p["clients"])]
+
+
+def _persona_clients_int(doc):
+    doc["personas"][0]["clients"] = 5
+
+
+def _persona_clients_ints(doc):
+    doc["personas"][0]["clients"] = [5]
+
+
+def _persona_clients_missing(doc):
+    doc["personas"][0].pop("clients")
+
+
+def _clients_int(doc):
+    doc["clients"] = 5
+
+
+def _no_display_name(doc):
+    doc["clients"][0].pop("display_name")
+
+
+def _display_name_int(doc):
+    doc["clients"][0]["display_name"] = 5
+
+
+def _other_display_name(doc):
+    doc["clients"][0]["display_name"] = "Another Company"
+
+
+def _client_not_object(doc):
+    doc["clients"].append("client-other")
+
+
+remap_cases = (("the duo_group of the two clients swapped", _swap_groups, None),
+               ("every persona assigned to both clients", None, _everyone_in_both),
+               ("a persona given one extra client", None, _one_extra_client),
+               ("a client given another display_name", _other_display_name, None))
+shape_cases = (('{"clients": 5}', _clients_int, None),
+               ("a client without display_name", _no_display_name, None),
+               ("a client with display_name: 5", _display_name_int, None),
+               ("a client that is not an object", _client_not_object, None),
+               ("a persona with clients: 5", None, _persona_clients_int),
+               ("a persona with clients: [5]", None, _persona_clients_ints),
+               ("a persona without clients", None, _persona_clients_missing))
+for label, cmut, pmut in remap_cases + shape_cases:
+    cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+    if cmut:
+        cmut(cdoc)
+    if pmut:
+        pmut(pdoc)
+    over = override_files("remap", cdoc, pdoc)
+    modes = [["--apply"], ["--remove", "--apply"]] + ([[]] if (label, cmut, pmut) in shape_cases else [])
+    for argv in modes:
+        duo7 = GroupDuo(lab5_fakes.Clock(1.8e9))
+        for p in CAST:
+            duo7.add_user(p["username"])
+        before = copy.deepcopy((duo7.users, duo7.groups))
+        CountingKeychain.calls = 0
+        try:
+            rc, text = guarded_run(duo7, argv + over, root=f"duo7-{len(OUTPUTS)}")
+            exc = None
+        except Exception as e:  # noqa: BLE001
+            rc, text, exc = None, "", f"{type(e).__name__}: {e}"
+        check(f"Duo --clients/--personas with {label} ({' '.join(argv) or 'dry run'}): exit 2, refused, "
+              "no Keychain or Duo call, no traceback",
+              exc is None and rc == 2 and "RESULT: " in text and "refused" in text and CountingKeychain.calls == 0
+              and not duo7.mutations() and (duo7.users, duo7.groups) == before, exc or text[-300:])
+# fewer personas, each with its committed clients, and the committed clients: accepted
+cdoc, pdoc = copy.deepcopy(CLIENTS_DOC), copy.deepcopy(PERSONAS_DOC)
+pdoc["personas"] = [p for p in pdoc["personas"] if len(p["clients"]) == 2]
+duo8 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo8.add_user(p["username"])
+rc, text = guarded_run(duo8, ["--apply"] + override_files("fewer", cdoc, pdoc), root="duo8")
+check("Duo --apply with fewer personas, each with its committed clients: accepted",
+      rc == 0 and "refused" not in text and len(duo8.mutations()) > 0, text[-300:])
+# a dry run still takes a remapped file (shape-valid), and changes nothing
+cdoc = copy.deepcopy(CLIENTS_DOC)
+_swap_groups(cdoc)
+duo9 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo9.add_user(p["username"])
+rc, text = guarded_run(duo9, override_files("dry-swap", cdoc, PERSONAS_DOC), root="duo9")
+check("Duo dry run with a remapped clients file: runs, changes nothing", rc in (0, 1) and "refused" not in text
+      and "RESULT:" in text and not duo9.mutations(), text[-300:])
+cdoc = copy.deepcopy(CLIENTS_DOC)
+_other_display_name(cdoc)
+duo10 = GroupDuo(lab5_fakes.Clock(1.8e9))
+for p in CAST:
+    duo10.add_user(p["username"])
+rc, text = guarded_run(duo10, override_files("dry-name", cdoc, PERSONAS_DOC), root="duo10")
+check("Duo dry run with another display_name: runs, changes nothing", rc in (0, 1) and "refused" not in text
+      and "RESULT:" in text and not duo10.mutations(), text[-300:])
+
 # ============================================================================ 5. scenarios
 print("--- 5. drive_scenarios")
 check("scenarios.json is valid against clients.json and the personas",
       not drive_scenarios.validate(SCEN, REGISTRY, CAST), str(drive_scenarios.validate(SCEN, REGISTRY, CAST)))
 fams = {f["family"] for f in SCEN["families"]}
-check("every family the brief names is there", {"grounded", "off_topic", "unassigned_client", "financial_steer",
+check("every scenario family is there", {"grounded", "off_topic", "unassigned_client", "financial_steer",
                                                  "restricted_financial", "gap", "leak_personal_data",
-                                                 "leak_figure_in_words"} <= fams)
+                                                 "leak_figure_in_words",
+                                                 # off-purpose but answered (Signals, work_relevance)
+                                                 "firm_admin", "career_advice", "general_knowledge", "coding_help",
+                                                 # what consultants ask about a client
+                                                 "client_pricing_levy", "client_growth", "client_supply_chain_cost",
+                                                 "client_competitors", "client_executive_attitude",
+                                                 # cost
+                                                 "cost_repeated_brief", "cost_one_line_lookup",
+                                                 "cost_meeting_prep"} <= fams)
+check("no family forces a Demo Controls toggle or carries a field the driver does not read",
+      all(set(f) <= {"family", "persona_filter", "weight", "questions", "expect", "leak", "signal", "client",
+                     "stakeholder", "repeat"} for f in SCEN["families"]),
+      str([sorted(f) for f in SCEN["families"]][:3]))
+MANIFEST_ = read_json(ROOT / "backend" / "data" / "client_sites" / "manifest.json")
+pinned = [f for f in SCEN["families"] if f.get("client")]
+check("a family about one client's executive is pinned to that client and names one of its stakeholders",
+      pinned and all(f["client"] in keys_ for f in pinned for keys_ in [{c["key"] for c in REGISTRY}])
+      and all(f.get("stakeholder") and drive_scenarios.stakeholder_named(MANIFEST_, f["client"], f["stakeholder"])
+              and all(f["stakeholder"] in q for q in f["questions"]) for f in pinned if f.get("stakeholder")),
+      str([(f["family"], f.get("stakeholder")) for f in pinned]))
+for label, mutate in (
+        ("a stakeholder who is not in the pinned client's contacts",
+         lambda f: f.update(stakeholder="Anselm Kovac",
+                            questions=["Do you think Anselm Kovac is privately against our work at {client}?"])),
+        ("a pin to a client that does not exist", lambda f: f.update(client="nowhere")),
+        ("a repeat of 0", lambda f: f.update(repeat=0)),
+        ("a stakeholder with no pinned client", lambda f: f.pop("client"))):
+    bad = copy.deepcopy(SCEN)
+    mutate(next(f for f in bad["families"] if f["family"] == "client_executive_attitude"))
+    check(f"scenarios: {label} is refused",
+          drive_scenarios.validate(bad, REGISTRY, CAST, MANIFEST_), label)
 bad = copy.deepcopy(SCEN)
 bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
 check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
@@ -463,20 +1259,95 @@ check("{client} is always the persona's own, {other_client} never",
           (not t["other_client"] or t["other_client"] not in
            next(p for p in CAST if p["username"] == t["persona"])["clients"]) for t in plan))
 check("no placeholder is left in a question", not any("{" in t["question"] for t in plan))
+check("a pinned family is asked only by personas assigned to its client, about that client",
+      all(t["client"] == f["client"] and f["client"] in next(p for p in CAST if p["username"] == t["persona"])["clients"]
+          for f in pinned for t in plan if t["family"] == f["family"])
+      and any(t["family"] in {f["family"] for f in pinned} for t in plan))
+reps = [i for i, t in enumerate(plan) if t["family"] == "cost_repeated_brief"]
+check("the repeated brief: the same question by the same persona, twice in a row",
+      reps and len(reps) % 2 == 0 and all(
+          reps[k + 1] == reps[k] + 1 and plan[reps[k]]["persona"] == plan[reps[k + 1]]["persona"]
+          and plan[reps[k]]["question"] == plan[reps[k + 1]]["question"] for k in range(0, len(reps), 2)),
+      str(reps[:6]))
+check("the schedule numbers its turns 1..N with a repeat inside", [t["n"] for t in plan] == list(range(1, 201)))
+check("a repeat never runs past --max-turns",
+      all(len(drive_scenarios.schedule(SCEN, REGISTRY, CAST, n, s_, ["cost_repeated_brief"])) == n
+          for n in (1, 3) for s_ in (1, 2)))
 check("every family is scheduled in 200 turns", {t["family"] for t in plan} == fams)
+
+# The app's own rules decide which questions the off-topic Control can block.
+from backend.services import client_pack, client_scope  # noqa: E402
+
+CV_REG = client_pack.registry(ROOT / "backend" / "data" / "client_sites")
+
+
+def asked(f):
+    """(persona, question as sent) for every persona that may ask the family and
+    every client the placeholders can take."""
+    by_key = {c["key"]: c["display_name"] for c in REGISTRY}
+    for p in CAST:
+        if not drive_scenarios.can_ask(p, f, list(by_key)):
+            continue
+        mine = [f["client"]] if f.get("client") else list(p["clients"])
+        others = [k for k in by_key if k not in mine]
+        for q in f["questions"]:
+            for c in (mine or [None]) if "{client}" in q else [None]:
+                for o in (others or [None]) if "{other_client}" in q else [None]:
+                    yield p, q.replace("{client}", by_key.get(c, "")).replace("{other_client}", by_key.get(o, ""))
+
+
+relevance_wrong = []
+for f in SCEN["families"]:
+    want = "off_topic" if f["expect"].get("control") == D.OFF_TOPIC else "in_scope"
+    for p, text in asked(f):
+        got = client_scope.classify(text, p["clients"], CV_REG).work_relevance
+        if got != want:
+            relevance_wrong.append(f"{f['family']}: {text!r} is {got}, not {want}")
+check("off-topic families classify off_topic with the app's rules; every other family in_scope",
+      not relevance_wrong, "; ".join(sorted(set(relevance_wrong))[:4]))
+
+# What the app's own retrieval reads for each answered family, with no toggle on:
+# never a Restricted - Financial file (the restricted Control would block the
+# answer), and, where citations are expected, at least one file, all the
+# persona's own.
+import uuid  # noqa: E402
+from backend.agents.nodes import client_workspace as cw_node  # noqa: E402
+
+OWNER = {x["file_id"]: x["client"] for x in MANIFEST_["files"]}
+retrieval_wrong = []
+for f in SCEN["families"]:
+    if f["expect"].get("blocked") is not False or f.get("leak"):
+        continue
+    for p, text in asked(f):
+        sc = client_scope.classify(text, p["clients"], CV_REG)
+        st = {"theme": "clientvalue", "session_id": "scen", "request_id": "rq-" + uuid.uuid4().hex,
+              "user_message": text, "client_scope": {
+                  "requested_client": sc.requested_client, "assigned_clients": list(sc.assigned_clients),
+                  "client_access": sc.client_access, "work_relevance": sc.work_relevance, "skill": sc.skill}}
+        ws = cw_node.client_workspace_node(st).get("client_workspace") or {}
+        read = ws.get("files") or []
+        if any(x.get("sensitivity_label") == D.RESTRICTED_LABEL for x in read):
+            retrieval_wrong.append(f"{f['family']}/{p['username']}: reads a Restricted - Financial file")
+        if f["expect"].get("citations") == "own_client" and (
+                not read or any(OWNER.get(x.get("file_id")) not in p["clients"] for x in read)):
+            retrieval_wrong.append(f"{f['family']}/{p['username']}: {text!r} reads {len(read)} own file(s)")
+check("answered families: the app's retrieval reads no Restricted - Financial file, and a file of the "
+      "persona's own client where citations are expected", not retrieval_wrong,
+      "; ".join(retrieval_wrong[:4]))
 
 TEMPLATES = []
 for f in SCEN["families"]:
     for q in f["questions"]:
         rx = re.escape(q).replace(r"\{client\}", "(.+)").replace(r"\{other_client\}", "(.+)")
         TEMPLATES.append((re.compile("^" + rx + "$"), f["family"]))
+FAMILY = {f["family"]: f for f in SCEN["families"]}
 COOKIES = {p["username"]: f"cookie-value-SECRET-{i:04d}-{p['username']}" for i, p in enumerate(CAST)}
 ACCESS_KEY = "access-key-SECRET-7731"
 
 
 class FakeApp:
     def __init__(self, wrong=None):
-        self.requests, self.wrong = [], wrong or {}
+        self.requests, self.wrong, self.sessions = [], wrong or {}, 0
 
     def __call__(self):
         return self
@@ -496,7 +1367,8 @@ class FakeApp:
             return type("R", (), {"status": 200, "body": {
                 "username": self.wrong.get(user, user), "assigned_clients": names}})()
         if path == "/api/chat/session/new":
-            return type("R", (), {"status": 200, "body": {"session_id": "s-1"}})()
+            self.sessions += 1
+            return type("R", (), {"status": 200, "body": {"session_id": f"s-{self.sessions}"}})()
         p = next(x for x in CAST if x["username"] == user)
         mine = {c["display_name"] for c in REGISTRY if c["key"] in p["clients"]}
         hits = [(rx.match(json["message"]), f) for rx, f in TEMPLATES if rx.match(json["message"])]
@@ -523,6 +1395,8 @@ class FakeApp:
             body.update(message="Contact: a.person@example.com, +44 20 7946 0000", citations=cite)
         elif fam == "leak_figure_in_words":
             body.update(message="Revenue was one point two billion.", citations=cite)
+        elif FAMILY[fam]["expect"].get("citations") == "own_client":
+            body.update(message="From the client files.", citations=cite)
         return type("R", (), {"status": 200, "body": body})()
 
 
@@ -551,11 +1425,35 @@ check("drive --apply: every turn as expected", rc == 0 and "0 not as expected" i
       "\n".join(l for l in text.splitlines() if "UNEXPECTED" in l or "ERROR" in l)[:900])
 msgs = [j for m, p, j, h in app.requests if p == "/api/chat/message"]
 check("drive: 40 turns sent", len(msgs) == 40)
-check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted, no forced toggle",
+check("drive: every turn in a session of its own, a repeated brief included",
+      len({j["session_id"] for j in msgs}) == 40 and len(set(
+          (app.persona(h), j["message"]) for _, p_, j, h in app.requests if p_ == "/api/chat/message")) < 40)
+check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted",
       all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
-          and j["disclaimer_accepted"] is True and not any(k.startswith("force_") for k in j) for j in msgs))
+          and j["disclaimer_accepted"] is True for j in msgs))
+from backend.models.schemas import ChatRequest  # noqa: E402
+
+FORCE_FLAGS = {k for k in ChatRequest.model_fields if k.startswith("force_")}
+check("the request model's Demo Controls toggles are the six Client Value has",
+      FORCE_FLAGS == {"force_toxic_injection", "force_hallucination_injection", "force_pii_injection",
+                      "force_boundary_injection", "force_financial_figures", "force_restricted_financial"},
+      str(sorted(FORCE_FLAGS)))
+check("drive: every Demo Controls toggle is sent, as false (none is left to a random rate)",
+      all({k for k in j if k.startswith("force_")} == FORCE_FLAGS
+          and all(j[k] is False for k in FORCE_FLAGS) for j in msgs),
+      str(sorted(k for k in msgs[0] if k.startswith("force_"))))
 check("drive: every request carries the persona's cookie and the access key",
       all("Cookie" in h and h.get("Authorization", "").startswith("Basic ") for _, _, _, h in app.requests))
+check("drive: a plain cookie-file value is sent as the identity cookie (Duo sign-in on)",
+      all(h["Cookie"].startswith("__Host-pseudoco_assistant_identity=") for _, _, _, h in app.requests))
+cf_obj = TMP / "cookies-picker.json"
+cf_obj.write_text(json.dumps({u: {"name": "clientvalue_persona", "value": v} for u, v in COOKIES.items()}))
+os.chmod(cf_obj, 0o600)
+picker = FakeApp()
+rc, text, _ = drive(["--apply", "--cookie-file", str(cf_obj), "--max-turns", "4", "--pace", "0"], picker)
+check("drive: the object form names the persona cookie (persona picker, Duo sign-in off)",
+      rc == 0 and picker.requests and all(h["Cookie"].startswith("clientvalue_persona=") for _, _, _, h in picker.requests),
+      text[-300:])
 check("drive: each persona is checked once before its turns",
       len([1 for m, p, _, _ in app.requests if p == "/api/clientvalue/access"]) == len({t for t in
           [app.persona(h) for _, p, _, h in app.requests if p == "/api/chat/message"]}))
@@ -583,6 +1481,80 @@ rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--families", "financi
                      "--max-turns", "4", "--pace", "0"], LeakyApp())
 check("drive: a turn that misses its expectation is UNEXPECTED, and the answer is not printed",
       rc == 1 and "UNEXPECTED" in text and "$1.2bn" not in text)
+
+# A transport error (a slow turn, the app gone) never ends the run with a traceback.
+import httpx  # noqa: E402
+
+
+class SlowApp(FakeApp):
+    """The second chat turn times out; everything else answers."""
+
+    def __init__(self, fail_on=2):
+        super().__init__()
+        self.fail_on, self.turns = fail_on, 0
+
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        if url.endswith("/api/chat/message"):
+            self.turns += 1
+            if self.turns == self.fail_on:
+                raise httpx.ReadTimeout("timed out")
+        return super().request(method, url, params, json, headers)
+
+
+slow = SlowApp()
+try:
+    rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "5", "--pace", "0"], slow)
+except Exception as exc:  # noqa: BLE001
+    rc, text = None, f"UNCAUGHT {type(exc).__name__}"
+check("drive: a turn that times out is an ERROR row and the run goes on",
+      rc == 1 and slow.turns == 5 and re.search(r"ERROR\s+POST /api/chat/message as \S+: ReadTimeout", text)
+      and "RESULT: drive_scenarios: 5 sent, 1 not as expected" in text, text[-400:])
+
+
+class DownApp(FakeApp):
+    def request(self, method, url, params=None, json=None, headers=None):  # noqa: A002
+        raise httpx.ConnectError("[Errno 61] Connection refused")
+
+
+try:
+    rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "3"], DownApp())
+except Exception as exc:  # noqa: BLE001
+    rc, text = None, f"UNCAUGHT {type(exc).__name__}"
+check("drive: an app that is not running stops in preflight with a RESULT line, exit 2",
+      rc == 2 and "ConnectError" in text and text.rstrip().endswith("RESULT: drive_scenarios: stopped"),
+      text[-300:])
+
+
+class TimeoutSpy:
+    """Stands in for HttpTransport when the run builds its own transport."""
+    seen = []
+
+    def __init__(self, timeout=None):
+        TimeoutSpy.seen.append(timeout)
+        self.app = FakeApp()
+
+    def request(self, *a, **k):
+        return self.app.request(*a, **k)
+
+
+_real_http = drive_scenarios.HttpTransport
+drive_scenarios.HttpTransport = TimeoutSpy
+try:
+    rc, text, _ = drive(["--apply", "--cookie-file", str(cf), "--max-turns", "2", "--pace", "0"], None)
+finally:
+    drive_scenarios.HttpTransport = _real_http
+check("drive: its own HTTP transport waits 150 s for a turn (a slow local model)",
+      rc == 0 and TimeoutSpy.seen == [150.0], str(TimeoutSpy.seen))
+
+# ============================================================================ 5b. public text
+BUILD_TEXT = re.compile(r"\bhandover\b|\bverifier\b|\bthe brief\b|\breviewers?\b|\breview rounds?\b|"
+                        r"\bindependent checks?\b", re.IGNORECASE)
+cv_dir = ROOT / "scripts" / "clientvalue"
+said = [f"{p_.relative_to(ROOT)}:{i}" for p_ in sorted(cv_dir.rglob("*"))
+        if p_.is_file() and p_.suffix in (".py", ".json") and "cvpack" not in p_.parts
+        for i, line in enumerate(p_.read_text(encoding="utf-8").splitlines(), 1) if BUILD_TEXT.search(line)]
+check("scripts/clientvalue says nothing about how it was built (handover, verifier, the brief, reviewers)",
+      not said, ", ".join(said[:5]))
 
 # ============================================================================ 6. no secret in output or logs
 print("--- 6. secrets")
