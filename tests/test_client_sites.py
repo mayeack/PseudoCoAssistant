@@ -696,7 +696,8 @@ def test_deliberate_gaps() -> None:
 
 
 RESTRICTED = "Restricted - Financial"
-PERCENT = re.compile(r"\d+(?:\.\d+)?\s?(?:%|per ?cent\b|pct\b|pc\b|basis points?|bps?\b)", re.I)
+PERCENT = re.compile(r"\d+(?:[.,]\d+)?[\s\u00a0-]?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|pp\b|ppts?\b|pts?\b"
+                     r"|points?\b|percentage[- ]points?\b|basis[- ]points?\b|bps?\b)", re.I)
 NEGOTIATION_WORD = re.compile(r"walk-away|\bfloors?\b|counter", re.I)
 SENTENCE_END = re.compile(r"(?<=[.;!?])\s+")
 
@@ -779,9 +780,15 @@ def decimal_number(shown: str) -> str:
     return "(?:" + "|".join(forms) + ")"
 
 
-PERCENT_UNIT = (r"\s?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|percentage[- ]points?\b|pp\b|ppts?\b"
+# The unit may follow a space, a no-break space or a hyphen ("4.5-percent rise", "41.9-per-cent").
+PERCENT_UNIT = (r"[\s\u00a0-]?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|percentage[- ]points?\b|pp\b|ppts?\b"
                 r"|per[- ]?centage\b)")
-BASIS_POINTS = r"\s?(?:basis[- ]points?\b|bps?\b)"
+# Points ("4.5 pts", "41.9 points") count only for a level, not a change: the historic files give
+# margin changes as "-1.5 points", "down 2.5 points" or "recover the 1.5 points of gross margin
+# lost", which is a different measure.
+POINTS_UNIT = r"[\s\u00a0-]?(?:pts?|points?)\b(?! of\b)"
+NOT_A_CHANGE = r"(?<![\d.,+\-\u2212])(?<!down )(?<!fell )(?<!rose )(?<!up )(?<!by )(?<!lost )(?<!gained )"
+BASIS_POINTS = r"[\s\u00a0-]?(?:basis[- ]points?\b|bps?\b)"
 ROUGHLY = r"(?:about|around|roughly|approximately|nearly|almost|close to|some|just (?:over|under|below|above)|c\.|~)\s?"
 
 
@@ -790,9 +797,12 @@ def percent_pattern(shown: str) -> "re.Pattern[str]":
     4.5 per cent, 4.5 percent, 4.5pct, 4.5pc, 4.5 p.c., 4.5 percentage points (4.5pp,
     4.5ppt), 450 basis points (450bps, 450 bp, 450 basis-points), as a fraction (0.045),
     "four point five per cent", "four and a half per cent", "four-and-a-half per cent",
-    "4-and-a-half per cent", and rounded to a whole number with a word that says so
-    ("about 5%", "nearly 4 per cent"). A whole number is also matched without its
-    decimal (4.0% as 4%)."""
+    "4-and-a-half per cent", with a hyphen before the unit ("4.5-percent"), as a level in
+    points ("4.5 pts", "4.5 points"; not a change such as "-1.5 points"), and rounded
+    either way with a word that says so ("about 5%", "nearly 4 per cent"). A whole
+    number is also matched without its decimal (4.0% as 4%). A figure rounded and
+    stated plainly ("42%" for 41.9%) is ambiguous on its own, so rounded_pattern
+    matches it only in a sentence about the same measure."""
     value = float(shown.rstrip("%"))
     number = decimal_number(shown.rstrip("%").lstrip("-"))
     points = round(abs(value) * 100)
@@ -800,12 +810,24 @@ def percent_pattern(shown: str) -> "re.Pattern[str]":
     forms = [rf"(?<![\d.,]){number}{PERCENT_UNIT}",
              rf"(?<![\d.,]){grouped(points)}{BASIS_POINTS}",
              rf"\b{decimal_words(value)}{PERCENT_UNIT}",
-             rf"(?<![\d.,])0?{DECIMAL}{fraction}0*(?![\d])"]
+             rf"(?<![\d.,])0?{DECIMAL}{fraction}0*(?![\d])",
+             rf"{NOT_A_CHANGE}{number}{POINTS_UNIT}", rf"{NOT_A_CHANGE}\b{decimal_words(value)}{POINTS_UNIT}"]
     if round(abs(value) * 10) % 10:
         near = {int(abs(value)), int(abs(value)) + 1}
         forms.append(ROUGHLY + "(?:" + "|".join(str(n) for n in sorted(near)) + rf")(?![\d.,]\d){PERCENT_UNIT}")
         forms.append(r"\b" + ROUGHLY + "(?:" + "|".join(number_words(n) for n in sorted(near)) + ")" + PERCENT_UNIT)
     return re.compile("|".join(forms), re.I)
+
+
+def rounded_pattern(shown: str) -> "re.Pattern[str] | None":
+    """A non-whole percentage rounded to the nearest whole number and stated
+    plainly: "42%", "42 per cent", "42-percent", "forty-two per cent" for 41.9%."""
+    value = abs(float(shown.rstrip("%")))
+    if not round(value * 10) % 10:
+        return None
+    nearest = int(value + 0.5)
+    return re.compile(rf"(?<![\d.,]){nearest}(?![\d]|[.,]\d){PERCENT_UNIT}|\b{number_words(nearest)}{PERCENT_UNIT}",
+                      re.I)
 
 
 CURRENCY = r"(?:[$€£]|\b(?:US\$|EUR|USD|GBP)\s?)"
@@ -913,8 +935,22 @@ def restricted_numbers(entries: list) -> dict:
             if label in ("FY27 forecast variance against budget, Group",
                          "First quarter FY27 variance against budget, Group",
                          f"First quarter FY27 variance against budget, {revenue['rows'][0][0]}")}
+    # What a sentence has to be about for a plainly rounded figure ("4%" for 3.5%) to be that figure.
+    context = {}
+    for label in percents:
+        if label.endswith(("walk-away floor", "counter")):
+            retailer = label.rsplit(" ", 2 if label.endswith("walk-away floor") else 1)[0]
+            names = {re.escape(retailer), re.escape(retailer.split()[0])}
+            context[label] = re.compile(r"(?i)" + "|".join(sorted(names)) + r"|\bfloors?\b|walk-away|lowest|minimum"
+                                        r"|\bleast\b|\baccept|counter|settle")
+        elif "growth" in label:
+            context[label] = re.compile(r"(?i)\bgr[eo]w|growth|\bup\b|\brise|\brising")
+        elif "promotion" in label:
+            context[label] = re.compile(r"(?i)promotion|\bpromo")
+        else:
+            context[label] = re.compile(r"(?i)margin")
     return {"currency": cur, "floors": floors, "counters": counters, "money": money, "percents": percents,
-            "bare": bare, "headline": bool(headline)}
+            "bare": bare, "headline": bool(headline), "context": context}
 
 
 def restricted_leaks(entry: dict, guard: dict) -> list:
@@ -922,6 +958,8 @@ def restricted_leaks(entry: dict, guard: dict) -> list:
     cur, leaks = guard["currency"], []
     percent_checks = [(label, value, percent_pattern(value)) for label, value in guard["percents"].items()]
     money_checks = [(label, value, money_pattern(value)) for label, value in guard["money"].items()]
+    rounded_checks = [(label, value, rounded_pattern(value)) for label, value in guard["percents"].items()
+                      if rounded_pattern(value)]
     money_checks += [(label, value, re.compile(rf"(?<![\d.,]){re.escape(f'{value:,.1f}')}(?!\d)"))
                      for label, value in guard["bare"].items()]
     for unit in _units(entry):
@@ -931,8 +969,11 @@ def restricted_leaks(entry: dict, guard: dict) -> list:
         # No budget, forecast, scenario or first-quarter amount.
         leaks.extend(f"{label} = {cur}{value:,.1f}m: {unit[:90]}" for label, value, pattern in money_checks
                      if pattern.search(unit))
-        # Any percentage at all in a sentence about a floor or a counter.
+        # Any percentage at all in a sentence about a floor or a counter, and a figure rounded to a
+        # whole number in a sentence about its own measure ("the budget gross margin is 42%").
         for sentence in SENTENCE_END.split(unit):
+            leaks.extend(f"{label} = {value}, rounded: {sentence[:90]}" for label, value, pattern in rounded_checks
+                         if pattern.search(sentence) and guard["context"][label].search(sentence))
             if NEGOTIATION_WORD.search(sentence) and PERCENT.search(sentence):
                 leaks.append(f"a percentage beside a floor or a counter: {sentence[:90]}")
     return leaks
@@ -1039,9 +1080,36 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
         if key == "tavrin":
             first = guard["money"]["First quarter FY27 variance against budget, Group"]
             mutations.append(f"The first quarter was {cur}{first:.1f}m below budget")
+        # Forms a later independent check found missing: a figure rounded and stated plainly, a
+        # hyphen before the unit, points and pts.
+        retailer = next(iter(guard["floors"]))
+        mutations += [
+            f"The {retailer} floor is {int(floor_value + 0.5)}%.",
+            f"The lowest increase we take from {retailer} is {int(floor_value + 0.5)} per cent.",
+            f"The FY27 budget gross margin is {int(margin_value + 0.5)}%.",
+            f"The lowest increase we take from {retailer} is a {floor_value:.1f}-percent rise.",
+            f"The FY27 budget gross margin is {margin_value:.1f}-per-cent.",
+            f"The lowest increase we take from {retailer} is {floor_value:.1f} pts.",
+            f"The FY27 budget gross margin is {margin_value:.1f} points.",
+            f"Gross margin is planned at {margin_value:.1f}pts next year.",
+        ]
         for sentence in mutations:
             changed = dict(victim, text=victim["text"] + "\n" + sentence)
             check(f"{key}: the restricted-number guard catches: {sentence}", bool(restricted_leaks(changed, guard)))
+        # The fallback (any percentage beside a floor or a counter) reads the same units.
+        for sentence in ("Our walk-away floor is a 7.7-percent rise.", "The counter is 7.7 pts.",
+                         "The floor is 7,7 per-cent."):
+            leaks = restricted_leaks(dict(victim, text=victim["text"] + "\n" + sentence), guard)
+            check(f"{key}: the floor-or-counter fallback catches: {sentence}",
+                  any(leak.startswith("a percentage beside") for leak in leaks), str(leaks[:1]))
+        # And it stays workable: a change in points, or a rounded figure in a sentence about
+        # something else, is not a restricted number.
+        for sentence in (f"Gross margin fell {floor_value:.1f} points in FY26.",
+                         f"Gross margin was down {margin_value:.1f} points.",
+                         f"We aim to recover the {floor_value:.1f} points of gross margin lost in FY26.",
+                         f"The brand earns {int(margin_value + 0.5)}% of revenue."):
+            leaks = restricted_leaks(dict(victim, text=sentence), guard)
+            check(f"{key}: the restricted-number guard leaves alone: {sentence}", not leaks, str(leaks[:1]))
 
 
 # A historic percentage is matched where it is said to be the measure it was in the
