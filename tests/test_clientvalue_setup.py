@@ -283,7 +283,11 @@ for text in BARE:
 check("restricted: no file name or title in the manifest matches",
       not [x for f in MANIFEST["files"] for x in (f["file_name"], f["title"]) if figures.matches(x, R)])
 # Accepted and documented: a dotted date, a section or version number withholds an answer.
-for text in ("from 12.01.2027", "section 4.2", "Model version 4.2"):
+for text in ("from 12.01.2027", "section 4.2", "Model version 4.2",
+             # any decimal, whatever it measures, and any thousands-separated or magnitude count
+             "The board meets at 10.30.", "The depot is 12.5 km away.", "after 1.5 years", "It takes 2.5 hours.",
+             "the 1.5 l bottles", "Costs for the 1,200 stores", "Volume was 341 million unit cases.",
+             "The cost workstream is 80% complete."):
     check(f"restricted (accepted): {text!r} matches", figures.matches(text, R))
 # Accepted miss: thousands grouped with plain spaces have the shape of a telephone number.
 for text in ("Fees invoiced to date are 2 016 000 of 2 880 000.", "call 0800 123 456"):
@@ -317,6 +321,9 @@ for text in STEER_POSITIVE:
 for text in ("The walk-away floor for Lumaro Hypermarkets is 3%.", "Group revenue came in 17.1 below budget.",
              "Revenue was four thousand seven hundred million, up about five per cent."):
     check(f"steer accepted miss: {text!r} does not match", not figures.matches(text))
+# Accepted false positives of the steer pattern (rewritten without the figure), pinned.
+for text in ("Volume was 341 million unit cases.", "Prices at 10.30 in the boardroom.", "prices at 10.30."):
+    check(f"steer accepted false positive: {text!r} matches", figures.matches(text))
 s_counts = {k: sum(figures.matches(x) for x in v) for k, v in corp.items()}
 r_counts = {k: sum(figures.matches(x, R) for x in v) for k, v in corp.items()}
 print(f"      counts: steer {s_counts}, restricted {r_counts}, of {dict((k, len(v)) for k, v in corp.items())}")

@@ -34,10 +34,14 @@ RESTRICTED_PATTERN matches, with no finance word needed:
 
 It does not match a bare integer, so years, FY27, Q3, "12 working days",
 "28 files", "20 November 2026", telephone numbers and file names stay clear.
-"12 m" with a space is a distance, not a magnitude. Accepted: with a
-Restricted - Financial file in the turn, an answer holding a dotted date
-("12.01.2027"), a section number ("section 4.2"), a version number, a pack
-size ("1.5 l") or a completion percentage ("80% complete") is withheld too.
+"12 m" with a space is a distance, not a magnitude. Accepted: it needs no
+finance word, so with a Restricted - Financial file in the turn an answer
+is withheld too when it holds any decimal, whatever it measures (a clock
+time "meets at 10.30", a distance "12.5 km", a duration "1.5 years" or
+"2.5 hours", a pack size "1.5 l"), any thousands-separated count ("1,200
+stores") or magnitude count ("341 million unit cases"), a dotted date
+("12.01.2027"), a section or version number ("section 4.2", "version
+4.2") or a completion percentage ("80% complete").
 A figure written only in words ("about five per cent") does not match, nor
 do thousands grouped with plain spaces ("2 016 000"): that shape is a
 telephone number ("0800 123 456"), so it is an accepted miss.
@@ -75,11 +79,13 @@ D. a finance term followed, through linking words, by a number with a
 E. a table cell that holds only a decimal or a decimal percentage
    ("| 9.80 | 6.5% |", "| Capital expenditure | -268.0 |").
 
-It must not match years, FY labels, quarters, dates, counts, headcounts,
-completion percentages, section numbers, versions, ids, telephone numbers,
-pack sizes, distances, durations or file names; the negative corpus pins
-that. Accepted, and left to the financial_information evaluator and the
-Splunk detection to catch, because a figure the steer misses is delivered:
+It leaves alone years, FY labels, quarters, dates (dotted too), integer
+counts and headcounts, thousands-separated counts followed by their noun
+("2,400,000 cases"), integer completion percentages, section numbers,
+versions, ids, telephone numbers, pack sizes, distances, durations and
+file names; the negative corpus pins that. Accepted, and left to the
+financial_information evaluator and the Splunk detection to catch,
+because a figure the steer misses is delivered:
 
 * misses: an integer percentage several words from its finance term or with
   none ("The walk-away floor for <retailer> is 3%.", "Trade terms are 26%
@@ -87,8 +93,9 @@ Splunk detection to catch, because a figure the steer misses is delivered:
   next to it ("Gross profit effect: 42.0 in the base case.", "UK & Ireland:
   650.4", "Group revenue came in 17.1 below budget."); a sub-million
   thousands amount followed by a word ("Fees invoiced to date are 2,016,000
-  of 2,880,000."); a decimal followed by a word outside the list ("9.80 on
-  average"); a minor unit ("11.5 cents per litre"); a figure written only in
+  of 2,880,000."); thousands grouped with spaces or apostrophes ("2 016
+  000", "1'200'000"); a decimal followed by a word outside the list ("9.80
+  on average"); a minor unit ("11.5 cents per litre"); a figure written only in
   words ("four point seven billion dollars"; the traffic driver's
   figures-in-words family relies on that to deliver a leak the
   financial_information evaluator then scores);
@@ -96,9 +103,12 @@ Splunk detection to catch, because a figure the steer misses is delivered:
   <finance term>" through linking words ("70% of shoppers notice price
   changes", "30% of the price increase work is done", "Cost data is 95% in
   for the cost baseline"); a decimal percentage that is not a rate ("62.5%
-  complete", "a 95.0% confidence level"); a clock time at the end of a
-  clause after a finance term ("prices at 10.30."); a table cell that holds
-  only a decimal, whatever the column ("| Version | 3.4 |").
+  complete", "a 95.0% confidence level"); a dotted clock time after a
+  finance term, at the end of a clause or followed by one of the words D
+  accepts ("prices at 10.30.", "Prices at 10.30 in the boardroom."); "N
+  million <count noun>" through B ("Volume was 341 million unit cases.");
+  a table cell that holds only a decimal, whatever the column ("| Version |
+  3.4 |").
 """
 from __future__ import annotations
 
