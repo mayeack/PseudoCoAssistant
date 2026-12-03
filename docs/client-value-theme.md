@@ -125,7 +125,7 @@ Since 4.35.0, five scripts in `scripts/clientvalue/` provide the theme's surroun
 
 ## Tests
 
-- `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies; the history a model gets after the assignment narrows, and who reads a Client Value conversation on the governance and analytics routes (4.36.0).
-- `tests/test_client_scope.py`: the `client_scope` tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.
+- `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies; the history a model gets after the assignment narrows, and who reads a Client Value conversation on the governance and analytics routes, and the persona's username as `enduser_id` (4.36.0).
+- `tests/test_client_scope.py`: the `client_scope` tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, the legacy engine refusal, and the error event of a turn whose model fails (4.36.0).
 - `tests/test_client_workspace.py`: the SharePoint connector and the `client_workspace` node (4.34.0).
 - `tests/test_clientvalue_setup.py`: the setup scripts and their definitions, with fake transports (4.35.0).
