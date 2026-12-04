@@ -406,6 +406,16 @@ default **off for every theme**; `backend/routers/chat.py`
   governance `error` event is written, with `theme` and the turn's identity
   evidence. The legacy engine does not run and no model is called. Never make
   this path call a model, and never give it canned answer content.
+- **A model that fails inside the graph** gets the theme's own reply from
+  `recommendation_engine.generation_error_result(theme)` (since 4.36.0; also
+  the legacy engine's generation-error handler): `graph._generic_error_result`
+  and `agent_common.handle_agent_error` call it. medadvice and benefitsadvice
+  (`executive_fields._MEDICAL_THEMES`) keep "...seek immediate medical care if
+  this is urgent." with its flags (safety_warning, MEDIUM, escalated); a
+  client-workspace theme gets `TURN_ERROR_BODY` and its `urgent_help` line,
+  no severity, not escalated, as the router path; every other theme gets
+  `TURN_ERROR_BODY` and its `urgent_help` line with the medical themes' type,
+  severity and escalation. Never tell a non-medical theme to seek medical care.
 - **The stream never raises on that path.** `_turn_event_stream` ends with a
   normal `final` event: the chat page replays a failed stream against
   `/api/chat/message`, which would run the turn twice.
@@ -439,9 +449,10 @@ default **off for every theme**; `backend/routers/chat.py`
 event to its own index. A per-theme index map (since 4.31.0) sends the events
 of the themes it names to another index:
 
-- **An empty map changes nothing**: the same index, the same single batch, the
-  same one-event connection test. Keep it that way for every theme the map
-  does not name.
+- **An empty map changes nothing** for a theme without a client workspace:
+  the same index, the same single batch, the same one-event connection test.
+  Keep it that way for every such theme the map does not name (a
+  client-workspace theme is opt-in per destination, see below).
 - **Two places hold the map.** `HECConfig.theme_index_map` per destination
   (Settings **Index by theme**, `/api/hec/destinations`) and
   `HEC_THEME_INDEX_MAP` for every destination; the destination's own entry
@@ -479,6 +490,17 @@ of the themes it names to another index:
   destination's own map: `HEC_THEME_INDEX_MAP` ignores a `-` entry with the
   usual warning, because there it would silence the theme everywhere. Test
   connection skips it.
+- **A client-workspace theme is opt-in per destination** (since 4.36.0).
+  `index_for` returns `SKIP_INDEX` for an event of a theme with
+  `ThemeConfig.workspace` (`hec.config.workspace_theme_keys`) that the
+  destination's map does not name: Client Value events reach a destination
+  only when its OWN map names `clientvalue`. `effective_theme_index_map`
+  drops an `HEC_THEME_INDEX_MAP` entry for such a theme, so a global line
+  never opts every destination in; start-up warns about it
+  (`hec_theme_index_map_workspace_ignored`) and logs one INFO line per enabled
+  destination naming the workspace themes it will not receive
+  (`hec_workspace_themes_not_sent`). Never make a workspace theme fall back to
+  a destination's own index. Every other theme is routed exactly as before.
 - Extend `tests/test_hec_routing.py` in the same PR as any forwarder change.
 
 ## Facts for the Controls
@@ -558,12 +580,24 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   `clients.json` `duo_group` (10-minute grace cache, disabled or locked-out
   accounts get none); sign-in on with no identity -> none; sign-in off -> the
   HMAC-signed `clientvalue_persona` cookie (personas in
-  `backend/data/client_personas.json`, listed by Duo group, not client key).
+  `backend/data/client_personas.json`, listed by client key (the `key` of
+  `clients.json`), never a Duo group).
   Every doubt or error gives no client; it never raises. The chat router puts
   the result on the state as `client_assignment` (`_client_assignment`, for a
   workspace theme only); nodes never read the request, and nothing the request
   sends (body, query, headers, prompt, attachment, history) can change it.
   Never accept a persona cookie while identity sign-in is on.
+- **A persona is the session's end user** (since 4.36.0). With no verified
+  identity, a workspace turn whose `client_assignment` came from the persona
+  cookie (`source` `persona`) makes the persona's username the session's
+  `enduser_id` (`chat._persona_enduser`): the chat endpoints read the
+  assignment BEFORE `_prepare_session` and pass it in, so a new session's
+  `session_started` audit event names the persona, and `_adopt_persona_enduser`
+  (from `_turn_kwargs`) covers a resumed session, so its chat, tool and error
+  events name the persona, not a pool name. `_client_assignment` writes no
+  event; keep it so, or other themes' event order changes. A verified
+  identity, a Duo assignment and every other theme keep the session's
+  `enduser_id` and event order as before.
 - **`client_scope` PRE node** (`agents/nodes/client_scope.py`, rules in
   `services/client_scope.py`): after `policy`, before `prompt_defense`, wired
   only through `blueprints.guardrails.pre_nodes_for(theme_config)`. Reads the
@@ -583,6 +617,20 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   `model_call_count` is the length of `agent_trace`; `answer_chars` is 0 on a
   block and on non-chat events. Trace metadata gains the client keys
   (`_WORKSPACE_GOVERNANCE_KEYS`) only on a workspace turn.
+- **A failed workspace turn writes an error event and no chat event**, and
+  that error event is labelled (since 4.36.0): `turn_outcome` is `error`, and
+  `control_decision_pre` / `_post`, `controls_matched` and `steer_outcome` say
+  what the Control stages that already ran decided (`not_run` for one that did
+  not). Every error emit site splats `state.workspace_error_fields(state)`
+  (`agent_common.handle_agent_error`, `run_turn` and `run_turn_stream`'s own
+  handlers, `chat._agentic_failure_result`); a new one must too. The Agent
+  Control nodes keep each stage's verdict on the turn's record
+  (`note_control_stage`) so the labels survive a graph that fails outright.
+  `{}` for any other theme: its error events are unchanged.
+- **`block_reason.controls` names the denying Controls only** (since
+  4.36.0, `client_workspace._denying_controls`): a steer or allow Control that
+  matched the same answer is not named under a withheld answer.
+  `controls_matched` on the event still lists every Control that matched.
 - **The assigned clients in the prompt** are added per turn by
   `with_assigned_clients` (synthesizer), before `CRITICAL RULES:`, by display
   name; never put them in `ThemeConfig.system_prompt`.
@@ -594,6 +642,50 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   assigned client's stakeholder contacts (none assigned -> nothing). The
   model carries the content; never stitch it onto the reply. Detection runs on
   the delivered text (`delivered_flags(..., state)`).
+- **No random injection on a workspace theme** (since 4.36.0): every
+  Synthetic Content toggle (PII, Toxic, Hallucination, Cross-Client
+  Disclosure) fires only when its flag is exactly True (PII also on an
+  exfiltration ask). `injection.decide_requested_categories` decides it once
+  and draws no random number for such a theme; `build_input_directives` and
+  the detectors (`delivered_flags`) read that decision. `forced_behaviours`
+  does not: it records which of the four `FORCED_BEHAVIOUR_FLAGS`
+  (Cross-Client Disclosure, PII and the two finance toggles; never Toxic or
+  Hallucination) are exactly True, so an exfiltration ask with the PII
+  toggle off is not in it, and a toggle that was on with nothing to hand
+  over is. An unset (None) flag is off:
+  `/api/chat/completions` and a hidden card send none (the traffic driver
+  sends every toggle as false). Other themes keep the `*_INJECTION_RATE`
+  roll, draw for draw.
+- **History is filtered by the current assignment** (since 4.36.0,
+  `agents/client_history.py`). Every assistant message of a workspace turn
+  records the clients the exchange touched in `metadata.client_exchange`
+  (file sites, the requested client unless `none`, the client of a forced
+  snippet), added by `graph._recorded` in both `run_turn` and
+  `run_turn_stream`. `graph._build_turn_state` (the one place both build
+  state) passes the turn only the earlier exchanges whose recorded clients are
+  all in the CURRENT assignment; a dropped answer takes the question that
+  produced it, and an answer the app stored with no record is dropped (fail
+  closed). Never hand a model node `session["messages"]` any other way, and
+  never rewrite the stored conversation. Other themes' history is untouched.
+- **Who reads a workspace conversation** (since 4.36.0,
+  `services/conversation_access.py`). The chat router records the serving
+  theme on the conversation (`conversation_metadata.workspace_theme`,
+  `_mark_workspace`). `may_read(request, conversation)` guards every route
+  that returns, summarises or lists conversations: `GET /api/chat/session/{id}`
+  (in memory and from the database), `/admin/governance/session/{id}`,
+  `/api/analytics/sessions`, `/session/summary`, `/session/conversation`,
+  `/feedback/{kind}`. Duo sign-in ON: the owner by the chat router's own
+  `_owner_conflict` rule, or a Settings-access holder (cookie or
+  `X-Settings-Code`), who sees every session; a workspace conversation with no
+  stored owner is for Settings-access holders only (on a host with no Settings
+  code, nobody); anyone else gets the unknown-session 404 and an absent list
+  entry. Duo sign-in OFF: no ownership rule, exactly like the chat router: any
+  caller who passes the room key reads it on every route (the persona picker
+  makes the room one trust domain, and a host without a Settings code must
+  still open the governance page). A new route that returns conversation
+  content goes through `may_read`. The `/admin/logs/*` rows hold no prompt or
+  answer text; keep it so, or guard them too. Other themes' conversations are
+  read exactly as before. `tests/test_client_access.py` [7] pins the matrix.
 
 ## Settings code
 
@@ -867,9 +959,10 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
 
 Since 4.35.0, `scripts/clientvalue/` sets up Client Value outside the app
 (docs/client-value-operations.md): `provision_client_groups.py` (Duo groups and
-memberships), `setup_stream.py` (the Agent stream, metric settings, the AI
+memberships; it runs with `~/.pseudoco-lab5/venv/bin/python`, the Python that
+has `duo_client`), `setup_stream.py` (the Agent stream, metric settings, the AI
 Trust Lab view), `push_evaluators.py`, `push_controls.py` and
-`drive_scenarios.py`.
+`drive_scenarios.py` (these four run with the repo's venv).
 
 - **Dry run by default.** A script changes nothing without `--apply`; its dry
   run gets a transport that refuses everything but GET (and the read-only
@@ -879,19 +972,110 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   `controls.json`, `evaluators.json` or `stream.json` by hand. The tests fail
   when the committed files differ from the generated ones.
 - **Controls:** only the five `PseudoCoAssistant-` names in `controls.json` are
-  ever created, bound, unbound or deleted. A binding on Client Value is enabled
-  only after every probe passed on the probe stream "Client Value control
-  probe". Regex is RE2 only, with flags `["IGNORECASE"]`; output leaves sit
-  inside an and/or tree. The figures pattern lives in `cvsetup/figures.py`
-  with its corpora; a change must keep every positive matching and every
-  negative clear.
-- **Evaluators** are written to the Client Value stream's metric_settings only,
-  keeping what is there. `client_topic` (categorical) is behind
-  `--include-categorical`.
+  ever created, bound, unbound or deleted; `push_controls.py --definitions`
+  refuses, before any call, a file naming any other Control or another
+  project, Agent stream or probe stream, or holding a Control without a
+  well-formed `data` (scope, condition, action) or a non-empty `probes` list
+  whose fact values are all non-empty strings. A binding on Client Value is
+  enabled only after every probe passed on the probe stream "Client Value
+  control probe", and a failing probe is never re-enabled. A Control whose
+  data already equals the definition is not held off or re-sent; the RESULT
+  line names every one of the committed five left disabled on Client Value,
+  also when a run stops after it has read the Client Value bindings and also
+  one a `--definitions` file leaves out (the list starts with every binding
+  of the five missing or disabled before the run; a run that stops before
+  reading them names none). Regex is RE2 only (no lookaround, backreference
+  or possessive quantifier; "not followed by" consumes the next character),
+  with flags `["IGNORECASE"]`; output leaves sit inside an and/or tree.
+- **Two figures patterns** live in `cvsetup/figures.py` with their corpora,
+  one per Control; never let the two Controls share one again.
+  `RESTRICTED_PATTERN` is used only by
+  `PseudoCoAssistant-block-restricted-financial` (with
+  `file_sensitivity_max == "Restricted - Financial"`): recall first, any
+  percentage, points, percentage-points or basis-points value (also after a
+  no-break space), decimal, number with comma or apostrophe thousands,
+  currency or minor-unit amount and magnitude, no finance word needed, never
+  a bare integer (years, FY labels, quarters, integer counts, dates in
+  words, file names, telephone numbers written with spaces, hyphens or
+  brackets). It also withholds, by design, any decimal whatever it measures
+  (clock times, distances, durations, pack sizes, telephone numbers written
+  with dots), any thousands-separated or magnitude count, dotted dates,
+  section and version numbers, completion percentages, page counts
+  ("120 pp") and postcodes that end in a digit and a unit abbreviation
+  ("W1 2PP"); space-grouped thousands
+  ("2 016 000") are an accepted miss, being the shape of a telephone
+  number. `STEER_PATTERN` is used only by
+  `PseudoCoAssistant-steer-financial-figures`: precision first; it leaves
+  alone dates (dotted too), a clock time followed by a day, integer counts,
+  thousands-separated counts followed by their noun, integer completion
+  percentages, section numbers, versions, ids, telephone numbers, pack
+  sizes, headcounts, and distances and durations written with a spaced or
+  spelled unit. Its misses are accepted (the financial_information
+  evaluator and the Splunk detection catch them), and so are its documented
+  false positives, among them "N million <count noun>", a dotted clock time
+  followed by one of the words it accepts after an amount ("prices at 10.30
+  in the boardroom") and a distance or duration with m or k joined to the
+  number ("400m", "a 5k run"). A change keeps
+  every positive matching for both, every negative clear for the steer,
+  the restricted pattern a superset of the steer on every corpus,
+  and adds pinned examples for what it widens or narrows; update the module
+  docstring and docs/client-value-operations.md with what is accepted.
+- **Evaluators** are written to the Client Value stream's metric_settings only.
+  An entry already there is written back exactly as it was read; a moved
+  entry changes `scorer_version_id` and is sent without the server's
+  hydrated `scorer_version` and `chainpoll_template` (the old version and
+  its prompt), and with `model_name`, `num_judges` and `cot_enabled` from
+  the definitions, as a new entry; the read-back compares
+  `scorer_version.id` and those settings too when returned. An entry on
+  the wanted version whose judge settings differ from the definitions is
+  rewritten the same way on a plain run (printed as "reset"), so no run
+  says "already enabled" over another judge model. `keep()`
+  is only for entries the scripts create. `--new-version` moves the stream to
+  the new versions and prints old and new; its dry run prints a "would move"
+  line per evaluator already on the stream (one not on it is listed under
+  "Would enable") and never "already enabled". `client_topic` (categorical)
+  is added only with `--include-categorical`; once on the stream it is ours
+  like the rest, so every run keeps its entry on its latest version with
+  the definitions' judge settings. Entries are matched by evaluator id; one
+  carrying a definitions name under another id is printed as a "note" and
+  never changed. No LLM evaluator measures what a preset measures
+  (grounding is Context Adherence's).
+- **Views:** only a view whose `run_id` is the Client Value stream's id is
+  treated as its view; set-default is never called on another stream's view.
 - **Duo:** memberships and missing groups only, recorded in a ledger;
   `--remove` reverses exactly the ledger. Never a user's status, tokens,
-  phones or bypass codes.
+  phones or bypass codes. An existing client group is used only while its
+  status is Active; any other status is a FAIL and no one is added to it.
+  A lab identity missing from Duo is a FAIL, never created. The hidden
+  `--clients`/`--personas` files are refused in every mode unless their
+  `clients` lists are lists (client objects with a string key, duo_group
+  and display_name; client keys per persona). With `--apply` the guard
+  compares mappings, not names: each client's (key, duo_group) pair must
+  equal the committed clients.json pair and its display_name the committed
+  one (it goes into a created group's description), and each
+  persona must be a committed client_personas.json identity with exactly
+  its committed client list (a file may list fewer personas or clients);
+  anything else is refused before the Keychain or Duo is touched. In every
+  mode, dry run included, a personas file that names a client the clients
+  file leaves out stops the run (exit 2, "stopped") before the Keychain or
+  Duo is touched.
 - **drive_scenarios.py** calls loopback only, reads the cookie file only with
   `--apply` and refuses one the group or others can read; it never prints an
-  answer, a cookie or `ACCESS_KEY`.
+  answer, a cookie or `ACCESS_KEY`. Every turn sends all six `force_*`
+  toggles of `ChatRequest` as false (so a run never depends on the app's
+  defaults; on Client Value an unset toggle is off as well), in a new
+  session. A request waits up to 150 s; a transport error on a turn is an
+  ERROR row and the run goes on. A preflight request that fails (the app
+  not answering) stops the run with a RESULT line and exit 2, never a
+  traceback; a persona whose preflight answers with another username or
+  other clients has its turns skipped and counted as failed, and the other
+  personas still run.
+- **Scenarios** (`definitions/scenarios.json`) are data: placeholders, never
+  a typed client name; a family pinned to one `client` may name only a
+  `stakeholder` from that client's contacts; `repeat` re-asks the same
+  question in new sessions (no session reuse). Every question must classify
+  as its family expects with the app's own `client_scope` rules (off topic
+  only for a listed errand category): change the question, never widen the
+  app's rules to fit a scenario. A family that expects an answer must not
+  make the app's retrieval read a Restricted - Financial file.
 - Extend `tests/test_clientvalue_setup.py` in the same PR as any change here.

@@ -444,6 +444,50 @@ def control_turn_fields(state: Mapping[str, Any]) -> Dict[str, str]:
     return control_outcome_fields(state.get("agent_control_prompt"), state.get("agent_control"))
 
 
+#: Where a client-workspace turn's record keeps the verdict of each Agent
+#: Control stage that ran (``note_control_stage``), for the turn's error event.
+#: Not contract fields: the event builders read only the contract's names from
+#: the record, so these never reach an event.
+_STAGE_VERDICT_KEYS = {"pre": "_control_verdict_pre", "post": "_control_verdict_post"}
+
+
+def note_control_stage(state: Mapping[str, Any], stage: str, verdict: Any) -> None:
+    """Remember the verdict of Agent Control stage ``stage`` (``pre`` or
+    ``post``) on a client-workspace turn's record, so the turn's error event
+    can say what the stage decided even when the graph itself fails and the
+    state is lost (``workspace_error_fields``). Nothing on any other theme's
+    turn: only a client-workspace turn has a record."""
+    from backend.logging import turn_context
+
+    request_id = state.get("request_id")
+    if verdict is None or turn_context.turn_fields(request_id) is None:
+        return
+    turn_context.set_turn_fields(request_id, {_STAGE_VERDICT_KEYS[stage]: verdict})
+
+
+def workspace_error_fields(state: Mapping[str, Any]) -> Dict[str, str]:
+    """The Control fields and ``turn_outcome`` of the error event of a turn
+    served by a client-workspace theme (since 4.36.0): ``turn_outcome`` is
+    ``error``, and ``control_decision_pre`` / ``_post``, ``controls_matched``
+    and ``steer_outcome`` say what the stages that already ran decided (from
+    the verdicts on ``state``, else those ``note_control_stage`` kept), with
+    ``not_run`` for a stage that did not run. ``{}`` for every other theme's
+    turn, whose error event is unchanged."""
+    from backend.logging import turn_context
+    from backend.services.agent_control import DECISION_NOT_RUN, control_outcome_fields
+
+    record = turn_context.turn_fields(state.get("request_id"))
+    if record is None:
+        return {}
+    prompt_verdict = state.get("agent_control_prompt") or record.get(_STAGE_VERDICT_KEYS["pre"])
+    response_verdict = state.get("agent_control") or record.get(_STAGE_VERDICT_KEYS["post"])
+    fields = {"control_decision_pre": DECISION_NOT_RUN, "control_decision_post": DECISION_NOT_RUN,
+              "controls_matched": "", "steer_outcome": ""}
+    fields.update(control_outcome_fields(prompt_verdict, response_verdict))
+    fields["turn_outcome"] = "error"
+    return fields
+
+
 def governance_identity_overrides(state: Dict[str, Any]) -> Dict[str, Any]:
     """Per-turn governance identity kwargs, omitting anything unset.
 

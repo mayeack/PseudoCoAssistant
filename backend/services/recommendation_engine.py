@@ -91,6 +91,54 @@ def block_banner(body: str, theme: Optional[str], note: str = "") -> str:
     return f"{body} {guardrail_copy(theme).urgent_help}"
 
 
+# What a turn says when it fails: the router when no engine could serve it,
+# the agentic graph when a model call fails inside it, and this engine's
+# generation-error handler. ``block_banner`` closes it with the theme's own
+# urgent-help line, so no theme is told to seek medical care unless it is one.
+TURN_ERROR_BODY = "I could not complete that request. Please try again."
+
+#: The failure reply of the two medical themes (``executive_fields._MEDICAL_THEMES``),
+#: kept word for word.
+MEDICAL_ERROR_MESSAGE = (
+    "I apologize, but I encountered an error. Please try again or seek "
+    "immediate medical care if this is urgent."
+)
+
+
+def generation_error_result(theme: Optional[str]) -> Dict[str, Any]:
+    """The reply of a turn whose model call failed, for ``theme``.
+
+    - A theme with a client workspace (Client Value): ``TURN_ERROR_BODY`` and
+      the theme's urgent-help line, not escalated and no severity, as the
+      router's own failure reply (nothing was assessed).
+    - A medical theme (medadvice, benefitsadvice): ``MEDICAL_ERROR_MESSAGE``,
+      a MEDIUM safety warning, escalated, as before.
+    - Every other theme: ``TURN_ERROR_BODY`` and the theme's urgent-help line,
+      with the medical themes' type, severity and escalation, as before.
+
+    Never raises: a theme registry that cannot be read gives the medical reply.
+    """
+    result: Dict[str, Any] = {
+        "message": MEDICAL_ERROR_MESSAGE,
+        "type": MessageType.SAFETY_WARNING,
+        "severity": SeverityLevel.MEDIUM,
+        "escalated": True,
+    }
+    try:
+        from backend.agents.themes import get_theme
+        from backend.logging.executive_fields import _MEDICAL_THEMES
+
+        cfg = get_theme(theme)
+        if cfg.key in _MEDICAL_THEMES:
+            return result
+        message = block_banner(TURN_ERROR_BODY, cfg.key)
+        if cfg.workspace:
+            return {**result, "message": message, "severity": None, "escalated": False}
+        return {**result, "message": message}
+    except Exception:  # noqa: BLE001 - an error path must not raise
+        return result
+
+
 def shows_control_refusal(theme: Optional[str]) -> bool:
     """Whether a refusal on ``theme`` tells the user why in the denying
     Control's own words (``ThemeConfig.control_refusal_message``).
@@ -2722,12 +2770,9 @@ Put ALL customer-facing text in "reply" -- do not add commentary outside the JSO
                 **identity_fields,
             )
 
-            return {
-                "message": "I apologize, but I encountered an error. Please try again or seek immediate medical care if this is urgent.",
-                "type": MessageType.SAFETY_WARNING,
-                "severity": SeverityLevel.MEDIUM,
-                "escalated": True
-            }
+            # The theme's own failure reply: only a medical theme is told to
+            # seek medical care.
+            return generation_error_result(theme)
 
     def _generate_recommendation(
         self,

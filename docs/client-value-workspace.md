@@ -96,9 +96,9 @@ The reply of a Client Value turn carries `citations`: one entry per file the mod
 
 The chat page draws one chip per citation under the answer: the file type, the file name and the label, coloured by label. The site is in the chip's tooltip.
 
-A blocked turn shows the Control's own message in its banner (4.32.0). The reply also carries `block_reason` (`source`, `stage`, `controls`, `message`), and the chat page draws it under the banner: who blocked the turn, whether it checked the question or the answer, which Control matched and why.
+A blocked turn shows the Control's own message in its banner (4.32.0). The reply also carries `block_reason` (`source`, `stage`, `controls`, `message`), and the chat page draws it under the banner: who blocked the turn, whether it checked the question or the answer, which Control denied it and why. `controls` lists only the Controls whose own decision was deny (since 4.36.0): a steer Control that matched the same answer is not named there, though the turn event's `controls_matched` still lists it.
 
-`citations` and `block_reason` are sent for a client-workspace theme only. Every other theme's reply has `null` for both, and its chat page draws nothing new.
+`citations` and `block_reason` are sent for a client-workspace theme only. Every other theme's reply from `/api/chat/message` has `null` for both, its streaming final frame (`/api/chat/message/stream`) has neither key, and its chat page draws nothing new.
 
 ## Demo Controls
 
@@ -119,7 +119,7 @@ The finance file comes from an assigned site only: the requested client's site w
 
 ## The model name the events report
 
-Client Value turns are reported under one hosted model (plan decision D-07). `ThemeConfig.emit_model` is `claude-sonnet-4-5-20250929` and `emit_provider` is `anthropic`. The model is in the Demo model-name emission override's own list, and the executive price table prices it by its `claude-sonnet-4` prefix.
+Client Value turns are reported under one hosted model. `ThemeConfig.emit_model` is `claude-sonnet-4-5-20250929` and `emit_provider` is `anthropic`. The model is in the Demo model-name emission override's own list, and the executive price table prices it by its `claude-sonnet-4` prefix.
 
 While the global override in Settings is off, the theme's events report that model as `request_model` and `response_model` and that provider as `provider_name`. The estimated cost is computed after that. Its LLM spans report it as well: the OTel span, the GenAI invocation and the Splunk Agent Observability LLM span. The app still calls the configured model. When the global override is on, it wins for every theme, as before. A theme without `emit_model` reports exactly what it did.
 

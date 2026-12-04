@@ -55,7 +55,7 @@ from backend.agents.nodes.attachment import (
 from backend.agents.nodes.compliance import display_text
 from backend.agents.nodes.injection import delivered_flags
 from backend.agents.nodes.shared import content_engine
-from backend.agents.state import governance_identity_overrides
+from backend.agents.state import governance_identity_overrides, note_control_stage
 from backend.agents.token_usage import TokenTally, governance_usage_data
 from backend.config import settings
 from backend.services.agent_control import ControlVerdict, agent_control_client
@@ -189,6 +189,8 @@ def agent_control_prompt_node(state: Dict[str, Any]) -> Dict[str, Any]:
             theme=state.get("theme"),
             **_control_context(state),
         )
+        # A client-workspace turn keeps the verdict for its error event.
+        note_control_stage(state, "pre", verdict)
         if not verdict.should_block:
             # Non-blocking verdicts (clean, steer, observe, or a fail-open
             # error) still travel to the governance event via agent_control_prompt.
@@ -346,6 +348,7 @@ def agent_control_node(state: Dict[str, Any]) -> Dict[str, Any]:
                 # A steer control with no steering context has nothing to apply.
                 verdict.steer = {"attempts": 0, "outcome": "no_guidance",
                                  "recheck_controls": [], "recheck_decisions": []}
+        note_control_stage(state, "post", verdict)
         if not verdict.should_block:
             # Non-blocking verdicts (clean, steer, observe, or a fail-open
             # error) still travel to the governance event via agent_control.

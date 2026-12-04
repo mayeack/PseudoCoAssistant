@@ -92,6 +92,22 @@ def console():
     return engine.Console(HOME, python=sys.executable, worktree=WORKTREE)
 
 
+def index_statuses(path):
+    """Each run's statuses in index.jsonl, in the order they were written."""
+    out = {}
+    for line in path.read_text().splitlines() if path.is_file() else []:
+        row = json.loads(line)
+        out.setdefault(row.get("id"), []).append(row.get("status"))
+    return out
+
+
+def index_settled(path):
+    """Every run in the index has its end row. A run's status is published
+    before its end row is appended (engine._pump, and _stop for a stopped
+    run), so a check that reads the file waits on the file, not the status."""
+    return all(statuses[-1] != "running" for statuses in index_statuses(path).values())
+
+
 # ------------------------------------------------------------------- the guard
 print("Guard: the page's own Origin only")
 check("Origin: none (a same-origin GET) is fine", guard.origin_ok(None, "localhost:8001") and guard.origin_ok("", "x"))
@@ -175,6 +191,7 @@ check("a tool is told where the workshop-code state is", "WORKSHOP_CODE_STATE" i
 _log = HOME / "console" / "runs" / f"{run.id}.log"
 check("the run log is private", _log.is_file() and stat.S_IMODE(_log.stat().st_mode) == 0o600)
 _index = HOME / "console" / "runs" / "index.jsonl"
+wait_for(lambda: index_statuses(_index).get(run.id) == ["running", "ok"])
 check("the index is private and has the start and the end",
       stat.S_IMODE(_index.stat().st_mode) == 0o600 and [json.loads(x)["status"] for x in _index.read_text().splitlines()] == ["running", "ok"])
 check("history lists it", c.history()[0]["id"] == run.id and c.history()[0]["status"] == "ok")
@@ -214,6 +231,7 @@ def in_runs(needle):
     return any(needle in p.read_text(errors="replace") for p in RUNS.iterdir() if p.is_file())
 
 
+wait_for(lambda: index_settled(_index))
 _before = len(_index.read_text().splitlines())
 got = c.issue_passcode("pat.fake")
 check("a passcode is issued for a roster identity", got == {"user": "pat.fake", "name": "Pat Fake", "counter": 1, "code": fakes.PASSCODE})
@@ -420,6 +438,7 @@ _cap, _root = _Capture(), logging.getLogger()
 _level = _root.level
 _root.addHandler(_cap)
 _root.setLevel(logging.DEBUG)
+wait_for(lambda: index_settled(_index) and index_statuses(_index).get(slow_id, [""])[-1] == "stopped")
 _rows = len(_index.read_text().splitlines())
 issued = post("/passcode", {"user": "pat.fake"})
 check("POST /passcode answers with the code", issued.status_code == 200 and issued.json()["code"] == fakes.PASSCODE
