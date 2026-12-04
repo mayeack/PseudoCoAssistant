@@ -989,6 +989,13 @@ def _llm_input(log_data: Dict[str, Any], inp: str) -> Any:
 # converter/span_converter.py) and drops the span's own name, so the model
 # field is what tells a step that called no model from a model call. The step
 # stays an LLM step: the stream's evaluators and the TA read LLM steps only.
+#: The agent_trace roles whose LLM step takes the client files: the one model
+#: call that was given them (the synthesizer, which is also the single agent of
+#: a single-agent turn) and the app's own correction of that answer. A
+#: coordinator, a specialist, a scheduling call and a steer rewrite were given
+#: no file, so their steps keep the conversation: the trace never says a model
+#: read a file it did not get.
+_FILES_ROLES = frozenset({"synthesizer", "correction"})
 #: What the LLM span of a turn the input Control refused names in place of a model.
 _REFUSAL_MODEL = "no-model-input-refusal"
 #: What the LLM span of an app-made correction names in place of a model.
@@ -1000,9 +1007,10 @@ def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any]
     """Rebuild the multi-agent turn as nested spans under the current workflow:
     one agent span per coordinator / specialist / synthesizer call, each wrapping
     one LLM span with that agent's real token usage, back-dated sequentially by
-    ``duration_ms`` so the waterfall shows the real turn timeline. The LLM spans
-    take ``llm_inp`` (the client files and the conversation, see _llm_input)
-    when given; the agent spans keep ``inp``."""
+    ``duration_ms`` so the waterfall shows the real turn timeline. The LLM span
+    of a call that was given the client files (see _FILES_ROLES) takes
+    ``llm_inp`` (the files and the conversation, see _llm_input) when given;
+    every other LLM span, and every agent span, keeps ``inp``."""
     cursor = turn_start
     for rec in agent_trace:
         agent_out = rec.get("output_text") or "(empty)"
@@ -1021,7 +1029,8 @@ def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any]
             span_model = _CORRECTION_MODEL
         lg.add_agent_span(input=inp, output=agent_out, name=name, agent_type=_agent_type(rec.get("role")),
                           metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
-        lg.add_llm_span(input=llm_inp or inp, output=agent_out, model=span_model, name=name,
+        step_inp = llm_inp if llm_inp is not None and rec.get("role") in _FILES_ROLES else inp
+        lg.add_llm_span(input=step_inp, output=agent_out, model=span_model, name=name,
                         num_input_tokens=rec.get("input_tokens"), num_output_tokens=rec.get("output_tokens"),
                         metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         lg.conclude(output=agent_out, duration_ns=dur_ns)      # pop the agent span

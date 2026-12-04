@@ -1004,6 +1004,23 @@ check("a correction step has the same context as the chat step",
       len(_llm_spans) == 2 and isinstance(_llm_spans[0]["input"], list)
       and _llm_spans[1]["model"] == ao._CORRECTION_MODEL and _llm_spans[1]["input"] == _llm_spans[0]["input"],
       str([k["input"] for k in _llm_spans])[:300])
+# Only the synthesizer is given the files (docs/client-value-workspace.md). In Multi-Agent Mode the
+# coordinator and the specialists get the conversation alone, and so does a steer rewrite, which is
+# handed the draft and the guidance. Their steps must not say they read a file.
+_synth = next(r for r in chat["agent_trace"] if r.get("role") == "synthesizer")
+_multi = dict(chat, agent_trace=[
+    dict(_synth, name="clientvalue_coordinator", role="coordinator", output_text="route: finance"),
+    dict(_synth, name="clientvalue_finance_specialist", role="specialist", output_text="finding"),
+    _synth,
+    dict(_synth, name="clientvalue_agent_control_steer_agent", role="steer", output_text="rewritten"),
+])
+_r = {k["name"]: k["input"] for k in _llm_of(_multi)}
+check("Multi-Agent Mode and a steer rewrite: only the synthesizer's LLM step carries the client files",
+      len(_r) == 4 and isinstance(_r[_synth["name"]], list)
+      and all(isinstance(i, str) for n, i in _r.items() if n != _synth["name"]),
+      str({n: type(i).__name__ for n, i in _r.items()}))
+check("every role that takes the files is one the app records",
+      ao._FILES_ROLES == {"synthesizer", "correction"})
 _r = _llm_of(_refused_chat)
 check("a refused turn's LLM input is the question string", len(_r) == 1 and isinstance(_r[0]["input"], str))
 _search_only = dict(chat, sharepoint_calls={**chat["sharepoint_calls"], "calls": [

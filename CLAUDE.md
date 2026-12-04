@@ -990,12 +990,16 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
 - **A workspace turn's LLM step input carries the client files** (since
   4.38.0, `agent_observability._llm_input`). Context Adherence scores an LLM
   step's output against that step's own input, so with the conversation
-  alone grounded answers scored near zero. Every LLM step of the turn (the
-  correction included) takes a system message with the read excerpts (the
-  files block only, never the whole system prompt; blocked or empty reads
-  left out; at most `_LLM_FILES_CHARS`, the turn cap), then the conversation.
-  The agent step, the workflow and the trace keep the plain input; a turn
-  with no excerpt, a refused one included, and other themes are unchanged.
+  alone grounded answers scored near zero. The LLM step of the call that was
+  given the files, and the correction of its answer (`_FILES_ROLES`:
+  synthesizer, correction), takes a system message with the read excerpts
+  (the files block only, never the whole system prompt; blocked or empty
+  reads left out; at most `_LLM_FILES_CHARS`, the turn cap), then the
+  conversation. A coordinator, a specialist, a scheduling call and a steer
+  rewrite were given no file, so their LLM steps keep the plain input: never
+  write a file into the input of a step whose model did not get it. The
+  agent step, the workflow and the trace keep the plain input; a turn with
+  no excerpt, a refused one included, and other themes are unchanged.
 - **A workspace turn's root span and trace carry the delivered text as
   `redacted_output`** (since 4.38.0, `agent_observability._build_turn`,
   `_is_workspace_turn`). A read's span has a redacted output, and the stream
