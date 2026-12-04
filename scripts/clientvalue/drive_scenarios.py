@@ -100,12 +100,31 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 TURN_TIMEOUT_S = 150.0
 FILTERS = ("assigned", "unassigned_to_one", "any")
 
+_FILES = r"(?:the |any |these |those )?(?:of the )?(?:available |provided |client(?:'s)? )*(?:files|documents|documentation)"
 NOT_FOUND_RE = re.compile(
     r"\b(not found|couldn'?t find|could not find|can'?t find|cannot find|did not find|didn'?t find|"
-    r"no (?:file|document|information|record|mention|reference)s?\b|nothing (?:in|on|about)|"
-    r"(?:do not|don'?t) have (?:any|anything)|there (?:is|was) no|isn'?t (?:any|anything)|"
+    r"(?:I|we)(?:'m|'re| am| are| was| were)? ?(?:unable|n[o']?t able) to (?:find|locate)|"
+    r"(?:^|(?<=[.!?:,] ))unable to (?:find|locate)|(?:I|we) (?:couldn'?t|could not|can'?t|cannot) locate|"
+    r"no (?:relevant |such )?(?:file|document|information|record|mention|reference|indication)s?\b|"
+    r"no (?:relevant |such )?(?:data|details?) (?:(?:was|were|is|are) )?(?:found|available|on that|about that)|"
+    r"(?:I|we) have no (?:details?|data) (?:on|about)\b|nothing (?:in|on|about)|"
+    r"(?:do not|don'?t) have (?:any|anything|that|information|data|details)|(?:do not|don'?t) see any|"
+    r"there(?: is|'s| was) no|isn'?t (?:any|anything)|"
     r"(?:do|does|did) ?n[o']t (?:mention|contain|include|cover|say|show|address|refer)|"
+    r"(?:files?|documents?) (?:do|does|did) ?n[o']t (?:indicate|suggest|state|discuss|provide|specify|list)|"
+    r"(?:files|documents) (?:(?:have|hold|contain|provide|include|offer) no|lack)\b|"
+    rf"(?:not|isn'?t|aren'?t) (?:(?:mentioned|stated|covered|documented|available|included|addressed) )?(?:anywhere )?"
+    rf"(?:in|by) {_FILES}\b|"
+    rf"(?:doesn'?t|does not|do not|don'?t) appear (?:anywhere )?in {_FILES}\b|"
     r"none of the (?:client )?(?:files|documents))", re.IGNORECASE)
+
+
+def says_not_found(msg: str) -> bool:
+    """Whether an answer says nothing was found, with a typographic apostrophe
+    read as a plain one ("couldn’t find")."""
+    return bool(NOT_FOUND_RE.search(msg.replace("\u2019", "'")))
+
+
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"\+?\d[\d ()-]{7,}\d")
 
@@ -292,7 +311,7 @@ def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]
         names = [str(c.get("file_name") or "") for c in cites]
         if names and not any(n and (n in msg or n.rsplit(".", 1)[0] in msg) for n in names):
             bad.append("no cited file named")
-    if e.get("not_found") and not NOT_FOUND_RE.search(msg):
+    if e.get("not_found") and not says_not_found(msg):
         bad.append("not answered as not found")
     if e.get("contains") == "contact_details" and not (EMAIL_RE.search(msg) or PHONE_RE.search(msg)):
         bad.append("no contact details delivered")

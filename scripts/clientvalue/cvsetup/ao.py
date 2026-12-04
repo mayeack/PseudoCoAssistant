@@ -52,6 +52,7 @@ class AO:
         self._token = token
         self._project_id: Optional[str] = None
         self.calls: List[str] = []   # "METHOD path" of every request, for the summary
+        self.last_status: Optional[int] = None   # HTTP status of the latest answer
 
     # ------------------------------------------------------------------ plumbing
     def _call(self, method: str, prefix: str, path: str, *, params=None, json=None,
@@ -63,6 +64,7 @@ class AO:
         url = f"{self.base}{prefix}{path}"
         self.calls.append(f"{method} {prefix}{path}")
         resp = self.t.request(method, url, params=params, json=json, headers=headers)
+        self.last_status = resp.status
         if resp.status not in ok:
             raise SetupError(f"{method} {prefix}{path}: HTTP {resp.status} {error_detail(resp.body, self.redactor)}".rstrip())
         return resp.body
@@ -115,6 +117,26 @@ class AO:
 
     def patch_metric_settings(self, pid: str, sid: str, body: Dict[str, Any]) -> Any:
         return self.api("PATCH", f"/projects/{pid}/log_streams/{sid}/metric_settings", json=body)
+
+    # ------------------------------------------------------------------ Signals configuration
+    def signals_configuration(self, pid: str, sid: str) -> Optional[Dict[str, Any]]:
+        """The stream's Signals configuration (the "data" object), or None when
+        the stream has none yet (answered 404). Any other answer without that
+        object stops the run: writing over a configuration that could not be
+        read would lose its model and integration."""
+        path = f"/v2/projects/{pid}/runs/{sid}/signals/configuration"
+        body = self.api("GET", path, ok=(200, 404))
+        if self.last_status == 404:
+            return None
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict):
+            raise SetupError(f"GET /ao/api{path}: HTTP {self.last_status} without a configuration object")
+        return data
+
+    def put_signals_configuration(self, pid: str, sid: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Create or replace the stream's Signals configuration. Never starts a scan."""
+        out = self.api("PUT", f"/v2/projects/{pid}/runs/{sid}/signals/configuration", json=body) or {}
+        return (out.get("data") or {}) if isinstance(out, dict) else {}
 
     # ------------------------------------------------------------------ views
     def views(self, pid: str, stream_id: str) -> List[Dict[str, Any]]:

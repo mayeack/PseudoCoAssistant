@@ -9,7 +9,7 @@ Run each script first without `--apply`, read the output, then run it again with
 | Step | Script | What `--apply` does |
 |---|---|---|
 | 1 | `provision_client_groups.py` | Creates one Duo group per client and adds each lab identity to its clients' groups. |
-| 2 | `setup_stream.py` | Finds or creates the Agent stream "Client Value" in "PseudoCo Assistant", scores every trace and copies the "AI Trust Lab" view. |
+| 2 | `setup_stream.py` | Finds or creates the Agent stream "Client Value" in "PseudoCo Assistant", scores every trace, copies the "AI Trust Lab" view and writes the Signals configuration. |
 | 3 | `push_evaluators.py` | Creates the LLM evaluators and enables them and the SLM presets on the Client Value stream. |
 | 4 | `push_controls.py` | Creates the five Controls, probes them, and enables each binding whose probes all pass. |
 | 5 | `drive_scenarios.py` | Sends persona-tied turns to this host's app and checks each one. |
@@ -59,9 +59,17 @@ This script does four things:
 1. Finds or creates the stream.
 2. Sets `segment_filters` to `[]` and keeps any evaluators already on the stream, each written back exactly as it was read.
 3. Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default. Only a view on the Client Value stream counts. A copy that comes back on another stream is a FAIL, and no other stream's view is ever made the default.
-4. Prints the Signals configuration for a human to paste.
+4. Writes the Signals configuration: the three groups to look for and what to ignore, on demand, with no schedule.
 
-It never writes the Signals configuration and never starts a Signals scan.
+For step 4 the script reads the stream's Signals configuration first:
+
+- If it already has the same text, on demand and with no schedule, the line is `ok`.
+- If it differs, `--apply` replaces it and keeps the model and integration it already has. The line names the model, for example `set        Signals configuration: model '...', on demand, no schedule`. A dry run prints `would set`.
+- If the stream has none yet, a new one needs the tenant's model and integration, which are not in the repo. Give them with `--signals-model` and `--signals-integration-id`. Without both, the script writes nothing, prints a `not written` line naming the two options, and prints the text to paste. The run still ends with exit 0.
+
+Without a token, the dry run also prints the text to paste.
+
+It never starts, schedules or lists a Signals scan. A scan of this stream is a human's decision.
 
 ### push_evaluators.py
 
@@ -205,7 +213,8 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 - Adding `jo.kim` to Duo, and fixing in Duo any client group that is not Active.
 - Signing each persona in (Duo, or the persona picker) and saving the cookies to the cookie file.
 - Adding the Splunk Agent Observability token and the Duo Provisioner keys to the Keychain.
-- Pasting the Signals configuration, and deciding whether to start a Signals scan.
+- Giving `setup_stream.py` the model and integration for a stream that has no Signals configuration yet, or pasting the printed text.
+- Deciding whether to start a Signals scan.
 - Reading each dry run before running `--apply`.
 
 ## Tests
@@ -223,4 +232,6 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 - An existing Duo group that is not Active gets no member.
 - Every scenario question classifies as its family expects with the app's own rules, and the app's retrieval reads no Restricted - Financial file for a family that expects an answer.
 - A timed-out turn is an ERROR row, and an app that is not running stops the run in preflight.
+- The Signals configuration is left alone when it is the same (same text, on demand, no schedule saved), replaced with its model, integration and notification severities kept and any saved schedule cleared when it differs, and written for a stream that has none only when both options are given. A failed read or write stops the run, and so does a read that answers without a configuration. No scan endpoint is ever called.
+- A gap answer reads as not found when it says nothing was found or could be located, that there is no file, record or mention, that the assistant has no information on it, or that the files or documents do not cover, state or list it. What one named file leaves out ("the pricing memo doesn't state a discount above 8%"), what a human did not do, and what the client's own records or a third party lack are facts, and do not read as not found.
 - No secret reaches stdout or a run log.
