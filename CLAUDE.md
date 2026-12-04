@@ -992,10 +992,12 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   step's output against that step's own input, so with the conversation
   alone grounded answers scored near zero. The LLM step of the call that was
   given the files, and the correction of its answer (`_FILES_ROLES`:
-  synthesizer, correction), takes a system message with the read excerpts
-  (the files block only, never the whole system prompt; blocked or empty
-  reads left out; at most `_LLM_FILES_CHARS`, the turn cap), then the
-  conversation. A coordinator, a specialist, a scheduling call and a steer
+  synthesizer, correction), takes a system message with the files block the
+  model was given: the read excerpts and, on a brief, the site listing, each
+  under the header the model saw (the site by its title, resolved from the
+  pack, so the chat event needs no new field); never the whole system
+  prompt; blocked or empty calls left out; at most `_LLM_FILES_CHARS`, the
+  turn cap. Then the conversation. A coordinator, a specialist, a scheduling call and a steer
   rewrite were given no file, so their LLM steps keep the plain input: never
   write a file into the input of a step whose model did not get it. The
   agent step, the workflow and the trace keep the plain input; a turn with

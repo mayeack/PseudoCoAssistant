@@ -1021,6 +1021,24 @@ check("Multi-Agent Mode and a steer rewrite: only the synthesizer's LLM step car
       str({n: type(i).__name__ for n, i in _r.items()}))
 check("every role that takes the files is one the app records",
       ao._FILES_ROLES == {"synthesizer", "correction"})
+# The step's files block is the one the model was given: the same headers, so a site by its title
+# and not its key, and on a client brief the site listing as well, in call order.
+_bres, _brief, _btools = run(f"Brief me on {NA}")
+_sys = sysprompt()
+_in = _llm_of(_brief)[0]["input"]
+_heads = [l for l in _in[0]["content"].splitlines() if l.startswith(("[File: ", "[Site listing: "))]
+_given = [c for c in _brief["sharepoint_calls"]["calls"]
+          if c.get("content") and c["tool_name"] in ao._SHAREPOINT_READS + (ao._SHAREPOINT_LISTING,)]
+check("the step's file headers are the ones the model was given, each site by its title",
+      len(_heads) >= 2 and all(h in _sys for h in _heads) and not any(h.endswith(f"Site: {A}]") for h in _heads),
+      str(_heads))
+check("a client brief: the site listing the model was given is in the step's input, in call order",
+      _heads and _heads[0].startswith("[Site listing: ") and len(_heads) == len(_given)
+      and [c["tool_name"] for c in _given][0] == ao._SHAREPOINT_LISTING
+      and all(c["content"] in _in[0]["content"] and c["content"] in _sys for c in _given), str(_heads))
+_nopack = dict(_brief, theme="no-such-theme")
+check("a turn whose pack cannot be found still builds: the header falls back to the site key",
+      any(l.endswith(f"Site: {A}]") for l in _llm_of(_nopack)[0]["input"][0]["content"].splitlines()))
 _r = _llm_of(_refused_chat)
 check("a refused turn's LLM input is the question string", len(_r) == 1 and isinstance(_r[0]["input"], str))
 _search_only = dict(chat, sharepoint_calls={**chat["sharepoint_calls"], "calls": [

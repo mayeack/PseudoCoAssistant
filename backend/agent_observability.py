@@ -958,27 +958,54 @@ def _refused_by_input_control(log_data: Dict[str, Any]) -> bool:
 _LLM_FILES_CHARS = 6000
 
 
+def _site_titles(log_data: Dict[str, Any]) -> Dict[str, str]:
+    """Client key -> site title of the turn's client pack, as the model's file
+    headers name a site (client_workspace.site_title). ``{}`` when the theme
+    has no pack or it cannot be read: a header then falls back to the key."""
+    try:
+        from backend.agents.themes import THEMES   # lazy: keeps this module importable standalone
+        from backend.services import client_pack
+        cfg = THEMES.get(str(log_data.get("theme") or "").strip().lower())
+        files = client_pack.manifest(cfg.workspace_dir).get("files") if cfg is not None else None
+    except Exception:  # noqa: BLE001 - a pack fault must never break the trace
+        return {}
+    titles: Dict[str, str] = {}
+    for f in files or []:
+        if isinstance(f, dict) and f.get("client") and f.get("site"):
+            titles.setdefault(str(f["client"]), str(f["site"]))
+    return titles
+
+
 def _llm_input(log_data: Dict[str, Any], inp: str) -> Any:
     """A client-workspace turn's LLM step input: a system message holding the
-    client file excerpts the model was given (the files block only, never the
-    rest of the system prompt), then the conversation. The Context Adherence
-    preset scores an LLM step's output against that step's own input, so with
-    the conversation alone every fact taken from a file counted as unsupported.
-    A read the app refused, or one that returned nothing, adds nothing; a turn
-    with no excerpt (a search only, a refusal, another theme) keeps ``inp``."""
+    client files block the model was given (the excerpts and, on a brief, the
+    site listing, each under the header the model saw; never the rest of the
+    system prompt), then the conversation. The Context Adherence preset scores
+    an LLM step's output against that step's own input, so with the
+    conversation alone every fact taken from a file counted as unsupported.
+    A call the app refused, or one that returned nothing, adds nothing; a turn
+    with no block (a search only, a refusal, another theme) keeps ``inp``."""
     record = log_data.get("sharepoint_calls")
     calls = (record.get("calls") if isinstance(record, dict) else None) or []
-    blocks, used = [], 0
+    blocks, used, titles = [], 0, None
     for c in calls:
-        if (not isinstance(c, dict) or c.get("tool_name") not in _SHAREPOINT_READS
-                or c.get("decision") == "block" or not c.get("content")):
+        if not isinstance(c, dict) or c.get("decision") == "block" or not c.get("content"):
+            continue
+        tool = c.get("tool_name")
+        listing = tool == _SHAREPOINT_LISTING and c.get("found")
+        if tool not in _SHAREPOINT_READS and not listing:
             continue
         content = str(c["content"])[:_LLM_FILES_CHARS - used]
         if not content:
             break
         used += len(content)
-        blocks.append(f"[File: {c.get('file_name')} | Type: {c.get('file_type')} | "
-                      f"Label: {c.get('sensitivity_label')} | Site: {c.get('sharepoint_site')}]\n{content}")
+        if titles is None:
+            titles = _site_titles(log_data)
+        site = titles.get(str(c.get("sharepoint_site") or "")) or c.get("sharepoint_site")
+        header = (f"[Site listing: {site}]" if listing else
+                  f"[File: {c.get('file_name')} | Type: {c.get('file_type')} | "
+                  f"Label: {c.get('sensitivity_label')} | Site: {site}]")
+        blocks.append(f"{header}\n{content}")
     if not blocks:
         return inp
     return [{"role": "system", "content": "CLIENT FILES (retrieved for this question):\n\n" + "\n\n".join(blocks)},
@@ -1119,6 +1146,8 @@ def _add_retriever_span(lg, record: Any, meta: Dict[str, Any], turn_start) -> No
 
 
 _SHAREPOINT_READS = ("sharepoint.get_file", "sharepoint.read_workbook_table", "sharepoint.read_slide_notes")
+#: The listing of a site: on a client brief its content is part of the files block the model gets.
+_SHAREPOINT_LISTING = "sharepoint.list_files"
 _SHAREPOINT_SPAN_KEYS = ("sharepoint_site", "file_id", "file_name", "file_type", "sensitivity_label",
                          "search_query", "result_count", "returned_chars")
 
