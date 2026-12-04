@@ -197,6 +197,8 @@ Since 4.38.0, for every family that expects citations from the persona's own cli
 
 Also since 4.38.0, for every family, an answer that opens with `reply:` or carries a `severity:` or `confidence:` line of its own, plain or in Markdown bold, is reported as "the answer shows the model's field names". The app recovers such an answer (docs/client-value-theme.md, "The system prompt"); this check reports a turn where it did not.
 
+Also since 4.38.0, every turn carries a browser id of its persona (`client_id`, "cv-driver-" and the username), as the chat page always does. The app's booking steps act only when that id is there, so a run without it did not go the way the page goes: it passed a question the page lost to them. For every family, an answered turn that comes back as a booking reply is reported as "answered as a booking request", with the booking state. The follow-up check under an answer ("Did that give you what you needed?") is not a booking reply.
+
 A turn that is not as expected (UNEXPECTED), an ERROR row or a persona that failed the preflight check ends the run with exit 1.
 
 These families exist for the `work_relevance` evaluator and the three Signals groups:

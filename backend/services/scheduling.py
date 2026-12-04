@@ -73,6 +73,11 @@ class SchedulingProfile:
     offer_on_severities: Tuple[str, ...] = ("MEDIUM", "HIGH", "EMERGENCY")
     # Never offer on the FIRST answer when its severity is one of these.
     first_offer_excludes: Tuple[str, ...] = ()
+    # True for a theme whose everyday questions use scheduling words ("how did
+    # the margin move", "what would change", "should they cancel the price rise",
+    # "what is scheduled for Q1"): a typed message then starts a booking
+    # conversation only when it names the booking (see ``typed_intent_stands``).
+    strict_typed_intent: bool = False
     # The follow-up asked in its own bubble after an answer; the offer only
     # follows a "no".
     check: str = "Did this resolve your concern?"
@@ -615,6 +620,46 @@ def parse_action(message: str, last_meta: Optional[Dict[str, Any]],
     if _RE_BOOK.search(text):
         return {"action": "accept", "page": 0}
     return None
+
+
+# The typed intents that can START a booking conversation. Every other action
+# only continues one (a slot pick, a name, a yes or no to the follow-up check).
+_COLD_ACTIONS = frozenset({"cancel", "reschedule", "list", "accept"})
+# The previous assistant message was part of a booking exchange, so "move it to
+# Friday" or "cancel the first one" is about that booking.
+_EXCHANGE_STATES = frozenset({"offered", "choosing", "rescheduling", "clarify_slot", "awaiting_name",
+                              "listed", "already_booked"})
+_RE_GENERIC_BOOKING = re.compile(r"\b(appointments?|bookings?|my (schedule|calendar))\b", re.I)
+
+
+def names_booking(message: str, profile: SchedulingProfile) -> bool:
+    """True when the message names what this theme books (its
+    ``appointment_noun``, singular or plural) or a generic booking word."""
+    text = str(message or "")
+    noun = r"\s+".join(re.escape(w) for w in profile.appointment_noun.split())
+    return bool(re.search(rf"\b{noun}(?:e?s)?\b", text, re.I) or _RE_GENERIC_BOOKING.search(text))
+
+
+def typed_intent_stands(action: Optional[Dict[str, Any]], message: str, last_meta: Optional[Dict[str, Any]],
+                        profile: SchedulingProfile) -> bool:
+    """Whether a typed scheduling intent from ``parse_action`` stands for a
+    profile with ``strict_typed_intent``. ``parse_action`` reads one word as an
+    intent ("move", "change", "cancel", "scheduled"); in a theme where questions
+    about the work use those words, "How did the margin move in FY26?" was
+    answered "You don't have any engagement reviews scheduled." So an intent
+    that would start a booking conversation stands only when the message names
+    the booking, or the previous assistant message was part of a booking
+    exchange. Intents that continue an exchange always stand, and so does every
+    intent of a profile without the flag. A chip's structured action never
+    comes through here."""
+    if not action or not profile.strict_typed_intent:
+        return True
+    if action.get("action") not in _COLD_ACTIONS:
+        return True
+    meta = last_meta or {}
+    if meta.get("pending") or str(meta.get("state") or "") in _EXCHANGE_STATES:
+        return True
+    return names_booking(message, profile)
 
 
 # --------------------------------------------------------------------------- store

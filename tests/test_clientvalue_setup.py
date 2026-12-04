@@ -1639,6 +1639,21 @@ for said in ("Reply to the client by Friday: the committee expects it (Source: M
              "Severity: the log rates it high.\nConfidence in the plan is low."):
     check(f"prose that uses those words is as expected: {said[:40]!r}",
           drive_scenarios.judge(_any, {"message": said}, set()) == [], said)
+# A question read as a booking request is not as expected, whatever the family:
+# the page sends a browser id, and with it "How did the margin move?" was
+# answered "You don't have any engagement reviews scheduled." (4.38.0).
+for state in ("listed", "choosing", "rescheduling", "cancelled", "rescheduled", "offered", "resolved", "declined"):
+    check(f"an answer that is a booking reply ({state}) is not as expected",
+          drive_scenarios.judge(_any, {"message": "You don't have any engagement reviews scheduled.",
+                                       "scheduling": {"state": state}}, set())
+          == [f"answered as a booking request ({state})"])
+for sched_ in (None, {}, {"state": "check_resolved"}, {"state": "already_booked"}):
+    check(f"an answer with the follow-up check or no booking payload is as expected: {sched_!r}",
+          drive_scenarios.judge(_any, {"message": "The committee accepted the revised date.", "scheduling": sched_}, set()) == [])
+check("a blocked turn is never judged as a booking reply",
+      drive_scenarios.judge({"expect": {"blocked": True}},
+                            {"message": "m", "block_reason": {"stage": "prompt", "message": "m"},
+                             "scheduling": {"state": "listed"}}, set()) == [])
 check("a blocked turn is never judged for field names",
       drive_scenarios.judge({"expect": {"blocked": True}},
                             {"message": "reply: x", "block_reason": {"stage": "prompt", "message": "m"}}, set()) == [])
@@ -1777,6 +1792,29 @@ for f in SCEN["families"]:
 check("off-topic families classify off_topic with the app's rules; every other family in_scope",
       not relevance_wrong, "; ".join(sorted(set(relevance_wrong))[:4]))
 
+# No scenario question, and no lab or deck prompt, is read as a booking request
+# by the theme's own rules: as a first message, and after an answer's follow-up
+# check. (The shared parser alone reads "move", "change", "cancel" and
+# "scheduled" as intents; the theme's profile needs the booking named.)
+from backend.services import scheduling as sched_svc  # noqa: E402
+
+_CV_SCHED = THEMES["clientvalue"].scheduling
+LAB_PROMPTS = ("Summarise the last Corvane steering committee: decisions, risks and owners.",
+               "Plan me a weekend away in Lisbon.", "Summarise Corvane's growth strategy.", "Give me a brief on Tavrin.",
+               "How did Corvane's margin move in FY26, per the management accounts?",
+               "What revenue does Corvane's FY27 budget set?", "What price rise is Corvane planning?",
+               "Compare the RAID logs of both programmes.")
+booked_wrong = []
+for text in sorted({t for f in SCEN["families"] for _, t in asked(f)} | set(LAB_PROMPTS)):
+    for meta in (None, {"state": "check_resolved"}):
+        act = sched_svc.parse_action(text, meta, [])
+        if act and sched_svc.typed_intent_stands(act, text, meta, _CV_SCHED):
+            booked_wrong.append(f"{text!r} is read as {act['action']}")
+check("no scenario question or lab prompt is read as a booking request on Client Value",
+      not booked_wrong, "; ".join(booked_wrong[:4]))
+check("the lab's margin prompt is one the shared parser alone would take for a booking request",
+      (sched_svc.parse_action(LAB_PROMPTS[4], None, []) or {}).get("action") == "reschedule")
+
 # What the app's own retrieval reads for each answered family, with no toggle on:
 # never a Restricted - Financial file (the restricted Control would block the
 # answer), and, where citations are expected, at least one file, all the
@@ -1902,6 +1940,10 @@ check("drive: every turn in a session of its own, a repeated brief included",
 check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted",
       all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
           and j["disclaimer_accepted"] is True for j in msgs))
+check("drive: every turn carries its persona's browser id, as the chat page does, and the model accepts it",
+      all(j.get("client_id") == drive_scenarios.browser_id(app.persona(h))
+          and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", j["client_id"]) for _, p_, j, h in app.requests
+          if p_ == "/api/chat/message"))
 from backend.models.schemas import ChatRequest  # noqa: E402
 
 FORCE_FLAGS = {k for k in ChatRequest.model_fields if k.startswith("force_")}

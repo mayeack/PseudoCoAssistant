@@ -1007,6 +1007,17 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   single trailing line, which a real answer about a RAID log can end on. Only
   the model's own text is used; nothing is added. Every other theme's fallback is
   unchanged (`tests/test_recommendation_formatting.py` pins both).
+- **A work question is never a booking request** (since 4.38.0,
+  `SchedulingProfile.strict_typed_intent`, set on Client Value only;
+  docs/scheduling.md, "Reading what the user asked for"): the shared typed-text
+  parser reads "move", "change", "cancel" and "scheduled" as booking intents, and
+  the booking steps act only when the browser sends `client_id`, which the chat
+  page always does. With the flag, a typed intent that would START a booking
+  conversation stands only when the message names the booking or continues a
+  booking exchange (`scheduling.typed_intent_stands`). Never test a Client Value
+  prompt without `client_id`: `drive_scenarios.py` sends one per persona and
+  reports "answered as a booking request". `tests/test_scheduling.py` and
+  `tests/test_clientvalue_setup.py` pin the rule, the lab prompts included.
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
 
 ## Client Value setup scripts
