@@ -22,6 +22,9 @@ when a control returns ``deny``.
   the rewrite is evaluated again, and the rewrite is what the user gets (and what
   NeMo's output rails and AI Defense screen next). Bounded by
   ``galileo_agent_control_steer_attempts``; the outcome rides on the verdict.
+  A Control with a correction of its own (``backend/services/steer_corrections``)
+  is not handed to a model: the app withholds what the Control found, puts the
+  Control's message under the answer, and has the Control check the result.
 
 Both are no-ops unless the request opted in (``agent_control_review``) and the
 client is configured; errors honor ``galileo_agent_control_fail_open`` (default:
@@ -46,7 +49,9 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 from backend.agents.llm import ChatModelError, invoke_agent
 from backend.agents.nodes.client_workspace import workspace_governance_fields
-from backend.agents.nodes.agent_common import SYNTHESIZER_MAX_TOKENS, request_model, span_model, trace_entry
+from backend.agents.nodes.agent_common import (
+    SYNTHESIZER_MAX_TOKENS, correction_entry, request_model, span_model, trace_entry,
+)
 from backend.agents.nodes.attachment import (
     attachment_governance_fields,
     block_banner_suffix,
@@ -58,6 +63,7 @@ from backend.agents.nodes.shared import content_engine
 from backend.agents.state import governance_identity_overrides, note_control_stage
 from backend.agents.token_usage import TokenTally, governance_usage_data
 from backend.config import settings
+from backend.services import steer_corrections
 from backend.services.agent_control import ControlVerdict, agent_control_client
 from backend.telemetry import otel
 
@@ -240,13 +246,74 @@ def _steer_prompt(guidance: List[str], text: str) -> str:
     return f"Guidance:\n{lines}\n\n<reply>\n{text}\n</reply>"
 
 
+def _steering_controls(verdict: ControlVerdict) -> List[str]:
+    """Names of the matched Controls whose action is steer, in match order
+    (empty when the names and actions of the verdict do not pair up)."""
+    names, decisions = list(verdict.matched_controls), list(verdict.decisions)
+    if len(names) != len(decisions):
+        return []
+    return [name for name, decision in zip(names, decisions) if decision == "steer"]
+
+
+def _correct(
+    state: Dict[str, Any], verdict: ControlVerdict, plan: List[steer_corrections.Correction],
+    original: str, trace: List[Dict[str, Any]],
+) -> Tuple[str, Any, str, Dict[str, Any]]:
+    """Apply the corrections the app holds for the Controls that steered, with
+    no model call, and have the Controls check the result.
+
+    Returns the text to deliver, the re-check verdict (``None`` when nothing
+    was sent for one), the outcome, and what to record on the verdict. The
+    outcome is ``applied`` when the re-check is clean, and ``denied`` or
+    ``unverified`` as for a rewrite. It is ``unresolved`` when any Control
+    still steers on the corrected text, or a correction found nothing to take
+    out: then nothing of the answer is delivered, only a line saying so and
+    the corrected Controls' messages. That holds too when the Control still
+    steering is one without a correction: an answer the app corrected is
+    never handed to a model, which could bring back what was withheld.
+    """
+    theme = state.get("theme") or "medadvice"
+    name = f"{theme}_agent_control_correction"
+    started = time.perf_counter()
+    names = [correction.control for correction in plan]
+    notices = [verdict.guidance_by_control.get(control, "") for control in names]
+    recheck = None
+    outcome = "unresolved"
+    with otel.agent_span(name, theme=theme):
+        body, withheld = original, 0
+        for correction in plan:
+            body, count = correction.apply(body)
+            withheld += count
+        text = steer_corrections.with_notice(body, notices)
+        # The correction's own time: the re-check is timed on the Control
+        # stage, and is outside this span as it is outside a rewrite's.
+        duration_ms = round((time.perf_counter() - started) * 1000, 1)
+    if withheld:
+        recheck = _evaluate(state, text)
+        if recheck.should_block:
+            outcome = "denied"
+        elif recheck.errored:
+            outcome = "unverified"
+        elif not recheck.steered:
+            outcome = "applied"
+    body_withheld = outcome == "unresolved"
+    if body_withheld:
+        text = steer_corrections.with_notice(steer_corrections.BODY_WITHHELD, notices)
+    trace.append(correction_entry(name=name, text=text, duration_ms=duration_ms))
+    return text, recheck, outcome, {"corrections": names, "withheld": withheld, "body_withheld": body_withheld}
+
+
 def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, Any], ControlVerdict]:
-    """Rewrite the answer with the steer guidance until a re-check stops
-    steering, or the attempts run out.
+    """Correct the answer the Controls steered, and have them check it again.
+
+    When a Control that steered has a correction of its own, the app corrects
+    the answer, with no model call (``_correct``), and no model sees it after
+    that. Otherwise a model rewrites the answer with the Controls' guidance
+    until a re-check stops steering, or the attempts run out.
 
     Returns the state updates and the verdict to record. That is the original
     steer verdict, with ``steer`` describing the outcome, unless the re-check
-    denied the rewrite; then it is the denying verdict, which the caller blocks
+    denied the new text; then it is the denying verdict, which the caller blocks
     on. A rewrite that fails marks the steer verdict errored, so the fail-open
     policy decides between releasing the original answer and withholding it.
     """
@@ -263,8 +330,15 @@ def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, An
     recheck = None
     attempts = 0
     outcome = "unresolved"
+    corrected: Dict[str, Any] = {}
+    rewrite = True
 
-    while attempts < settings.galileo_agent_control_steer_attempts:
+    plan = steer_corrections.for_controls(_steering_controls(verdict))
+    if plan:
+        text, recheck, outcome, corrected = _correct(state, verdict, plan, original, trace)
+        rewrite = False
+
+    while rewrite and attempts < settings.galileo_agent_control_steer_attempts:
         attempts += 1
         agent_start = time.perf_counter()
         with otel.agent_span(agent_name, theme=theme):
@@ -319,12 +393,13 @@ def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, An
         "outcome": outcome,
         "recheck_controls": list(recheck.matched_controls) if recheck else [],
         "recheck_decisions": list(recheck.decisions) if recheck else [],
+        **corrected,
     }
     updates: Dict[str, Any] = {"agent_trace": trace, **tally.updates()}
     if text != original:
         updates["final_message"] = text
         updates["complete_display_text"] = display_text(state, text)
-        # The rewrite changed what reaches the user: report the Synthetic Content
+        # The new text is what reaches the user: report the Synthetic Content
         # categories from it, as the injection node did from the original.
         updates.update(delivered_flags(text, theme, state.get("requested_categories") or {}, state))
     if outcome == "denied":
@@ -342,7 +417,7 @@ def agent_control_node(state: Dict[str, Any]) -> Dict[str, Any]:
     with otel.agent_span("galileo_agent_control_agent", theme=state.get("theme")):
         verdict = _evaluate(state, state["final_message"])
         if not verdict.should_block and verdict.steered and settings.galileo_agent_control_steer_attempts > 0:
-            if verdict.steering:
+            if verdict.steering or steer_corrections.for_controls(_steering_controls(verdict)):
                 updates, verdict = _steer(state, verdict)
             else:
                 # A steer control with no steering context has nothing to apply.

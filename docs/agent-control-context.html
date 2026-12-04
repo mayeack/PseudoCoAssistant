@@ -21,10 +21,10 @@
 </style>
 </head>
 <body>
-<h1>Facts for the Controls, and the Control's own refusal</h1>
+<h1 id="facts-for-the-controls-and-the-controls-own-refusal">Facts for the Controls, and the Control's own refusal</h1>
 <p>The Agent Observability Controls (<code>docs/agent-control-splunk-ao.md</code>) run pattern, list and small-model evaluators over the prompt and the answer. They cannot judge what only the app knows: which client a question is about, whether the user is assigned to it, how sensitive the retrieved files are. Since 4.32.0 a theme can hand such facts to the Controls, a theme can let a refused user read the message the Control's author wrote, and the turn's governance event says in flat fields what each Control stage decided.</p>
 <p>All three are generic and inert. A theme that supplies no facts sends the same Control requests as before, byte for byte. A theme that does not opt in keeps its refusal text word for word, whatever a Control's message holds, and so does a Control with no message. A turn without the <strong>Agent Observability Controls</strong> toggle gains no field.</p>
-<h2>Facts</h2>
+<h2 id="facts">Facts</h2>
 <p>A fact is a short label the app computed for the turn, for example <code>client_access=not_assigned</code>. A theme's shared-chain node puts facts on the graph state key <code>control_context</code>, a flat mapping of names to scalar strings. Both Agent Control nodes read the key when they run and pass it to the client as the keyword-only <code>context</code> argument:</p>
 <pre><code class="language-python">agent_control_client.evaluate_prompt(..., context={&quot;work_relevance&quot;: &quot;off_topic&quot;})
 agent_control_client.evaluate_response(..., context={&quot;file_sensitivity_max&quot;: &quot;restricted&quot;})
@@ -65,20 +65,20 @@ agent_control_client.evaluate_response(..., context={&quot;file_sensitivity_max&
 </tbody>
 </table>
 <p>A fact that cannot be sent is dropped with one warning in the log (<code>context fact ... not sent to the Controls</code>), never an error.</p>
-<h3>A missing fact fails open</h3>
+<h3 id="a-missing-fact-fails-open">A missing fact fails open</h3>
 <p>A Control whose selector finds nothing does not match. So a Control that depends on a fact allows the turn when the fact is absent: dropped by a rule above, not computed for this turn, or the theme does not supply it. A theme must set every fact its Controls read on every turn, with an explicit value such as <code>none</code> rather than leaving it out.</p>
-<h3>Which step carries the facts</h3>
+<h3 id="which-step-carries-the-facts">Which step carries the facts</h3>
 <p>The facts ride on the <code>llm</code> step the app already evaluates at the prompt stage and at the response stage. A live probe against Agent Control Server 8.17.0 showed that list and regex evaluators read <code>context.&lt;name&gt;</code> on an <code>llm</code> step at both stages, so no separate tool step is evaluated for them. Facts reach server-side evaluation only; the client-side transport runs scorers over the text and ignores them.</p>
-<h3>Adding a fact later in the turn</h3>
+<h3 id="adding-a-fact-later-in-the-turn">Adding a fact later in the turn</h3>
 <p>LangGraph replaces a state key with what a node returns. A node that adds a fact returns the merged mapping, so the facts an earlier node set survive:</p>
 <pre><code class="language-python">from backend.agents.state import merged_control_context
 
 return {&quot;control_context&quot;: merged_control_context(state, {&quot;file_sensitivity_max&quot;: label})}
 </code></pre>
 <p>The Agent Control nodes read <code>control_context</code> at call time, so a fact added after retrieval reaches the response stage. A steered answer's re-check is sent the same facts as the first evaluation.</p>
-<h2>The Control's own refusal</h2>
+<h2 id="the-controls-own-refusal">The Control's own refusal</h2>
 <p>A Control that denies can carry a message (<code>steering_context.message</code> in the Controls UI). A theme chooses whether its users read it.</p>
-<h3>A theme opts in</h3>
+<h3 id="a-theme-opts-in">A theme opts in</h3>
 <p><code>ThemeConfig.control_refusal_message</code> is off unless a theme sets it:</p>
 <pre><code class="language-python">THEME = ThemeConfig(
     key=&quot;...&quot;,
@@ -87,9 +87,9 @@ return {&quot;control_context&quot;: merged_control_context(state, {&quot;file_s
 )
 </code></pre>
 <p>None of the eight themes at 4.32.0 sets it. For them a Control block reads word for word as it did at 4.31.0, and the block result has no <code>control_messages</code>, whatever a Control's message holds.</p>
-<p>It is opt-in because <code>steering_context.message</code> is one field with two readers. On a steer Control it is the instruction to the rewrite model, and a deny Control written before 4.32.0 may hold text that was never meant for a user. A theme sets the field once every deny Control on its stream has a message written for the user.</p>
+<p>It is opt-in because <code>steering_context.message</code> is one field with two readers. On a steer Control it is the instruction to the rewrite model (or, for a steer the app corrects itself, the notice under the answer: see <a href="#steers-the-app-corrects-itself">Steers the app corrects itself</a>), and a deny Control written before 4.32.0 may hold text that was never meant for a user. A theme sets the field once every deny Control on its stream has a message written for the user.</p>
 <p>A missing or unknown theme resolves to the default theme, which does not show the message.</p>
-<h3>What an opted-in theme's user reads</h3>
+<h3 id="what-an-opted-in-themes-user-reads">What an opted-in theme's user reads</h3>
 <p>The block banner includes the Control's message, after the app's own sentence and before the theme's urgent-help line:</p>
 <pre><code class="language-text">This request was withheld by our agent control policy and was not sent to the assistant.
 Please rephrase your message. You are not assigned to this client. Ask your engagement
@@ -98,14 +98,14 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <p>On a turn that carried a document, the sentence saying the document was screened comes before the Control's message.</p>
 <p>So the reason is written where the Control is, in Splunk Agent Observability, and changing it needs no release of the app.</p>
 <ul>
-<li>Only a deny's message is shown. A steer's message is an instruction to the rewrite agent and is never shown.</li>
+<li>A deny's message is shown. A steer's message is an instruction to the rewrite agent and is not shown, except for a steer the app corrects itself (since 4.37.0), whose message is the notice under the corrected answer.</li>
 <li>With no message the banner is word for word what it was.</li>
 <li>A block caused by a failed evaluation (<code>GALILEO_AGENT_CONTROL_FAIL_OPEN=false</code>) keeps its own banner: no Control denied.</li>
 <li>Whitespace is collapsed, a full stop is added when the author left one out, and a message longer than 600 characters is cut.</li>
 <li>Several denying Controls each contribute their message once, in match order.</li>
 <li>The same text is in the response's <code>metadata.agent_control.control_messages</code>, present only when there is one.</li>
 </ul>
-<h2>Flat fields on the turn's event</h2>
+<h2 id="flat-fields-on-the-turns-event">Flat fields on the turn's event</h2>
 <p><code>agent_control_verdicts</code> stays the detailed record. The turn's chat event also carries the outcome as five flat scalars, whenever a Control stage ran, on any theme:</p>
 <table>
 <thead>
@@ -139,7 +139,7 @@ lead for access. &lt;the theme's urgent-help line&gt;
 </table>
 <ul>
 <li>A stage that did not run reads <code>not_run</code>. An evaluation that failed reads <code>error</code>, never <code>allow</code>, whatever the fail-open setting then did with the turn.</li>
-<li><code>steer_outcome</code> keeps to these words. The node's own record has two more outcomes: <code>denied</code> (the re-check denied the rewrite, so the turn is blocked) is written as <code>unresolved</code>, and <code>no_guidance</code> (a steer with no message) as empty. The raw value stays in <code>agent_control_verdicts[].steer.outcome</code>.</li>
+<li><code>steer_outcome</code> keeps to these words. The node's own record has two more outcomes: <code>denied</code> (the re-check denied the new text, so the turn is blocked) is written as <code>unresolved</code>, and <code>no_guidance</code> (a steer with no message and no correction of its own) as empty. The raw value stays in <code>agent_control_verdicts[].steer.outcome</code>.</li>
 <li><code>turn_outcome</code> is derived where the event is built, from the two decisions and the event's own <code>policy_blocked</code>. A turn the Controls allowed and another guardrail then blocked reads <code>block</code>.</li>
 <li>The fields are written before <code>input_messages</code> and <code>output_messages</code>. Splunk Core extracts JSON fields automatically from the first 5000 bytes of an event, and a long prompt would push a later scalar out of reach.</li>
 <li>They are on the events the turn ends with: the answer, an Agent Control block, a NeMo block, an AI Defense response block. They are not on tool-call events, which are written before the outcome is known, and are not database columns.</li>
@@ -147,7 +147,59 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <li><code>guardrail_ids</code> still names <code>galileo_agent_control</code> on a Control block.</li>
 </ul>
 <p>The names and values are a frozen contract with the TA-client-value Splunk app (its <code>docs/data-contract.md</code>). Never rename one or add a value here first.</p>
-<h2>The Client Value Controls</h2>
+<h2 id="steers-the-app-corrects-itself">Steers the app corrects itself</h2>
+<p>Since 4.37.0 a steer Control can have a correction of its own, and then no model rewrites the answer. A model is a poor tool for taking named strings out of a text: its rewrite can keep some of them, and it can change the facts around the ones it removes.</p>
+<p><code>backend/data/steer_corrections.json</code> lists the corrections by Control name. It is written by <code>scripts/clientvalue/build_definitions.py</code> from the same definition the Control is pushed from, so the app and the Control hold one pattern. There is one kind, <code>withhold_numbers</code>, and one entry, for <code>PseudoCoAssistant-steer-financial-figures</code>.</p>
+<p>When that Control steers an answer, the response-stage node does this (<code>backend/agents/nodes/agent_control.py</code>, <code>backend/services/steer_corrections.py</code>):</p>
+<ol>
+<li>It replaces every number the Control's pattern finds with <code>[figure withheld]</code>. A match is widened to the whole figure it touches, because what is left of a figure tells its size, and the Control would no longer find it.</li>
+<li><strong>What goes with the figure:</strong> its sign, its currency sign or code, digits set apart by commas, points, apostrophes or spaces, and its units: a word, an abbreviation, letters written onto the digits (<code>£1.2B</code>), a size after a hyphen (<code>$4.5-million</code>). <code>$4,497.2m</code>, <code>USD1,234,567</code> and <code>1 250 000 USD</code> each become one marker, and in <code>margin of 41.5%</code> only <code>41.5%</code> goes. Around a negative in brackets the currency and unit go and the brackets stay (<code>$(4.5)m</code> becomes <code>([figure withheld])</code>).</li>
+<li><strong>Ranges go whole.</strong> A run set apart by dashes or slashes is one marker (<code>41.5%-42%</code>, <code>$4.5m/£3.9m</code>, <code>12.5% / 15%</code>, <code>$45 / 50</code>). Numbers joined by "to", "through" or an arrow become a marker each, along the whole chain (<code>38.5 to 42.5%</code>, <code>3% through 5%</code>, <code>22% → 24% → 26%</code>), also when they are negatives in brackets (<code>(4.5)% to (1.2)%</code>), the unit is abbreviated with a dot (<code>€4.5 Mio. to 5.2 Mio.</code>), the chain starts at a figure in brackets (<code>($1.2m) to 0.4</code>), or the figure is in bold (<code>**$4.5m** vs 4.1</code>). A sign for "about" or "over" before the next number does not end the chain, and the sign stays (<code>$38 to ~42</code> becomes <code>[figure withheld] to ~[figure withheld]</code>). After "between", both ends go (<code>between 38.5 and 42.5%</code>, <code>between $38 and 42 per case</code>). Beside "and", "or" and "vs", a number right after a withheld figure goes with it, and so does its own range (<code>$4.99 and 5.49 per pack</code>, <code>$38 or 42 per case</code>, <code>38% vs 36 last year</code>, <code>$4.5m vs 12–15%</code>); a number before one goes when it has no unit and is written like it (<code>38.5 and 42.5%</code>, <code>4 and 5 million</code>). When it is unclear whether a number is the other half of a figure, it is withheld: a count too many withheld is the safe mistake.</li>
+<li><strong>What stays</strong> is what its own form sets apart from a figure. Text that only follows one stays (<code>41.5%/FY25</code> keeps <code>/FY25</code>, <code>$709.4m—Q4</code> keeps <code>—Q4</code>, <code>$4.5m/yr</code> keeps <code>/yr</code>), and so do mark-up and citations around it (<code>_$4.5m_</code> becomes <code>_[figure withheld]_</code>) and a label written onto it (<code>12%CAGR</code> becomes <code>[figure withheld]CAGR</code>). A year always stays (<code>rose in 2025 to 41.5%</code>, <code>18.2% / 2025 budget</code>), and so do an ordinal and a period (<code>$1.1m through 3rd-party distributors</code>, <code>1.5 pts through 2Q25</code>). After a figure that ends in a unit in letters, a whole number after a slash with a space divides it and stays (<code>$120k / 12</code>, <code>$2.4m / 24 months</code>). After "to", the day of a date stays (<code>$4.5m to 30 June</code>). After "through", an arrow, "and", "or" or "vs", the day of a date stays, and a whole number that counts things: a plural follows it within three words, or a word is written onto it with a hyphen (<code>12% through 30 June</code>, <code>$4.5m → 2 new markets</code>, <code>$4.5m and 12 stores</code>, <code>$2.1m vs 3-year average</code>). Any other whole number there goes (<code>$42m vs 38 prior year</code>, <code>$38 → 42 effective 1 April</code>), and so does one whose hyphened word is a unit, a money word or a word for "roughly" (<code>3.5% and 150-bp</code>, <code>£1.20 vs 99-pence</code>, <code>$38 vs 40-plus</code>), or whose plural names money (<code>€38 vs 42 Swiss francs</code>). Before "and", a number with a unit of its own, or written differently from the figure, stays (<code>3% and €1.2m</code>, <code>phase 1 and CHF 450'000</code>, <code>1,250 and 4.5%</code>). After a figure in brackets, a capital that starts a word or a label stays (<code>($3.1m) T-Mobile</code>, <code>(€0.8m) B/S only</code>), and so does a percent sign after a space (<code>(total $4.2m) % split</code>); a list label in brackets before a figure stays (<code>(1) – $4.5m from pricing</code>). A figure never reaches over a line break, so a list label on the next line stays.</li>
+<li>It puts the Control's message under the answer, word for word, as a notice.</li>
+<li>It sends the result to the Controls again. They decide the outcome.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Re-check</th>
+<th><code>steer_outcome</code></th>
+<th>What the user gets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>clean</td>
+<td><code>applied</code></td>
+<td>the corrected answer and the notice</td>
+</tr>
+<tr>
+<td>a deny</td>
+<td><code>unresolved</code> (the verdict's own record says <code>denied</code>)</td>
+<td>the block, as for any deny</td>
+</tr>
+<tr>
+<td>an error</td>
+<td><code>unverified</code></td>
+<td>the corrected answer and the notice</td>
+</tr>
+<tr>
+<td>any Control still steers, or the correction found nothing to take out</td>
+<td><code>unresolved</code></td>
+<td><code>This answer was withheld by a Control.</code> and the notice: nothing of the answer</td>
+</tr>
+</tbody>
+</table>
+<p>So an answer never reaches the user with what a corrected Control steered on. The corrected text cannot match the pattern again: every alternative of the pattern needs a digit, and neither the marker nor the message has one (the tests and a probe on the tenant check both). The app reads the answer the way the Control's evaluator does, including the two letters outside ASCII that it counts as <code>s</code> and <code>k</code>.</p>
+<p>What the turn records:</p>
+<ul>
+<li><code>agent_control_verdicts[].steer</code> gains <code>corrections</code> (the Control names), <code>withheld</code> (how many markers the correction put into the answer) and <code>body_withheld</code> (true when the answer was withheld). <code>attempts</code> counts model rewrites, so it is 0.</li>
+<li><code>model_call_count</code> does not count the correction, and the turn spends no further tokens.</li>
+<li><code>agent_trace</code> ends with a record named <code>&lt;theme&gt;_agent_control_correction</code>, role <code>correction</code>, with no model and no tokens, holding the answer as delivered. Its duration is the correction's own; the re-check is timed on the Control stage. The Splunk Agent Observability trace gets an LLM span from it, marked <code>agent_control_correction: true</code> and naming <code>app-correction</code> in place of a model, so the stream counts no extra call to the turn's model. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.</li>
+</ul>
+<p>A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the app corrects it and no model sees it after that: a rewrite could bring back what was withheld. If the other Control is clear on the corrected text, that text ships. If it still steers, the answer is withheld as in the last row of the table. The other Control's guidance is written for a model and is not shown to the user.</p>
+<p>With <code>GALILEO_AGENT_CONTROL_STEER_ATTEMPTS=0</code> no steer is acted on, corrected or not.</p>
+<h2 id="the-client-value-controls">The Client Value Controls</h2>
 <p>Since 4.35.0, <code>scripts/clientvalue/push_controls.py</code> pushes five Controls that read these facts on the Client Value stream:</p>
 <table>
 <thead>
@@ -181,7 +233,7 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <td><code>PseudoCoAssistant-steer-financial-figures</code></td>
 <td>post</td>
 <td>the answer states a financial figure</td>
-<td>steer</td>
+<td>steer: the app withholds each figure and shows the Control's message (<a href="#steers-the-app-corrects-itself">above</a>)</td>
 </tr>
 <tr>
 <td><code>PseudoCoAssistant-block-restricted-financial</code></td>
@@ -192,13 +244,13 @@ lead for access. &lt;the theme's urgent-help line&gt;
 </tbody>
 </table>
 <p>Retrieval scoping is the unconditional enforcement; these Controls are the visible refusal. A missing fact fails open, so every fact is sent as a non-empty string. Output leaves sit inside an and/or tree. Regex is RE2 only. When deny and steer both match, deny wins. The script probes each Control on a separate stream before it enables the binding. See <a href="client-value-operations.md">client-value-operations.md</a>.</p>
-<h2>What is not covered</h2>
+<h2 id="what-is-not-covered">What is not covered</h2>
 <ul>
 <li>The legacy engine (<code>LEGACY_FALLBACK_ENABLED=true</code>) writes no flat field on an allowed turn. Its Control blocks carry them, with <code>control_decision_pre=not_run</code>.</li>
 <li>A turn that ends in a clarifying question or a generation error writes no chat event, so it has no flat field.</li>
 <li>NeMo and AI Defense block events carry the flat fields but no <code>agent_control_verdicts</code> array.</li>
 </ul>
-<h2>Rules for a change</h2>
+<h2 id="rules-for-a-change">Rules for a change</h2>
 <ul>
 <li><strong>No facts, no change.</strong> The Agent Control nodes pass <code>context=</code> only when <code>control_context</code> holds something, and the client then sends the same request body as before. <code>tests/test_control_context.py</code> pins the bodies captured at 4.31.0; keep them passing.</li>
 <li><strong>Facts come from the app.</strong> A shared-chain node sets them; never read one from a request field. A node that adds a fact returns <code>merged_control_context(state, {...})</code>.</li>
@@ -210,7 +262,7 @@ lead for access. &lt;the theme's urgent-help line&gt;
 <li><strong>The five flat fields are a frozen contract.</strong> Keep them ahead of <code>input_messages</code> in <code>create_governance_log</code>, and keep <code>guardrail_ids=["galileo_agent_control"]</code> on a Control block.</li>
 <li>Extend <code>tests/test_control_context.py</code> in the same change, and the <code>agent_control_context</code> scenarios in <code>tests/test_blueprint_parity.py</code> when the guardrail chain changes.</li>
 </ul>
-<h2>Where the code lives</h2>
+<h2 id="where-the-code-lives">Where the code lives</h2>
 <table>
 <thead>
 <tr>

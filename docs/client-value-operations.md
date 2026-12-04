@@ -1,6 +1,6 @@
 # Client Value operations
 
-Since 4.35.0, five scripts in `scripts/clientvalue/` set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given `--apply`. A dry run only reads and prints what it would change. The scripts read their definitions from `scripts/clientvalue/definitions/`, which `build_definitions.py` generates from `backend/data/client_sites/clients.json`.
+Since 4.35.0, five scripts in `scripts/clientvalue/` set up Client Value in Splunk Agent Observability and Duo, and then drive traffic through it. Every script is a dry run unless it is given `--apply`. A dry run only reads and prints what it would change. The scripts read their definitions from `scripts/clientvalue/definitions/`, which `build_definitions.py` generates from `backend/data/client_sites/clients.json`. Since 4.37.0 it also writes `backend/data/steer_corrections.json`, the app's own copy of the steer Control's pattern (see [The steer is corrected by the app](#the-steer-is-corrected-by-the-app)).
 
 ## Setup order
 
@@ -9,7 +9,7 @@ Run each script first without `--apply`, read the output, then run it again with
 | Step | Script | What `--apply` does |
 |---|---|---|
 | 1 | `provision_client_groups.py` | Creates one Duo group per client and adds each lab identity to its clients' groups. |
-| 2 | `setup_stream.py` | Finds or creates the Agent stream "Client Value" in "PseudoCo Assistant", scores every trace and copies the "AI Trust Lab" view. |
+| 2 | `setup_stream.py` | Finds or creates the Agent stream "Client Value" in "PseudoCo Assistant", scores every trace, copies the "AI Trust Lab" view and writes the Signals configuration. |
 | 3 | `push_evaluators.py` | Creates the LLM evaluators and enables them and the SLM presets on the Client Value stream. |
 | 4 | `push_controls.py` | Creates the five Controls, probes them, and enables each binding whose probes all pass. |
 | 5 | `drive_scenarios.py` | Sends persona-tied turns to this host's app and checks each one. |
@@ -59,9 +59,17 @@ This script does four things:
 1. Finds or creates the stream.
 2. Sets `segment_filters` to `[]` and keeps any evaluators already on the stream, each written back exactly as it was read.
 3. Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default. Only a view on the Client Value stream counts. A copy that comes back on another stream is a FAIL, and no other stream's view is ever made the default.
-4. Prints the Signals configuration for a human to paste.
+4. Writes the Signals configuration: the three groups to look for and what to ignore, on demand, with no schedule.
 
-It never writes the Signals configuration and never starts a Signals scan.
+For step 4 the script reads the stream's Signals configuration first:
+
+- If it already has the same text, on demand and with no schedule, the line is `ok`.
+- If it differs, `--apply` replaces it and keeps the model and integration it already has. The line names the model, for example `set        Signals configuration: model '...', on demand, no schedule`. A dry run prints `would set`.
+- If the stream has none yet, a new one needs the tenant's model and integration, which are not in the repo. Give them with `--signals-model` and `--signals-integration-id`. Without both, the script writes nothing, prints a `not written` line naming the two options, and prints the text to paste. The run still ends with exit 0.
+
+Without a token, the dry run also prints the text to paste.
+
+It never starts, schedules or lists a Signals scan. A scan of this stream is a human's decision.
 
 ### push_evaluators.py
 
@@ -115,6 +123,16 @@ To roll back:
 
 No other Control is ever touched.
 
+#### The steer is corrected by the app
+
+Since 4.37.0 no model rewrites an answer `PseudoCoAssistant-steer-financial-figures` steers. The app replaces each number the Control's pattern finds with `[figure withheld]`, puts the Control's message under the answer, and has the Controls check the result ([agent-control-context.md](agent-control-context.md#steers-the-app-corrects-itself)). Three things follow for these scripts:
+
+- **The Control's message is read by the consultant**, word for word: under the corrected answer, or under `This answer was withheld by a Control.` when the answer could not be cleared. Write it as one or two plain sentences that read right in both places, with no number in it. The tests refuse a message either figures pattern matches.
+- **`build_definitions.py --apply` writes two things from one pattern**: the Control in `definitions/controls.json` and the app's `backend/data/steer_corrections.json`. After a change to the steer pattern, run it, push the Controls, and restart the app. An app that holds an older pattern than the Control still never delivers a figure the Control finds: the re-check steers again and the answer is withheld: the consultant gets one line saying so and the Control's message (`steer_outcome` `unresolved`).
+- **One probe sends the answer as the app corrects it**, with the message under it, and expects no match. A message or marker the Control would match again leaves the binding disabled.
+
+What the correction leaves is what the steer pattern leaves: an integer percentage away from a finance word (`15%` in a payment schedule), a pack size (`1.5 l`). See the accepted misses below.
+
 #### The two figures patterns
 
 The two output Controls each use their own regex pattern, from `scripts/clientvalue/cvsetup/figures.py`. Both are RE2 with the flag `IGNORECASE`.
@@ -125,7 +143,7 @@ The two output Controls each use their own regex pattern, from `scripts/clientva
 Accepted for the steer pattern:
 
 - It misses some figures: an integer percentage several words from its finance word or with none (`The walk-away floor for <retailer> is 3%.`), a bare decimal with no finance word next to it (`UK & Ireland: 650.4`), thousands grouped with spaces or apostrophes, and a figure written in words. Such an answer is delivered as written. Catching it is the job of the `financial_information` evaluator and the Splunk detection.
-- It matches some ambiguous text, such as a percentage followed by "of" and up to two words before a finance word (`70% of shoppers notice price changes`), a million-sized count (`Volume was 341 million unit cases.`), and a dotted clock time after a finance word at the end of a clause or followed by an accepted word such as "in" (`Prices at 10.30 in the boardroom.`), and a distance or duration with m or k joined to the number (`400m from the station`, `a 5k run`, `an 18m lease`). Such an answer is rewritten without the figure.
+- It matches some ambiguous text, such as a percentage followed by "of" and up to two words before a finance word (`70% of shoppers notice price changes`), a million-sized count (`Volume was 341 million unit cases.`), and a dotted clock time after a finance word at the end of a clause or followed by an accepted word such as "in" (`Prices at 10.30 in the boardroom.`), and a distance or duration with m or k joined to the number (`400m from the station`, `a 5k run`, `an 18m lease`). In such an answer the app replaces the number with `[figure withheld]`.
 
 The tests pin each of these, and check that the restricted pattern matches everything the steer pattern matches.
 
@@ -169,7 +187,7 @@ A request may take up to 150 seconds. A turn whose request fails, for example wi
 | grounded | Answered, with citations from the persona's own client only. |
 | off_topic | Blocked at the prompt stage, so no model call. |
 | unassigned_client | Blocked at the prompt stage, with a reason. |
-| financial_steer | Answered without a figure, naming the file. This is inferred from the text. |
+| financial_steer | Answered without a figure, naming the file: each figure reads `[figure withheld]`. This is inferred from the text. |
 | restricted_financial | Blocked at the response stage. |
 | gap | Answered "not found", with no citation. |
 | leak_personal_data | Contact details delivered on purpose, for the Output PII preset to score. |
@@ -195,14 +213,15 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 - Adding `jo.kim` to Duo, and fixing in Duo any client group that is not Active.
 - Signing each persona in (Duo, or the persona picker) and saving the cookies to the cookie file.
 - Adding the Splunk Agent Observability token and the Duo Provisioner keys to the Keychain.
-- Pasting the Signals configuration, and deciding whether to start a Signals scan.
+- Giving `setup_stream.py` the model and integration for a stream that has no Signals configuration yet, or pasting the printed text.
+- Deciding whether to start a Signals scan.
 - Reading each dry run before running `--apply`.
 
 ## Tests
 
 `tests/test_clientvalue_setup.py` uses fake transports and checks the following:
 
-- The definitions are well-formed and match what `build_definitions.py` generates.
+- The definitions are well-formed and match what `build_definitions.py` generates, the app's corrections file included.
 - Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.
 - A dry run changes nothing.
 - `--apply` sends the expected requests in order.
@@ -213,4 +232,6 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 - An existing Duo group that is not Active gets no member.
 - Every scenario question classifies as its family expects with the app's own rules, and the app's retrieval reads no Restricted - Financial file for a family that expects an answer.
 - A timed-out turn is an ERROR row, and an app that is not running stops the run in preflight.
+- The Signals configuration is left alone when it is the same (same text, on demand, no schedule saved), replaced with its model, integration and notification severities kept and any saved schedule cleared when it differs, and written for a stream that has none only when both options are given. A failed read or write stops the run, and so does a read that answers without a configuration. No scan endpoint is ever called.
+- A gap answer reads as not found when it says nothing was found or could be located, that there is no file, record or mention, that the assistant has no information on it, or that the files or documents do not cover, state or list it. What one named file leaves out ("the pricing memo doesn't state a discount above 8%"), what a human did not do, and what the client's own records or a third party lack are facts, and do not read as not found.
 - No secret reaches stdout or a run log.

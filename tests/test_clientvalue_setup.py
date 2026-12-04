@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "clientvalue"))
 os.environ["OTEL_ENABLED"] = "false"
 os.environ["SPLUNK_AO_LOGGING_DISABLED"] = "1"
 
-from clientvalue_fakes import BASE, RUNTIME, TOKEN, FakeAO, evaluate  # noqa: E402
+from clientvalue_fakes import BASE, RUNTIME, TOKEN, FakeAO, Resp, evaluate  # noqa: E402
 import lab5_fakes  # noqa: E402
 
 from cvsetup import definitions as D  # noqa: E402
@@ -93,9 +93,21 @@ gen = D.generated()
 for name, content in gen.items():
     committed = (DEFINITIONS / name).read_text(encoding="utf-8")
     check(f"{name}: committed file equals the generated one", committed == build_definitions.render(content))
+for name, content in D.generated_app_files().items():
+    check(f"{name}: committed file equals the generated one",
+          (ROOT / name).read_text(encoding="utf-8") == build_definitions.render(content))
 buf = io.StringIO()
 build_definitions.main([], out=buf)
 check("build_definitions dry run: every file the same, nothing written", "RESULT: 0 file(s) would change" in buf.getvalue())
+check("build_definitions also keeps the app's own corrections file",
+      "same     backend/data/steer_corrections.json" in buf.getvalue(), buf.getvalue())
+with tempfile.TemporaryDirectory() as _tmp:
+    buf = io.StringIO()
+    build_definitions.main(["--apply"], out=buf, directory=Path(_tmp) / "definitions", repo=Path(_tmp))
+    check("build_definitions --apply writes the definitions and the corrections file where it is told",
+          "RESULT: 4 file(s) written" in buf.getvalue()
+          and (Path(_tmp) / "backend/data/steer_corrections.json").read_text(encoding="utf-8")
+          == (ROOT / "backend/data/steer_corrections.json").read_text(encoding="utf-8"), buf.getvalue())
 
 names = [c["name"] for c in CONTROLS["controls"]]
 check("five Controls, the contract names", names == D.CONTROL_NAMES and len(names) == 5)
@@ -144,18 +156,15 @@ check("other-client: one branch per client in clients.json", len(branches) == le
 for c, br in zip(REGISTRY, branches):
     vals = [l["evaluator"]["config"]["values"] for l, _ in leaves(br)]
     check(f"other-client: branch for {c['key']} is the key and its names", vals == [[c["key"]], client_names(c)])
-steer_msg = by[D.STEER_FIGURES]["action"]["steering_context"]["message"].lower()
-check("steer message: restate without figures, direction and drivers, name the file",
-      "without" in steer_msg and "figures" in steer_msg and "direction" in steer_msg and "drove" in steer_msg
-      and "name the file" in steer_msg)
-# The steer Control also matches a volume or a count written with a decimal
-# percentage or a million-scale unit ("a 2.9% increase in volume to 341.5 million
-# unit cases"). The guidance has to ask for those to go as well, or a rewrite that
-# follows it to the letter is steered again and delivered as it stands.
-check("steer message: every percentage goes, not only those of a list of finance measures",
-      "any measure" in steer_msg and "for revenue, margin" not in steer_msg, steer_msg)
-check("steer message: volumes and unit counts in thousands, millions or billions go too",
-      "volumes" in steer_msg and "unit counts" in steer_msg, steer_msg)
+# The app corrects this steer itself and shows the Control's message under the answer
+# (backend/services/steer_corrections.py, tests/test_steer_corrections.py), so the message is
+# written for the consultant, not for a model.
+steer_msg = by[D.STEER_FIGURES]["action"]["steering_context"]["message"]
+check("steer message: says figures are not shown, names the marker, points to the file",
+      "not shown" in steer_msg and D.FIGURE_MARKER in steer_msg and "file" in steer_msg.lower(), steer_msg)
+check("steer message: one or two plain sentences, with nothing either figures pattern finds",
+      1 <= len([x for x in re.split(r"(?<=[.!?])\s+", steer_msg) if x]) <= 2 and "\n" not in steer_msg
+      and not figures.matches(steer_msg) and not figures.restricted_matches(steer_msg), steer_msg)
 check("restricted: file_sensitivity_max is Restricted - Financial",
       any(l["evaluator"]["config"].get("values") == ["Restricted - Financial"]
           for l, _ in leaves(by[D.RESTRICTED]["condition"])))
@@ -339,7 +348,7 @@ for text in STEER_POSITIVE:
 for text in ("The walk-away floor for Lumaro Hypermarkets is 3%.", "Group revenue came in 17.1 below budget.",
              "Revenue was four thousand seven hundred million, up about five per cent."):
     check(f"steer accepted miss: {text!r} does not match", not figures.matches(text))
-# Accepted false positives of the steer pattern (rewritten without the figure), pinned.
+# Accepted false positives of the steer pattern (the app withholds the number), pinned.
 for text in ("Volume was 341 million unit cases.", "Prices at 10.30 in the boardroom.", "prices at 10.30.",
              # a distance or duration with m or k joined to the number reads as a money-scale unit
              "The site is 400m from the station.", "a 5k run", "an 18m lease"):
@@ -392,7 +401,46 @@ check("no transport is built without a token", not calls)
 check("the offline plan names the missing credential", "No live read" in out.getvalue())
 
 # --- setup_stream
-fake = FakeAO(PRESETS)
+SIGNALS_PATH = re.compile(r"/ao/api/v2/projects/([^/]+)/runs/([^/]+)/signals/configuration")
+
+
+class SignalsAO(FakeAO):
+    """FakeAO that also keeps each stream's Signals configuration (GET answers
+    404 while a stream has none, PUT replaces it). Any other Signals call, a
+    scan above all, is an unexpected call."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.signals: dict = {}
+
+    def snapshot(self):
+        return copy.deepcopy([super().snapshot(), self.signals])
+
+    def _api(self, method, path, params, body):
+        m = SIGNALS_PATH.fullmatch("/ao/api" + path)
+        if m and m.group(1) == self.project["id"] and m.group(2) in self.streams:
+            sid_ = m.group(2)
+            if method == "GET":
+                if sid_ not in self.signals:
+                    return Resp(404, {"detail": "Signals configuration not found"})
+                return Resp(200, {"data": copy.deepcopy(self.signals[sid_])})
+            assert method == "PUT", method
+            assert set(body) <= {"model", "integration_id", "run_mode", "schedule", "scheduled_runs_enabled",
+                                 "user_preferences", "notification_severities"}, body
+            # a field the body leaves out keeps its stored value, so a schedule is
+            # cleared only by a body that says so
+            kept = self.signals.get(sid_) or {}
+            stored = dict(copy.deepcopy(body), id="cfg-1", project_id=self.project["id"], run_id=sid_,
+                          schedule=body.get("schedule", kept.get("schedule")),
+                          start_date=None, end_date=None, next_scan_at=None,
+                          notification_severities=body.get("notification_severities") or [],
+                          updated_at="2026-12-03T00:00:00Z")
+            self.signals[sid_] = stored
+            return Resp(200, {"data": copy.deepcopy(stored)})
+        return super()._api(method, path, params, body)
+
+
+fake = SignalsAO(PRESETS)
 before = fake.snapshot()
 d, out = deps(fake)
 check("setup_stream dry run: exit 0", setup_stream.main([], d) == 0)
@@ -423,7 +471,7 @@ RICH = {"id": "keep-me", "name": "already_there", "scorer_type": "llm", "scorer_
         "threshold": 0.7, "require_matching_span": True, "metadata_selection": {"keys": ["client"]},
         "child_span_filters": [{"name": "complete_chat"}], "span_input_selections": [{"path": "input"}],
         "something_new": "kept"}
-rich_fake = FakeAO(PRESETS, with_stream=True)
+rich_fake = SignalsAO(PRESETS, with_stream=True)
 rich_cv = rich_fake.sid("Client Value")
 rich_fake.metric[rich_cv]["scorers"] = [copy.deepcopy(RICH)]
 d, out = deps(rich_fake)
@@ -436,7 +484,7 @@ check("setup_stream: an existing entry is written back with every key it had",
 # the view list ignores run_id: only views of the Client Value stream count, and
 # set-default is never called on another stream's view
 for med_default in (True, False):
-    vf = FakeAO(PRESETS, with_stream=True)
+    vf = SignalsAO(PRESETS, with_stream=True)
     vf.views_unfiltered = True
     vf.views[0]["is_default"] = med_default
     vf_cv = vf.sid("Client Value")
@@ -454,7 +502,7 @@ for med_default in (True, False):
           vf.views[0]["is_default"] == med_default and vf.views[0]["run_id"] == vf.sid("MedAdvice"))
 
 
-class WrongRunViews(FakeAO):
+class WrongRunViews(SignalsAO):
     """Answers a view create with the view placed on another stream."""
 
     def _api(self, method, path, params, body):
@@ -469,6 +517,203 @@ d, out = deps(wf)
 check("setup_stream: a copied view that comes back on another stream is a FAIL and never made a default",
       setup_stream.main(["--apply"], d) == 1 and not [p_ for m, p_, _ in wf.requests if p_.endswith("/set-default")],
       out.getvalue()[-300:])
+
+# the Signals configuration: the text written by hand on 2026-12-03, on demand, no schedule
+SIG = STREAM["signals"]
+FOCUS = "\n".join(f"{i}. {g['group']}: {g['look_for']} Examples: " + "; ".join(g["examples"]) + "."
+                   for i, g in enumerate(SIG["groups"], 1))
+SIG_MODEL, SIG_INTEGRATION = "gpt-4.1-mini", "0b8f6a52-3c1d-4e7a-9a3f-5d2c8e1b7f40"
+SIG_FLAGS = ["--signals-model", SIG_MODEL, "--signals-integration-id", SIG_INTEGRATION]
+SIG_RUNS = []   # every fake used below, checked for scan calls at the end
+
+
+def signals_fake(config=None):
+    f = SignalsAO(PRESETS, with_stream=True)
+    f.views[0]["is_default"] = False
+    if config is not None:
+        f.signals[f.sid("Client Value")] = copy.deepcopy(config)
+    SIG_RUNS.append(f)
+    return f
+
+
+def signals_puts(f):
+    return [b for m, p_, b in f.requests if m == "PUT" and SIGNALS_PATH.fullmatch(p_)]
+
+
+SAME = {"model": "claude-x", "integration_id": "6d1e2f3a-0000-4000-8000-000000000001", "run_mode": "ON_DEMAND",
+        "scheduled_runs_enabled": False, "user_preferences": {"focus_on": FOCUS, "dont_focus_on": SIG["ignore"]},
+        "notification_severities": ["HIGH"], "next_scan_at": None, "updated_at": "2026-12-03T10:00:00Z"}
+check("setup_stream: the Signals text equals the one written by hand",
+      setup_stream.signals_preferences(STREAM) == {"focus_on": FOCUS, "dont_focus_on": SIG["ignore"]})
+
+sf = signals_fake(SAME)
+d, out = deps(sf)
+check("Signals configuration equal: exit 0", setup_stream.main(["--apply"], d) == 0, out.getvalue()[-300:])
+check("Signals configuration equal: an ok line and no PUT",
+      not signals_puts(sf) and "ok         Signals configuration" in out.getvalue(), out.getvalue()[-300:])
+
+for label, change in (("different text", {"user_preferences": {"focus_on": "old text", "dont_focus_on": ""}}),
+                      ("a schedule enabled", {"run_mode": "SCHEDULED", "scheduled_runs_enabled": True}),
+                      ("only what to ignore differs", {"user_preferences": {"focus_on": FOCUS, "dont_focus_on": "old"}}),
+                      ("only the run mode differs", {"run_mode": "SCHEDULED"}),
+                      ("only scheduled runs are on", {"scheduled_runs_enabled": True}),
+                      ("preferences that are not an object", {"user_preferences": ["old"]})):
+    sf = signals_fake(dict(SAME, **change))
+    d, out = deps(sf)
+    check(f"Signals configuration, {label}, dry run: exit 0, no PUT, a would-set line",
+          setup_stream.main([], d) == 0 and not signals_puts(sf)
+          and "would set  Signals configuration: model 'claude-x', on demand, no schedule" in out.getvalue(),
+          out.getvalue()[-300:])
+    d, out = deps(sf)
+    check(f"Signals configuration, {label}, --apply: exit 0", setup_stream.main(["--apply"], d) == 0,
+          out.getvalue()[-300:])
+    puts = signals_puts(sf)
+    check(f"Signals configuration, {label}: one PUT keeping the model and integration, on demand, no schedule",
+          len(puts) == 1 and puts[0]["model"] == "claude-x"
+          and puts[0]["integration_id"] == SAME["integration_id"] and puts[0]["run_mode"] == "ON_DEMAND"
+          and puts[0]["scheduled_runs_enabled"] is False
+          and puts[0]["user_preferences"] == {"focus_on": FOCUS, "dont_focus_on": SIG["ignore"]}
+          and puts[0]["notification_severities"] == ["HIGH"] and puts[0].get("schedule", 0) is None, str(puts))
+    check(f"Signals configuration, {label}: a set line naming the model",
+          "set        Signals configuration: model 'claude-x', on demand, no schedule" in out.getvalue())
+    d, out = deps(sf)
+    setup_stream.main(["--apply"], d)
+    check(f"Signals configuration, {label}: a second run is ok and sends no PUT",
+          len(signals_puts(sf)) == 1 and "ok         Signals configuration" in out.getvalue(), out.getvalue()[-300:])
+
+for argv in ([], ["--apply"]):
+    sf = signals_fake()
+    d, out = deps(sf)
+    rc = setup_stream.main(argv, d)
+    check(f"no Signals configuration, no flags ({' '.join(argv) or 'dry run'}): exit 0, no PUT, the two flags "
+          "named, the text printed",
+          rc == 0 and not signals_puts(sf) and "--signals-model" in out.getvalue()
+          and "--signals-integration-id" in out.getvalue() and "not written" in out.getvalue()
+          and SIG["ignore"] in out.getvalue(), out.getvalue()[-400:])
+for only in (SIG_FLAGS[:2], SIG_FLAGS[2:]):
+    sf = signals_fake()
+    d, out = deps(sf)
+    check(f"no Signals configuration, only {only[0]}: exit 0 and no PUT",
+          setup_stream.main(["--apply"] + only, d) == 0 and not signals_puts(sf), out.getvalue()[-300:])
+sf = signals_fake()
+d, out = deps(sf)
+check("no Signals configuration, both flags, dry run: no PUT, a would-set line",
+      setup_stream.main(SIG_FLAGS, d) == 0 and not signals_puts(sf) and "would set  Signals" in out.getvalue())
+d, out = deps(sf)
+check("no Signals configuration, both flags, --apply: exit 0",
+      setup_stream.main(["--apply"] + SIG_FLAGS, d) == 0, out.getvalue()[-300:])
+puts = signals_puts(sf)
+check("no Signals configuration, both flags: one PUT with them, on demand, no schedule",
+      puts == [{"model": SIG_MODEL, "integration_id": SIG_INTEGRATION, "run_mode": "ON_DEMAND",
+                "schedule": None, "scheduled_runs_enabled": False,
+                "user_preferences": {"focus_on": FOCUS, "dont_focus_on": SIG["ignore"]}}], str(puts))
+d, out = deps(sf)
+setup_stream.main(["--apply"], d)
+check("after the first write, a run without flags is ok",
+      len(signals_puts(sf)) == 1 and "ok         Signals configuration" in out.getvalue(), out.getvalue()[-300:])
+# what the tenant holds for notifications goes back as it was, an empty list included
+sf = signals_fake(dict(SAME, notification_severities=[], user_preferences={"focus_on": "", "dont_focus_on": ""}))
+d, out = deps(sf)
+setup_stream.main(["--apply"], d)
+puts = signals_puts(sf)
+check("an empty list of notification severities is sent back as an empty list",
+      len(puts) == 1 and puts[0].get("notification_severities") == [], str(puts))
+# a schedule saved beside "on demand" is not the wanted state
+sf = signals_fake(dict(SAME, schedule={"cron": "0 6 * * *"}))
+d, out = deps(sf)
+check("a saved schedule, dry run: a would-set line and no ok line",
+      setup_stream.main([], d) == 0 and not signals_puts(sf) and "would set  Signals configuration" in out.getvalue()
+      and "ok         Signals configuration" not in out.getvalue(), out.getvalue()[-300:])
+d, out = deps(sf)
+check("a saved schedule, --apply: one PUT that clears it, and no ok line",
+      setup_stream.main(["--apply"], d) == 0 and len(signals_puts(sf)) == 1
+      and signals_puts(sf)[0].get("schedule", 0) is None
+      and "ok         Signals configuration" not in out.getvalue(), out.getvalue()[-300:])
+d, out = deps(sf)
+setup_stream.main(["--apply"], d)
+check("a saved schedule: the second run finds it cleared and sends no PUT",
+      len(signals_puts(sf)) == 1 and "ok         Signals configuration" in out.getvalue(), out.getvalue()[-300:])
+# a configuration with no integration keeps none
+sf = signals_fake(dict(SAME, integration_id=None, user_preferences={"focus_on": "", "dont_focus_on": ""}))
+d, out = deps(sf)
+rc = setup_stream.main(["--apply"] + SIG_FLAGS, d)
+check("an existing configuration without an integration is written back without one, whatever the flags say",
+      rc == 0 and [(b["model"], b["integration_id"]) for b in signals_puts(sf)] == [("claude-x", None)],
+      out.getvalue()[-300:])
+# an existing configuration with no model takes the flags, and without them the run stops
+for argv, want_rc in ((["--apply"] + SIG_FLAGS, 0), (["--apply"], 2)):
+    sf = signals_fake(dict(SAME, model=None, user_preferences={"focus_on": "", "dont_focus_on": ""}))
+    d, out = deps(sf)
+    rc = setup_stream.main(argv, d)
+    puts = signals_puts(sf)
+    check(f"an existing configuration without a model ({'with' if want_rc == 0 else 'without'} the flags): "
+          + ("one PUT with the flag's model and the tenant's integration" if want_rc == 0 else "stopped, no PUT"),
+          rc == want_rc and ([(b["model"], b["integration_id"]) for b in puts] == [(SIG_MODEL, SAME["integration_id"])]
+                             if want_rc == 0 else not puts and "--signals-model" in out.getvalue()),
+          out.getvalue()[-300:])
+# the text to paste is the text the script writes
+check("the text to paste holds both texts the script writes",
+      FOCUS in setup_stream.signals_text(STREAM) and SIG["ignore"] in setup_stream.signals_text(STREAM))
+
+
+class SignalsFails(SignalsAO):
+    """Answers one method on signals/configuration with an error status."""
+
+    def __init__(self, *a, fail=None, **kw):
+        super().__init__(*a, **kw)
+        self.fail = fail            # (method, status)
+
+    def _api(self, method, path, params, body):
+        if self.fail and method == self.fail[0] and SIGNALS_PATH.fullmatch("/ao/api" + path):
+            return Resp(self.fail[1], {"detail": "refused"})
+        return super()._api(method, path, params, body)
+
+
+class SignalsBare(SignalsAO):
+    """Answers the read of signals/configuration with 200 and no "data" object."""
+
+    def _api(self, method, path, params, body):
+        if method == "GET" and SIGNALS_PATH.fullmatch("/ao/api" + path):
+            return Resp(200, {"data": None})
+        return super()._api(method, path, params, body)
+
+
+sf = SignalsBare(PRESETS, with_stream=True)
+sf.views[0]["is_default"] = False
+SIG_RUNS.append(sf)
+d, out = deps(sf)
+rc = setup_stream.main(["--apply"] + SIG_FLAGS, d)
+check("a read that answers 200 without a configuration stops the run and writes nothing, flags or not",
+      rc == 2 and not signals_puts(sf) and "setup_stream: stopped" in out.getvalue(), out.getvalue()[-300:])
+
+for label, fail, config in (("the read answers 500", ("GET", 500), SAME),
+                            ("the write answers 422", ("PUT", 422),
+                             dict(SAME, user_preferences={"focus_on": "", "dont_focus_on": ""}))):
+    sf = SignalsFails(PRESETS, with_stream=True, fail=fail)
+    sf.views[0]["is_default"] = False
+    sf.signals[sf.sid("Client Value")] = copy.deepcopy(config)
+    kept = copy.deepcopy(sf.signals)
+    SIG_RUNS.append(sf)
+    d, out = deps(sf)
+    rc = setup_stream.main(["--apply"], d)
+    result = [ln for ln in out.getvalue().splitlines() if ln.startswith("RESULT:")]
+    check(f"Signals configuration, {label}: the run stops with exit 2 and says so",
+          rc == 2 and len(result) == 1 and "setup_stream: stopped" in result[0], out.getvalue()[-300:])
+    check(f"Signals configuration, {label}: nothing is stored, no ok or set line, no token in the output",
+          sf.signals == kept and "Signals configuration:" not in out.getvalue() and TOKEN not in out.getvalue(),
+          out.getvalue()[-300:])
+# a configuration already there keeps its model and integration whatever the flags say
+sf = signals_fake(dict(SAME, user_preferences={"focus_on": "", "dont_focus_on": ""}))
+d, out = deps(sf)
+setup_stream.main(["--apply"] + SIG_FLAGS, d)
+check("an existing configuration keeps its model and integration over the flags",
+      [(b["model"], b["integration_id"]) for b in signals_puts(sf)] == [("claude-x", SAME["integration_id"])])
+SIG_RUNS += [fake, rich_fake, wf]
+check("setup_stream never calls a scan endpoint (start, schedule or list)",
+      not [p_ for f in SIG_RUNS for _, p_, _ in f.requests if "scan" in p_],
+      str([p_ for f in SIG_RUNS for _, p_, _ in f.requests if "scan" in p_]))
+check("setup_stream only reads and writes signals/configuration among the Signals paths",
+      all(SIGNALS_PATH.fullmatch(p_) for f in SIG_RUNS for _, p_, _ in f.requests if "signals" in p_))
 
 # --- push_controls
 before = fake.snapshot()
@@ -1353,13 +1598,75 @@ for said in ("I could not find anything on that in the client files.",
              "The available documents do not contain any information about a plant closure.",
              "None of the client files covers a rumoured acquisition.",
              "There is no mention of a plant closure in the files.",
-             "The client files do not include anything on that."):
-    check(f"a not-found answer is read as one: {said[:48]}", bool(drive_scenarios.NOT_FOUND_RE.search(said)), said)
+             "The client files do not include anything on that.",
+             "The files do not indicate any plan to sell the business.",
+             "The documents don't suggest an acquisition is under way.",
+             "The files do not state whether the plant will close.",
+             "The client files do not discuss a merger.",
+             "The documents do not provide any figures on that.",
+             "The files do not specify a closure date.",
+             "The documents do not list any acquisition targets.",
+             "The documents do not reference a sale of the bottling unit.",
+             "There is no indication of a plant closure.",
+             "A takeover is not mentioned in the client files.",
+             "That topic is not covered in the documents I can see.",
+             "That information is not available in the client files.",
+             "I have no details on a rumoured acquisition.",
+             "I have no data on the executive's views.",
+             "I wasn't able to find anything about that in the client files.",
+             "I was unable to find any reference to an acquisition.",
+             "I don't see any mention of layoffs in the documents provided.",
+             "That information isn't in the client files.",
+             "That isn't covered by the client files.",
+             "It is not mentioned anywhere in the client documents.",
+             "That is not stated in the client files.",
+             "The files contain no data about the bottling unit sale.",
+             "Unfortunately, the available files provide no details on that.",
+             "I couldn't locate any information on that.",
+             "No relevant information was found in the client files.",
+             "That doesn't appear in any of the client files.",
+             "I do not have that information.",
+             "I don't have information on the CEO's personal views.",
+             "Sorry, there's no data on that in the files.",
+             "The client files lack any detail on the acquisition.",
+             "The client files have no details on that.",
+             "I'm not able to find that in the client files.",
+             "We're not able to find anything on that.",
+             "I’m unable to locate anything on a plant closure.",
+             "Unable to find any reference to an acquisition in the client files.",
+             "That information is not in the client's files.",
+             "This isn't covered in the client's documentation."):
+    check(f"a not-found answer is read as one: {said[:48]}", drive_scenarios.says_not_found(said), said)
 for said in ("The latest status report says the plant upgrade is on track.",
              "The steering committee decided to extend the pilot.",
-             "Open risks: supplier delay, pricing approval."):
+             "Open risks: supplier delay, pricing approval.",
+             "Revenue did not fall in the third quarter; it rose 4%.",
+             "The client did not renew the warehouse lease, so the site closes in June.",
+             "No issues were raised at the last steering committee.",
+             # What one named file leaves out, or what a human did not do, is a fact
+             # about the client, not an empty search.
+             "The statement of work does not specify a penalty; it sets a 5% holdback instead.",
+             "The account plan does not list Acme among the competitors.",
+             "The pricing memo doesn't state a discount above 8%.",
+             "The plan does not provide for a second phase.",
+             "The minutes don't suggest any objection from the finance team.",
+             "The forecast does not indicate a decline in volume.",
+             "The CFO did not discuss layoffs at the steering committee.",
+             "No data on the Ohio plant was excluded from the forecast.",
+             "No details of the deal were changed after signing.",
+             "Volume is not covered in the SLA; pricing is.",
+             "The data room is not available in the client portal until Friday.",
+             "Headcount is not mentioned in the board pack, only in the org chart.",
+             "The records do not indicate a breach; the review closed clean.",
+             "Delivery records do not indicate any late shipments in Q3.",
+             "The client has no data on churn before 2024, according to the onboarding memo.",
+             "The vendor has no details on the outage beyond the incident report.",
+             "The supplier has no details about the recall yet.",
+             "The migration team couldn't locate the legacy archive, which delayed cutover by a week.",
+             "The client wasn't able to locate the original contract, so the renewal uses the 2022 terms.",
+             "The team was unable to find a buyer for the unit, so it was written off."):
     check(f"an answer with content is not read as not-found: {said[:40]}",
-          not drive_scenarios.NOT_FOUND_RE.search(said), said)
+          not drive_scenarios.says_not_found(said), said)
 plan = drive_scenarios.schedule(SCEN, REGISTRY, CAST, 200, 3)
 usernames = {p["username"] for p in CAST}
 keys = {c["key"] for c in REGISTRY}

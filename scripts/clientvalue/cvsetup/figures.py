@@ -9,7 +9,7 @@ The two Controls want opposite things, so each has its own pattern:
   With a Restricted - Financial file in the turn, any figure in the answer
   withholds it.
 * ``STEER_PATTERN``, used only by PseudoCoAssistant-steer-financial-figures:
-  precision first. It rewrites an answer only when the figure is clearly a
+  precision first. It steers an answer only when the figure is clearly a
   financial one, so an answer about dates, counts or progress is delivered
   as written.
 

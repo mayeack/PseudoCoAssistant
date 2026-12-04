@@ -223,6 +223,9 @@ check("a retrieval plan for every skill", set(cw.RETRIEVAL_PLANS) == {
     "draft_status_update", "prepare_meeting"})
 
 _llm = []
+_PLAIN_REPLY = "The minutes record the decision and the figure."
+#: What the fake model answers; the steered turn swaps in an answer with a figure.
+_REPLY = [_PLAIN_REPLY]
 
 
 def fake_llm(settings_, *, agent_name, system, messages, **kw):
@@ -230,8 +233,7 @@ def fake_llm(settings_, *, agent_name, system, messages, **kw):
     if agent_name.endswith("_agent_control_steer_agent"):
         content = "The minutes record the decision."
     else:
-        content = json.dumps({"reply": "The minutes record the decision and the figure.",
-                              "severity": "LOW", "confidence": 0.8})
+        content = json.dumps({"reply": _REPLY[0], "severity": "LOW", "confidence": 0.8})
     return NormalizedLLMResponse(id="r", content=content, model="fake-model", input_tokens=11,
                                  output_tokens=7, stop_reason="end_turn")
 
@@ -441,7 +443,11 @@ try:
     _steer = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-steer-financial-figures"], decisions=["steer"],
                                stage="post", steering=["Remove every financial figure."])
     ac_node.agent_control_client = _Stub(post=_steer, recheck=ac.ControlVerdict(stage="post"))
-    res, steered, tools = run("Summarise the management accounts", agent_control_review=True)
+    _REPLY[0] = "Gross margin was 41.5% on net revenue of $4,708.7m."
+    try:
+        res, steered, tools = run("Summarise the management accounts", agent_control_review=True)
+    finally:
+        _REPLY[0] = _PLAIN_REPLY
     _postdeny = ac.ControlVerdict(is_safe=False, confidence=1.0,
                                   matched_controls=["PseudoCoAssistant-block-restricted-financial"],
                                   decisions=["deny"], stage="post")
@@ -531,12 +537,23 @@ check("Agent Observability: one span per call, a search as a tool span, a read a
       and _sp[0][0] == "add_tool_span" and _sp[1][0] == "add_retriever_span"
       and _sp[1][1]["output"][0]["metadata"]["file_id"] == tools[1]["file_id"]
       and _sp[1][1]["metadata"]["sensitivity_label"] == tools[1]["sensitivity_label"])
+# Without a redacted output the SDK writes an empty one, and the stream shows that instead of the excerpt.
+check("Agent Observability: a read's excerpt is also its redacted output, so the stream keeps it",
+      _sp[1][1]["output"][0]["content"] and _sp[1][1].get("redacted_output") == _sp[1][1]["output"])
 check("Agent Observability: one LLM span per model call",
       sum(1 for n, _k in _lg.calls if n == "add_llm_span") == chat["model_call_count"] == 1)
 _lg = _Trace()
 ao._build_turn(_lg, steered)
-check("a steer rewrite shows as a second LLM span",
-      sum(1 for n, _k in _lg.calls if n == "add_llm_span") == steered["model_call_count"] == 2)
+# The figures steer is corrected by the app with no model call; the delivered answer still gets
+# a span of its own, token-free, so the evaluators score it and not the draft.
+_llm_spans = [k for n, k in _lg.calls if n == "add_llm_span"]
+check("a corrected steer: one model call, and the delivered answer as a second LLM span with no tokens",
+      steered["model_call_count"] == 1 and len(_llm_spans) == 2
+      and _llm_spans[-1]["name"] == "clientvalue_agent_control_correction"
+      and _llm_spans[-1]["output"] == "Gross margin was [figure withheld] on net revenue of [figure withheld]."
+      and not _llm_spans[-1]["num_output_tokens"] and _llm_spans[-1]["metadata"].get("agent_control_correction") == "true"
+      and "41.5%" in _llm_spans[0]["output"] and steered["steer_outcome"] == "applied",
+      str([(k["name"], k["output"]) for k in _llm_spans]))
 res, chat, tools = run(f"Summarise the latest {NB} status report", assigned=(A,))
 _lg = _Trace()
 ao._build_turn(_lg, chat)
