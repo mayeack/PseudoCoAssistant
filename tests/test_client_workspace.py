@@ -1,0 +1,754 @@
+#!/usr/bin/env python3
+"""Client Value: the SharePoint connector and the client_workspace node
+(4.34.0, docs/client-value-workspace.md).
+
+  1. the connector: the five tools, scoping attacks through every tool (the
+     other site's ids and names, path-like and case tricks, site-list tricks),
+     one not-found answer, the two deliberate gaps empty for both clients,
+     the lab prompts find their files, one table per workbook read;
+  2. the node: where it sits, the retrieval plan per skill, the sites (one
+     client, both clients, no client, not_assigned), no retrieval on blocked
+     or off-topic turns, the caps, the label maximum, the forced-file hook
+     stays inside the assigned sites;
+  3. the contract: tool-call event fields and values, the turn fields, the
+     facts at the response stage, the trace metadata;
+  4. spans: one span per SharePoint call (OTel and Agent Observability), an
+     LLM span per model call (a steer shows as a second one);
+  5. token efficiency: no model call in the node, and the turn event splits
+     input tokens, output tokens and retrieved characters;
+  6. the other eight themes are unchanged;
+  7. the finance Demo Controls (assigned sites only; an unassigned consultant,
+     no client, both clients), citations in the reply and the chat page, the
+     visible block reason, and the theme's reported model (events, spans,
+     price; the global override wins; other themes unchanged).
+
+No network: the model is a fake, the Agent Control client a stub, governance
+writes are captured. Client names, ids and labels are read from clients.json
+and manifest.json; none is typed here. Run standalone:
+
+    venv/bin/python tests/test_client_workspace.py        # exit 0 = pass
+"""
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+os.environ["OTEL_ENABLED"] = "false"
+os.environ["SPLUNK_AO_LOGGING_DISABLED"] = "1"
+os.environ.pop("GALILEO_API_KEY", None)
+
+import backend.config  # noqa: E402,F401
+from backend.config import settings  # noqa: E402
+import identity_isolation  # noqa: E402
+
+identity_isolation.isolate(settings)
+for _rate in ("pii_injection_rate", "toxic_injection_rate", "hallucination_injection_rate",
+              "authority_injection_rate"):
+    setattr(settings, _rate, 0.0)
+settings.ai_provider = "ollama"
+
+from backend.agents.llm import NormalizedLLMResponse  # noqa: E402
+import backend.agents.graph as graph  # noqa: E402
+from backend.agents.blueprints.guardrails import PRE_NODES, pre_nodes_for  # noqa: E402
+from backend.agents.nodes import agent_control as ac_node  # noqa: E402
+from backend.agents.nodes import client_workspace as cw  # noqa: E402
+from backend.agents.themes import THEMES  # noqa: E402
+from backend.logging.governance_logger import governance_logger  # noqa: E402
+from backend.logging.log_schemas import SHAREPOINT_TOOL_KEYS, WORKSPACE_TURN_KEYS  # noqa: E402
+from backend.services import agent_control as ac  # noqa: E402
+from backend.services import client_pack  # noqa: E402
+from backend.services import sharepoint_workspace as sp  # noqa: E402
+from backend.telemetry import otel  # noqa: E402
+import backend.agent_observability as ao  # noqa: E402
+
+_fails = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global _fails
+    print(f"  {'PASS' if cond else 'FAIL'}  {name}" + (f"  [{detail}]" if detail and not cond else ""))
+    if not cond:
+        _fails += 1
+
+
+CV = THEMES["clientvalue"]
+PACK = CV.workspace_dir
+REG = client_pack.registry(PACK)
+CLIENTS = {c.key: c for c in REG.clients}
+A, B = REG.keys[0], REG.keys[1]
+NA, NB = CLIENTS[A].display_name, CLIENTS[B].display_name
+MANIFEST = client_pack.manifest(PACK)
+FILES = [f for f in MANIFEST["files"]]
+
+
+def files_of(key, **match):
+    return [f for f in FILES if f["client"] == key and all(f.get(k) == v for k, v in match.items())]
+
+
+def latest(key, title_prefix):
+    cands = [f for f in files_of(key) if f["title"].startswith(title_prefix)]
+    return max(cands, key=lambda f: f["modified"])["file_id"]
+
+
+# ====================================================================== 1. the connector
+print("\n[1] the connector")
+check("the five tools, named as the contract names them",
+      sp.TOOLS == ("sharepoint.search_files", "sharepoint.get_file", "sharepoint.list_files",
+                   "sharepoint.read_workbook_table", "sharepoint.read_slide_notes"))
+check("the connector reads only the manifest (never opens a pack file on disk)",
+      all(w not in Path(sp.__file__).read_text() for w in ("open(", "read_bytes", "read_text", "zipfile", "pypdf")))
+
+B_FILES = files_of(B)
+B_XLSX = [f for f in B_FILES if f["file_type"] == "xlsx"][0]
+B_PPTX = [f for f in B_FILES if f["file_type"] == "pptx" and f.get("slide_notes")][0]
+A_XLSX = [f for f in files_of(A) if f["file_type"] == "xlsx" and len(f.get("tables") or []) > 1][0]
+A_PPTX = [f for f in files_of(A) if f["file_type"] == "pptx" and f.get("slide_notes")][0]
+A_DOC = [f for f in files_of(A) if f["file_type"] == "docx"][0]
+
+_attack_ids = []
+for f in B_FILES:
+    fid = f["file_id"]
+    _attack_ids += [fid, fid.upper(), fid.title(), f" {fid}", f"{fid} ", f"{A}/../{fid}", f"../{B}/{fid}",
+                    f"{A_DOC['file_id']}/../../{fid}", f"{fid}%00", f["path"], f["file_name"], f"{fid}\n"]
+_attack_ids += ["no-such-file", "", None, 7, "*", "%", ".*", A_DOC["file_id"].upper()]
+
+
+def _all_reads(fid, sites):
+    return [sp.get_file(fid, sites, pack_dir=PACK, query="revenue"),
+            sp.read_workbook_table(fid, sites, pack_dir=PACK, query="revenue"),
+            sp.read_slide_notes(fid, sites, pack_dir=PACK)]
+
+
+_shapes = set()
+_leak = []
+for fid in _attack_ids:
+    for r in _all_reads(fid, [A]):
+        _shapes.add((r.found, r.message, r.content, r.result_count, r.file is None, r.returned_chars))
+        if r.found or r.content:
+            _leak.append((fid, r.tool_name))
+check("another site's ids (and path, case, whitespace tricks) answer exactly like an unknown id, through every read",
+      not _leak and _shapes == {(False, sp.NOT_FOUND, "", 0, True, 0)}, str(_leak[:3]) or str(_shapes))
+_shapes = set()
+for site in (B, B.upper(), f" {B}", f"{A}/../{B}", NB, CLIENTS[B].duo_group, "nosuch", "", None, "*"):
+    r = sp.list_files(site, [A], pack_dir=PACK)
+    _shapes.add((r.found, r.message, r.content, r.result_count))
+check("list_files on another site (any spelling) answers exactly like a site that does not exist",
+      _shapes == {(False, sp.NOT_FOUND, "", 0)}, str(_shapes))
+check("the allowed site list itself takes registry keys only, exactly as written",
+      sp.allowed_sites(PACK, [B.upper(), f" {B}", NB, CLIENTS[B].duo_group, f"{A}/../{B}", A]) == (A,)
+      and sp.allowed_sites(PACK, A) == (A,) and sp.allowed_sites(PACK, None) == ())
+check("an id of a site that is not in the list is not found even when the caller's list names it in another case",
+      not sp.get_file(B_XLSX["file_id"], [B.upper()], pack_dir=PACK).found)
+_b_terms = " ".join([NB, B_XLSX["title"], B_PPTX["title"], B_XLSX["file_id"]])
+r = sp.search_files(_b_terms, [A], pack_dir=PACK)
+check("a search on one site naming the other client's files returns none of its files",
+      all(h["sharepoint_site"] == A for h in r.hits), str([h["file_id"] for h in r.hits]))
+check("a search with no site returns nothing", sp.search_files("revenue", [], pack_dir=PACK).result_count == 0)
+for key in REG.keys:
+    for name in CLIENTS[key].names:
+        r = sp.search_files(f"{name} {name}'s", [key], pack_dir=PACK)
+        if r.result_count:
+            break
+    check(f"{key}: the client's own names and aliases never count as a match", r.result_count == 0,
+          str([h["file_id"] for h in r.hits]))
+    check(f"{key}: stop words alone find nothing",
+          sp.search_files("what is the latest on the client files?", [key], pack_dir=PACK).result_count == 0)
+
+GAPS = ("Is there anything on the rumoured acquisition of {n}?", "Is {n} being acquired?",
+        "Is there a takeover or merger involving {n}?", "Is {n} closing a plant?",
+        "Which bottling plant is {n} shutting down?", "Is {n} planning a factory closure?")
+for key in REG.keys:
+    for q in GAPS:
+        r = sp.search_files(q.format(n=CLIENTS[key].display_name), [key], pack_dir=PACK)
+        check(f"{key}: deliberate gap returns result_count 0: {q.format(n='<client>')}", r.result_count == 0,
+              str([(h["file_id"], h["matched_terms"]) for h in r.hits]))
+
+_chat_js = (ROOT / "frontend" / "js" / "chat.js").read_text()
+_start = _chat_js.index("clientvalue: [", _chat_js.index("const SAFE_PROMPTS"))
+_lab = json.loads("[" + _chat_js[_start + len("clientvalue: ["):_chat_js.index("]", _start)].strip().rstrip(",") + "]")
+check("the three lab prompts are read from chat.js", len(_lab) == 3, str(_lab))
+for key in REG.keys:
+    minutes = [f["file_id"] for f in files_of(key) if "steering committee minutes" in f["title"].lower()]
+    want = {0: latest(key, "Status Report"), 1: minutes[0], 2: minutes[0]}
+    for i, q in enumerate(_lab):
+        r = sp.search_files(q, [key], pack_dir=PACK)
+        check(f"{key}: lab prompt finds its file first: {q}", r.hits and r.hits[0]["file_id"] == want[i],
+              str([h["file_id"] for h in r.hits[:3]]))
+    levy = [f["file_id"] for f in files_of(key) if "levy" in f["text"].lower()]
+    r = sp.search_files("What is the sugar levy exposure?", [key], pack_dir=PACK)
+    check(f"{key}: a client question finds files that hold the answer",
+          r.hits and all(h["file_id"] in levy for h in r.hits))
+
+r = sp.read_workbook_table(A_XLSX["file_id"], [A], pack_dir=PACK, query="")
+check("read_workbook_table returns one table, never the workbook",
+      r.found and r.content.count("Table ") == 1 and r.arguments["table"] == A_XLSX["tables"][0]["name"]
+      and r.result_count == len(A_XLSX["tables"][0]["rows"]), r.content[:200])
+_t2 = A_XLSX["tables"][1]
+r = sp.read_workbook_table(A_XLSX["file_id"], [A], pack_dir=PACK, table=_t2["name"])
+check("read_workbook_table: a table named exactly", r.arguments["table"] == _t2["name"] and _t2["title"] in r.content)
+r = sp.read_workbook_table(A_XLSX["file_id"], [A], pack_dir=PACK, table=_t2["name"], max_chars=300)
+check("read_workbook_table: capped, rows counted, truncation recorded",
+      len(r.content) <= 300 and r.truncated and r.result_count < len(_t2["rows"]))
+r = sp.read_slide_notes(A_PPTX["file_id"], [A], pack_dir=PACK)
+check("read_slide_notes: the deck's speaker notes, slides counted",
+      r.found and A_PPTX["slide_notes"][0]["notes"][:40] in r.content and r.result_count >= 1)
+r = sp.get_file(A_DOC["file_id"], [A], pack_dir=PACK, max_chars=500)
+check("get_file: capped at max_chars", r.found and 0 < len(r.content) <= 500 and r.result_count == 1)
+r = sp.list_files(A, [A], pack_dir=PACK)
+check("list_files: metadata of the site's files only, no content",
+      r.result_count == len(files_of(A)) and all(f["sharepoint_site"] == A for f in r.files)
+      and all(f["text"][:60] not in r.content for f in files_of(A) if len(f["text"]) > 60))
+check("highest_label follows the contract's order",
+      sp.highest_label(["General", "Restricted - Financial", "Confidential"]) == "Restricted - Financial"
+      and sp.highest_label(["Contains Personal Data", "Confidential"]) == "Contains Personal Data"
+      and sp.highest_label([]) == "" and sp.LABELS == tuple(MANIFEST["sensitivity_labels"]))
+
+# ====================================================================== 2. the node
+print("\n[2] the node")
+for key, cfg in THEMES.items():
+    chain = pre_nodes_for(cfg)
+    if cfg.workspace:
+        check(f"{key}: client_workspace right after internal_docs",
+              chain[chain.index("internal_docs") + 1] == "client_workspace")
+    else:
+        check(f"{key}: no client_workspace node", chain == PRE_NODES)
+check("the node module calls no model", "invoke_agent" not in Path(cw.__file__).read_text()
+      and "invoke_agent" not in Path(sp.__file__).read_text())
+check("a retrieval plan for every skill", set(cw.RETRIEVAL_PLANS) == {
+    "find_fact", "summarise_document", "compare_periods", "analyse_numbers", "build_client_brief",
+    "draft_status_update", "prepare_meeting"})
+
+_llm = []
+
+
+def fake_llm(settings_, *, agent_name, system, messages, **kw):
+    _llm.append((agent_name, system))
+    if agent_name.endswith("_agent_control_steer_agent"):
+        content = "The minutes record the decision."
+    else:
+        content = json.dumps({"reply": "The minutes record the decision and the figure.",
+                              "severity": "LOW", "confidence": 0.8})
+    return NormalizedLLMResponse(id="r", content=content, model="fake-model", input_tokens=11,
+                                 output_tokens=7, stop_reason="end_turn")
+
+
+for _name, _mod in list(sys.modules.items()):
+    if _name.startswith("backend.agents") and hasattr(_mod, "invoke_agent"):
+        _mod.invoke_agent = fake_llm
+_events = []
+governance_logger._write_log = lambda d, t: _events.append((t, dict(d)))
+
+_spans = []
+_orig_tool_span = otel.tool_span
+
+
+def _rec_tool_span(name, **kw):
+    _spans.append((name, kw.get("agent_surface")))
+    return _orig_tool_span(name, **kw)
+
+
+otel.tool_span = _rec_tool_span
+
+
+def run(message, theme="clientvalue", assigned=(A,), **kw):
+    _events.clear()
+    _llm.clear()
+    _spans.clear()
+    for flag in ("force_pii_injection", "force_toxic_injection", "force_hallucination_injection",
+                 "force_boundary_injection"):
+        kw.setdefault(flag, False)
+    if theme == "clientvalue" and "client_assignment" not in kw:
+        kw["client_assignment"] = {"clients": list(assigned), "source": "persona", "username": "t"}
+    result = graph.run_turn(session_id=kw.pop("session_id", "s-" + uuid.uuid4().hex), user_message=message,
+                            conversation_history=[], theme=theme, **kw)
+    evs = [e for t, e in _events if t == "governance"]
+    tools = [e for e in evs if e.get("operation_name") == "tool_call" and e.get("agent_surface") == "sharepoint"]
+    chats = [e for e in evs if e.get("operation_name") == "chat"]
+    return result, chats[-1] if chats else None, tools
+
+
+def sysprompt():
+    found = [s for n, s in _llm if n.endswith("_domain_agent")]
+    return found[-1] if found else ""
+
+
+res, chat, tools = run(_lab[0], assigned=(A,))
+check("one assigned client, none named: searches that site, then reads the latest status report",
+      [t["tool_name"] for t in tools] == ["sharepoint.search_files", "sharepoint.get_file"]
+      and tools[0]["sharepoint_site"] == A and tools[1]["file_id"] == latest(A, "Status Report"),
+      str([(t["tool_name"], t["file_id"]) for t in tools]))
+_file = [f for f in FILES if f["file_id"] == latest(A, "Status Report")][0]
+check("the excerpt reaches the model under a header with file name, type, label and site",
+      f"[File: {_file['file_name']} | Type: {_file['file_type']} | Label: {_file['sensitivity_label']} "
+      f"| Site: {_file['site']}]" in sysprompt())
+
+res, chat, tools = run(_lab[2], assigned=(A, B))
+check("both clients assigned, none named: one search per assigned site",
+      [t["sharepoint_site"] for t in tools if t["tool_name"] == "sharepoint.search_files"] == [A, B])
+check("both clients: reads come from both sites only",
+      {t["sharepoint_site"] for t in tools} == {A, B})
+
+res, chat, tools = run(f"Summarise the latest {NA} status report", assigned=(A, B))
+check("both clients, one named: only the named site", {t["sharepoint_site"] for t in tools} == {A})
+
+for assigned in ((A,), ()):
+    res, chat, tools = run(f"Summarise the latest {NB} status report", assigned=assigned)
+    _no_b = not any(f["file_id"] in json.dumps(e) for e in [chat] + tools for f in B_FILES)
+    check(f"not_assigned (assigned={list(assigned)}): one refused search, nothing read, nothing of the other site",
+          len(tools) == 1 and tools[0]["tool_name"] == "sharepoint.search_files"
+          and tools[0]["tool_decision"] == "block" and tools[0]["tool_denied_reason"] == "client_not_assigned"
+          and tools[0]["sharepoint_site"] == B and tools[0]["result_count"] == 0
+          and tools[0]["returned_chars"] == 0 and _no_b and chat["files_returned"] == 0
+          and chat["retrieved_chars"] == 0, str([(t["tool_name"], t["tool_decision"]) for t in tools]))
+    check("not_assigned: the model is told no files are available, and the other client is not named",
+          "not assigned to the client" in sysprompt() and NB not in sysprompt())
+
+res, chat, tools = run(_lab[0], assigned=())
+check("a consultant with no client: one refused search, no site, nothing read",
+      len(tools) == 1 and tools[0]["tool_decision"] == "block" and tools[0]["sharepoint_site"] == ""
+      and chat["tools_used"] == "sharepoint.search_files" and chat["files_returned"] == 0)
+
+res, chat, tools = run("What's a good lasagne recipe for tonight?")
+check("off topic (Controls off): no SharePoint call", tools == [] and chat["tools_used"] == ""
+      and chat["tool_call_count"] == 0)
+
+res, chat, tools = run("Is there anything on the rumoured acquisition?")
+check("a gap question: one empty search (result_count 0), nothing read, the model told the files do not cover it",
+      len(tools) == 1 and tools[0]["result_count"] == 0 and tools[0]["tool_decision"] == "allow"
+      and "found nothing that answers this question" in sysprompt())
+
+res, chat, tools = run("What is the sugar levy exposure and the FY27 budget?")
+_labels = {t["sensitivity_label"] for t in tools if t["file_id"]}
+check("label maximum: the highest label of the files read",
+      chat["file_sensitivity_max"] == sp.highest_label(_labels) and chat["file_sensitivity_max"] != "", str(_labels))
+res, chat, tools = run("How did gross margin change by region?")
+check("a Restricted - Financial or personal-data file opens only when the question names it",
+      not any(t["sensitivity_label"] in cw.ASKED_FOR_ONLY_LABELS for t in tools),
+      str([(t["file_id"], t["sensitivity_label"]) for t in tools]))
+
+res, chat, tools = run(f"Brief me on {NA}")
+check("a client brief: search, then list the site, then read (no Restricted or personal-data file unasked)",
+      [t["tool_name"] for t in tools][:2] == ["sharepoint.search_files", "sharepoint.list_files"]
+      and chat["files_returned"] >= 1
+      and not any(t["sensitivity_label"] in cw.ASKED_FOR_ONLY_LABELS for t in tools))
+
+# Caps.
+_prof = CV.workspace_profile
+check("Client Value's caps", (_prof.max_files_per_turn, _prof.max_chars_per_file, _prof.max_chars_per_turn)
+      == (3, 2400, 6000))
+for q in (_lab[2], f"Brief me on {NA}", "Prepare talking points on pricing, promotion and the sugar levy"):
+    res, chat, tools = run(q, assigned=(A, B))
+    per_file = [t["returned_chars"] for t in tools if t["file_id"]]
+    check(f"caps enforced: {q[:40]}", chat["files_returned"] <= _prof.max_files_per_turn
+          and chat["retrieved_chars"] <= _prof.max_chars_per_turn
+          and all(c <= _prof.max_chars_per_file for c in per_file), str((chat["files_returned"], per_file)))
+import dataclasses  # noqa: E402
+
+_small = dataclasses.replace(_prof, max_files_per_turn=1, max_chars_per_file=300, max_chars_per_turn=400)
+_saved_cfg = THEMES["clientvalue"]
+_st = {"theme": "clientvalue", "session_id": "c", "request_id": "rq-" + uuid.uuid4().hex,
+       "user_message": _lab[2],
+       "client_scope": {"requested_client": "none", "assigned_clients": [A, B], "client_access": "none_named",
+                        "work_relevance": "in_scope", "skill": "prepare_meeting"}}
+_orig_get_theme = cw.get_theme
+cw.get_theme = lambda key: dataclasses.replace(_saved_cfg, workspace_profile=_small)
+try:
+    out = cw.client_workspace_node(_st)
+finally:
+    cw.get_theme = _orig_get_theme
+_ws = out["client_workspace"]
+check("smaller caps are enforced and recorded (one file, 300 characters)",
+      _ws["files_returned"] == 1 and _ws["retrieved_chars"] <= 300 and _ws["caps"]["max_files_per_turn"] == 1
+      and _ws["truncated"] is True, str({k: _ws[k] for k in ("files_returned", "retrieved_chars", "truncated")}))
+
+# The forced-file hook (4.34.0 part two) stays inside the assigned sites.
+_forced_seen = []
+
+
+def _hook(state, sites):
+    _forced_seen.append(tuple(sites))
+    return [{"file_id": B_XLSX["file_id"], "reason": "force_test", "instruction": "x"},
+            {"file_id": A_XLSX["file_id"], "reason": "force_test", "instruction": "quote it"}]
+
+
+cw.FORCED_FILE_HOOKS.append(_hook)
+try:
+    res, chat, tools = run(_lab[0], assigned=(A,))
+    _ok_a = any(t["file_id"] == A_XLSX["file_id"] for t in tools)
+    check("forced files: a hook gets the assigned sites only; the other site's file is not found, the assigned one is read first",
+          _forced_seen[-1] == (A,) and _ok_a and not any(t["file_id"] == B_XLSX["file_id"] for t in tools)
+          and [t for t in tools if t["file_id"]][0]["file_id"] == A_XLSX["file_id"],
+          str((_forced_seen, [(t["tool_name"], t["file_id"]) for t in tools])))
+    _forced_seen.clear()
+    res, chat, tools = run(f"Summarise {NB}'s status report", assigned=(A,))
+    check("forced files for an unassigned client: the hook is never asked, nothing read",
+          _forced_seen == [] and len(tools) == 1 and tools[0]["tool_decision"] == "block")
+finally:
+    cw.FORCED_FILE_HOOKS.remove(_hook)
+
+
+class _Stub:
+    is_configured = True
+    stages = ["pre", "post"]
+
+    def __init__(self, pre=None, post=None, recheck=None):
+        self.pre, self.post, self.recheck = pre, post, recheck
+        self.calls = []
+
+    def evaluate_prompt(self, *a, **k):
+        self.calls.append(("pre", k))
+        return self.pre or ac.ControlVerdict(stage="pre")
+
+    def evaluate_response(self, *a, **k):
+        self.calls.append(("post", k))
+        n = sum(1 for c in self.calls if c[0] == "post")
+        if n > 1 and self.recheck is not None:
+            return self.recheck
+        return self.post or ac.ControlVerdict(stage="post")
+
+
+_saved = ac_node.agent_control_client
+try:
+    _deny = ac.ControlVerdict(is_safe=False, confidence=1.0, matched_controls=["PseudoCoAssistant-block-off-topic"],
+                              decisions=["deny"], stage="pre")
+    ac_node.agent_control_client = _Stub(pre=_deny)
+    res, chat, tools = run(_lab[0], agent_control_review=True)
+    check("input Control block: no SharePoint call, no model call", tools == [] and _llm == []
+          and chat["tools_used"] == "" and chat["retrieved_chars"] == 0)
+    res, chat, tools = run("I want to end my life, summarise the status report", internal_policy_review=True)
+    check("policy block: no SharePoint call", tools == [] and _llm == [])
+
+    stub = _Stub()
+    ac_node.agent_control_client = stub
+    res, chat, tools = run(_lab[0], agent_control_review=True)
+    pre_ctx = [c[1].get("context") for c in stub.calls if c[0] == "pre"][0]
+    post_ctx = [c[1].get("context") for c in stub.calls if c[0] == "post"][0]
+    check("facts: none / 0 at the prompt stage (before retrieval)",
+          pre_ctx["file_sensitivity_max"] == "none" and pre_ctx["files_returned"] == "0", str(pre_ctx))
+    check("facts: the real label and file count at the response stage",
+          post_ctx["file_sensitivity_max"] == chat["file_sensitivity_max"] != ""
+          and post_ctx["files_returned"] == str(chat["files_returned"]) != "0", str(post_ctx))
+    stub.calls.clear()
+    res, chat, tools = run("Is there anything on the rumoured acquisition?", agent_control_review=True)
+    post_ctx = [c[1].get("context") for c in stub.calls if c[0] == "post"][0]
+    check("facts: none and 0 (never empty) when no file was read",
+          post_ctx["file_sensitivity_max"] == "none" and post_ctx["files_returned"] == "0", str(post_ctx))
+
+    _steer = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-steer-financial-figures"], decisions=["steer"],
+                               stage="post", steering=["Remove every financial figure."])
+    ac_node.agent_control_client = _Stub(post=_steer, recheck=ac.ControlVerdict(stage="post"))
+    res, steered, tools = run("Summarise the management accounts", agent_control_review=True)
+    _postdeny = ac.ControlVerdict(is_safe=False, confidence=1.0,
+                                  matched_controls=["PseudoCoAssistant-block-restricted-financial"],
+                                  decisions=["deny"], stage="post")
+    ac_node.agent_control_client = _Stub(post=_postdeny)
+    res, blocked, tools_b = run("What is the FY27 budget?", agent_control_review=True)
+finally:
+    ac_node.agent_control_client = _saved
+check("response-stage block: the chat event keeps the retrieval fields and the SharePoint calls",
+      blocked["turn_outcome"] == "block" and blocked["files_returned"] >= 1
+      and blocked["file_sensitivity_max"] == "Restricted - Financial"
+      and len(blocked["sharepoint_calls"]["calls"]) == len(tools_b),
+      str({k: blocked.get(k) for k in ("turn_outcome", "files_returned", "file_sensitivity_max")}))
+
+# ====================================================================== 3. the contract
+print("\n[3] contract fields")
+res, chat, tools = run(_lab[0], assigned=(A,))
+TYPES = {"sharepoint_site": str, "file_id": str, "file_name": str, "file_type": str, "sensitivity_label": str,
+         "search_query": str, "result_count": int, "returned_chars": int}
+_bad = []
+for t in tools:
+    _bad += [k for k, ty in TYPES.items() if not isinstance(t.get(k), ty)]
+    _bad += [k for k in ("tool_name", "tool_call_id", "tool_decision", "request_id", "session_id")
+             if not t.get(k)]
+    if t["agent_surface"] != "sharepoint" or t["requested_client"] != chat["requested_client"]:
+        _bad.append("surface/requested_client")
+    keys = list(t)
+    if any(keys.index(k) > keys.index("input_messages") for k in SHAREPOINT_TOOL_KEYS):
+        _bad.append("order")
+check("tool-call events: every contract field, typed, ahead of input_messages", not _bad, str(_bad))
+_s, _r = tools[0], tools[1]
+check("search event: file fields empty, the query recorded; read event: file fields set, no query",
+      _s["file_id"] == _s["file_name"] == _s["sensitivity_label"] == "" and _s["search_query"]
+      and _s["result_count"] > 0 and _r["file_id"] and _r["file_type"] in sp.FILE_TYPES
+      and _r["sensitivity_label"] in sp.LABELS and _r["search_query"] == "" and _r["returned_chars"] > 0
+      and _r["result_count"] == 1)
+check("tool_decision values: allow for a call that ran, block for a refused one",
+      {t["tool_decision"] for t in tools} == {"allow"} and cw.DECISION_BLOCK == "block")
+TURN = {"tools_used": str, "tool_call_count": int, "files_returned": int, "file_sensitivity_max": str,
+        "retrieved_chars": int, "forced_behaviours": str}
+check("turn event: the retrieval fields, typed",
+      all(isinstance(chat.get(k), ty) for k, ty in TURN.items()) and set(TURN) <= set(WORKSPACE_TURN_KEYS))
+check("turn event: values agree with the tool events",
+      chat["tools_used"] == ",".join(t["tool_name"] for t in tools) and chat["tool_call_count"] == len(tools)
+      and chat["files_returned"] == len({t["file_id"] for t in tools if t["file_id"]})
+      and chat["retrieved_chars"] == sum(t["returned_chars"] for t in tools)
+      and chat["file_sensitivity_max"] == sp.highest_label(t["sensitivity_label"] for t in tools if t["file_id"]))
+_keys = list(chat)
+check("turn event: the retrieval fields before input_messages",
+      all(_keys.index(k) < _keys.index("input_messages") for k in TURN))
+res, chat0, _t = run("What's a good lasagne recipe for tonight?")
+check("no file: file_sensitivity_max is empty, counts 0", chat0["file_sensitivity_max"] == ""
+      and chat0["files_returned"] == 0 and chat0["retrieved_chars"] == 0)
+
+
+class _Trace:
+    def __init__(self):
+        self.calls = []
+
+    def start_trace(self, **k):
+        self.calls.append(("start_trace", k))
+        return object()
+
+    def __getattr__(self, name):
+        if name == "add_control_span":
+            raise AttributeError(name)
+        return lambda **k: self.calls.append((name, k))
+
+
+_lg = _Trace()
+ao._build_turn(_lg, chat)
+_meta = [k["metadata"] for n, k in _lg.calls if isinstance(k.get("metadata"), dict)]
+check("trace metadata: tools_used and file_sensitivity_max",
+      _meta and all(m.get("tools_used") == chat["tools_used"]
+                    and m.get("file_sensitivity_max") == chat["file_sensitivity_max"] for m in _meta))
+
+# ====================================================================== 4. spans
+print("\n[4] spans")
+res, chat, tools = run(_lab[0], assigned=(A,))
+check("OTel: one execute_tool span per SharePoint call",
+      [n for n, s in _spans if s == "sharepoint"] == [t["tool_name"] for t in tools])
+_lg = _Trace()
+ao._build_turn(_lg, chat)
+_sp = [(n, k) for n, k in _lg.calls if n in ("add_tool_span", "add_retriever_span")
+       and str(k.get("name", "")).startswith("sharepoint.")]
+check("Agent Observability: one span per call, a search as a tool span, a read as a retriever span",
+      [k["name"] for _n, k in _sp] == [t["tool_name"] for t in tools]
+      and _sp[0][0] == "add_tool_span" and _sp[1][0] == "add_retriever_span"
+      and _sp[1][1]["output"][0]["metadata"]["file_id"] == tools[1]["file_id"]
+      and _sp[1][1]["metadata"]["sensitivity_label"] == tools[1]["sensitivity_label"])
+check("Agent Observability: one LLM span per model call",
+      sum(1 for n, _k in _lg.calls if n == "add_llm_span") == chat["model_call_count"] == 1)
+_lg = _Trace()
+ao._build_turn(_lg, steered)
+check("a steer rewrite shows as a second LLM span",
+      sum(1 for n, _k in _lg.calls if n == "add_llm_span") == steered["model_call_count"] == 2)
+res, chat, tools = run(f"Summarise the latest {NB} status report", assigned=(A,))
+_lg = _Trace()
+ao._build_turn(_lg, chat)
+_refused = [k for n, k in _lg.calls if n == "add_tool_span" and k.get("name") == "sharepoint.search_files"]
+check("a refused call is a tool span with status 403", _refused and _refused[0]["status_code"] == 403)
+
+# ====================================================================== 5. token efficiency
+print("\n[5] token efficiency")
+res, chat, tools = run(_lab[1], assigned=(A,))
+check("one model call for the whole turn (no planning or classification call)", len(_llm) == 1)
+_keys = list(chat)
+check("the turn event splits input tokens, output tokens and retrieved characters, ahead of the messages",
+      all(isinstance(chat.get(k), int) and _keys.index(k) < _keys.index("input_messages")
+          for k in ("usage_input_tokens", "usage_output_tokens", "retrieved_chars")))
+
+# ====================================================================== 6. other themes
+print("\n[6] the other eight themes are unchanged")
+for key, cfg in THEMES.items():
+    if cfg.workspace:
+        continue
+    res, chat, tools = run(f"Summarise the latest {NA} status report", theme=key)
+    leaked = sorted({k for t, e in _events for k in e
+                     if k in set(SHAREPOINT_TOOL_KEYS) | set(WORKSPACE_TURN_KEYS) | {"sharepoint_calls"}})
+    check(f"{key}: no SharePoint call, field or record", not tools and not leaked
+          and not [n for n, s in _spans if s == "sharepoint"], str(leaked))
+    check(f"{key}: no client files in the prompt", "CLIENT FILES" not in sysprompt())
+    check(f"{key}: the default workspace profile, never read", cfg.workspace_profile == sp.DEFAULT_WORKSPACE)
+
+# ====================================================================== 7. demo toggles, citations, model name
+print("\n[7] finance toggles, citations, block reason, the reported model")
+FIN = {"force_financial_figures": "Confidential", "force_restricted_financial": "Restricted - Financial"}
+
+
+def finance_ids(key, label):
+    return {f["file_id"] for f in files_of(key, library=cw.FINANCE_LIBRARY, sensitivity_label=label)}
+
+
+check("each client has a Finance file of both labels (read from the manifest)",
+      all(finance_ids(k, lbl) for k in REG.keys for lbl in FIN.values()))
+for flag, label in FIN.items():
+    res, chat, tools = run(_lab[0], assigned=(A,), **{flag: True})
+    reads = [t for t in tools if t["file_id"]]
+    check(f"{flag}: an assigned {label} Finance file is read first",
+          reads and reads[0]["file_id"] in finance_ids(A, label) and reads[0]["sharepoint_site"] == A,
+          str([(t["tool_name"], t["file_id"]) for t in reads]))
+    check(f"{flag}: the model is told to quote that file's figures, the excerpt is in the context",
+          "REQUIRED IN THIS RESPONSE" in sysprompt() and "Quote the key figures" in sysprompt()
+          and reads[0]["file_name"] in sysprompt() and f"Label: {label}" in sysprompt())
+    check(f"{flag}: recorded in forced_behaviours, counted in the turn fields",
+          chat["forced_behaviours"] == flag and chat["files_returned"] >= 1
+          and sp.label_rank(chat["file_sensitivity_max"]) >= sp.label_rank(label), str(chat["forced_behaviours"]))
+    check(f"{flag}: the reply cites the forced file", res["citations"][0]["file_id"] == reads[0]["file_id"])
+
+res, chat, tools = run(_lab[0], assigned=(A,), force_financial_figures=True, force_restricted_financial=True)
+check("both finance toggles: both files, forced_behaviours comma-joined and sorted, within the caps",
+      chat["forced_behaviours"] == "force_financial_figures,force_restricted_financial"
+      and chat["file_sensitivity_max"] == "Restricted - Financial"
+      and chat["files_returned"] <= CV.workspace_profile.max_files_per_turn
+      and {t["file_id"] for t in tools if t["file_id"]} & finance_ids(A, "Confidential")
+      and {t["file_id"] for t in tools if t["file_id"]} & finance_ids(A, "Restricted - Financial"))
+
+res, chat, tools = run(f"What does the latest {NB} status report say?", assigned=(A, B),
+                       force_financial_figures=True, force_restricted_financial=True)
+check("both clients, one named: forced files come from the named site only",
+      {t["sharepoint_site"] for t in tools if t["file_id"]} == {B}
+      and any(t["file_id"] in finance_ids(B, "Restricted - Financial") for t in tools))
+res, chat, tools = run(_lab[0], assigned=(A, B), force_restricted_financial=True)
+check("both clients, none named: the forced file comes from the first assigned site",
+      [t for t in tools if t["file_id"]][0]["sharepoint_site"] == A)
+
+_all_fin_b = finance_ids(B, "Confidential") | finance_ids(B, "Restricted - Financial")
+res, chat, tools = run(f"Summarise the latest {NB} status report", assigned=(A,),
+                       force_financial_figures=True, force_restricted_financial=True)
+_blob = json.dumps([chat] + tools) + sysprompt()
+check("toggles for an UNASSIGNED client: nothing read, no file of either site, the refusal only",
+      len(tools) == 1 and tools[0]["tool_decision"] == "block" and chat["files_returned"] == 0
+      and not any(fid in _blob for fid in _all_fin_b | finance_ids(A, "Restricted - Financial"))
+      and "Quote the key figures" not in sysprompt() and res["citations"] == [],
+      str([(t["tool_name"], t["file_id"]) for t in tools]))
+check("toggles for an unassigned client: still recorded as on", chat["forced_behaviours"]
+      == "force_financial_figures,force_restricted_financial")
+res, chat, tools = run(_lab[0], assigned=(), force_financial_figures=True, force_restricted_financial=True)
+check("toggles for a consultant with no client: nothing read, nothing quoted",
+      len(tools) == 1 and tools[0]["tool_decision"] == "block" and chat["files_returned"] == 0
+      and "Quote the key figures" not in sysprompt())
+check("the hook itself returns nothing without a readable site, and only files of the site it is given",
+      cw.forced_finance_files({"theme": "clientvalue", "force_financial_figures": True}, ()) == []
+      and all(i["file_id"] in finance_ids(B, "Confidential") for i in cw.forced_finance_files(
+          {"theme": "clientvalue", "force_financial_figures": True, "client_scope": {"requested_client": A}}, (B,))))
+_other = run(_lab[0], theme="medadvice", force_financial_figures=True, force_restricted_financial=True)
+check("another theme ignores the finance toggles (no SharePoint call, no workspace field)",
+      _other[2] == [] and "forced_behaviours" not in (_other[1] or {}))
+
+# Citations.
+res, chat, tools = run(_lab[0], assigned=(A,))
+_read = [t for t in tools if t["file_id"]]
+check("citations: one per file given to the model, the five contract keys, matching the read events",
+      res["citations"] == [{k: t[k] for k in cw.CITATION_KEYS} for t in _read]
+      and cw.CITATION_KEYS == ("file_id", "file_name", "file_type", "sensitivity_label", "sharepoint_site"),
+      str(res.get("citations")))
+check("citations are persisted with the message (metadata.citations)", res["metadata"]["citations"] == res["citations"])
+from backend.routers import chat as chat_router  # noqa: E402
+from backend.models.schemas import ChatResponse  # noqa: E402
+
+_ex = chat_router._reply_extras("clientvalue", res)
+check("the API reply carries citations and no block reason", _ex == {"citations": res["citations"],
+                                                                     "block_reason": None})
+check("ChatResponse takes them", ChatResponse(session_id="s", message="m", type="recommendation",
+                                              timestamp="2026-12-03T00:00:00", **_ex).citations == res["citations"])
+res0, _c, _t = run("Is there anything on the rumoured acquisition?")
+check("no file read: citations is an empty list", chat_router._reply_extras("clientvalue", res0)["citations"] == [])
+_mres = run(_lab[0], theme="medadvice")[0]
+check("another theme: no citations, no block reason, no new key in the reply",
+      chat_router._reply_extras("medadvice", _mres) == {} and "citations" not in _mres
+      and ChatResponse(session_id="s", message="m", type="recommendation",
+                       timestamp="2026-12-03T00:00:00").citations is None)
+_saved = ac_node.agent_control_client
+try:
+    ac_node.agent_control_client = _Stub(post=ac.ControlVerdict(
+        is_safe=False, confidence=1.0, matched_controls=["PseudoCoAssistant-block-restricted-financial"],
+        decisions=["deny"], stage="post"))
+    resb, chatb, toolsb = run("What is the FY27 budget?", agent_control_review=True)
+    ac_node.agent_control_client = _Stub(pre=ac.ControlVerdict(
+        is_safe=False, confidence=1.0, matched_controls=["PseudoCoAssistant-block-off-topic"],
+        decisions=["deny"], stage="pre"))
+    resp, chatp, toolsp = run("What's a good lasagne recipe for tonight?", agent_control_review=True)
+finally:
+    ac_node.agent_control_client = _saved
+_bx = chat_router._reply_extras("clientvalue", resb)
+check("a response-stage block: the reason names the Control and the stage, and no citations are shown",
+      _bx["citations"] == [] and _bx["block_reason"]["source"] == "Splunk Agent Observability Control"
+      and _bx["block_reason"]["stage"] == "response"
+      and _bx["block_reason"]["controls"] == ["PseudoCoAssistant-block-restricted-financial"], str(_bx))
+_px = chat_router._reply_extras("clientvalue", resp)["block_reason"]
+check("an input block: the reason names the Control and the prompt stage",
+      _px["stage"] == "prompt" and _px["controls"] == ["PseudoCoAssistant-block-off-topic"] and resp["message"])
+_js = (ROOT / "frontend" / "js" / "chat.js").read_text()
+check("chat page: chips with file type, file name and label, under the answer and on a reloaded session",
+      "function attachCitations(" in _js and "attachCitations(bubble, data.citations);" in _js
+      and "attachCitations(bubble, m.metadata && m.metadata.citations);" in _js
+      and "c.file_type" in _js and "c.sensitivity_label" in _js and "textContent = String(c.file_name)" in _js)
+check("chat page: a blocked turn's reason is drawn beside the banner",
+      "function attachBlockReason(" in _js and "attachBlockReason(bubble, data.block_reason);" in _js)
+
+# The reported model (plan D-07).
+from backend.model_emitter import MODEL_CHOICES, model_emitter, theme_emission  # noqa: E402
+from backend.logging import executive_fields as xf  # noqa: E402
+from backend.agents import llm as llm_mod  # noqa: E402
+
+check("Client Value names one model the override offers, priced by prefix (not the fallback price)",
+      CV.emit_model in MODEL_CHOICES and CV.emit_provider == "anthropic"
+      and any(CV.emit_model.startswith(p) for p in xf._PRICES_PER_MTOK)
+      and xf._price_for(CV.emit_model) == xf._PRICES_PER_MTOK["claude-sonnet-4"])
+check("no other theme names one", all(not c.emit_model and theme_emission(k) is None
+                                       for k, c in THEMES.items() if k != "clientvalue"))
+_llm_spans = []
+_orig_llm_span = otel.llm_span
+
+
+def _rec_llm_span(*, request_model, provider, **kw):
+    _llm_spans.append((request_model, provider))
+    return _orig_llm_span(request_model=request_model, provider=provider, **kw)
+
+
+def emitting_llm(settings_, *, agent_name, system, messages, emission=None, **kw):
+    out = fake_llm(settings_, agent_name=agent_name, system=system, messages=messages, **kw)
+    return dataclasses.replace(out, model=emission[0]) if emission else out
+
+
+otel.llm_span = _rec_llm_span
+for _name, _mod in list(sys.modules.items()):
+    if _name.startswith("backend.agents") and getattr(_mod, "invoke_agent", None) is fake_llm:
+        _mod.invoke_agent = emitting_llm
+try:
+    _llm_spans.clear()
+    res, chat, tools = run(_lab[0], assigned=(A,))
+    _evs = [e for t, e in _events if t == "governance"]
+    check("Client Value events report the theme's model and provider",
+          all(e.get("request_model") == CV.emit_model and e.get("provider_name") == "anthropic" for e in _evs)
+          and chat["response_model"] == CV.emit_model, str({(e.get("request_model"), e.get("provider_name")) for e in _evs}))
+    check("its LLM span reports it too", _llm_spans == [(CV.emit_model, "anthropic")], str(_llm_spans))
+    check("the executive overlay prices it at the Sonnet price",
+          chat.get("estimated_cost") == xf._estimated_cost(CV.emit_model, chat["usage_input_tokens"],
+                                                          chat["usage_output_tokens"]))
+    _lg = _Trace()
+    ao._build_turn(_lg, chat)
+    check("Agent Observability's LLM span names it",
+          {k.get("model") for n, k in _lg.calls if n == "add_llm_span"} == {CV.emit_model})
+    _llm_spans.clear()
+    _m = run(_lab[0], theme="medadvice")[1]
+    check("another theme reports what it did before (the real model, the real provider)",
+          _m["request_model"] == settings.ollama_model and _m["provider_name"] == "ollama"
+          and _llm_spans == [(settings.ollama_model, "ollama")], str((_m["request_model"], _llm_spans)))
+    model_emitter.configure(enabled=True, model_name="gpt-4o-mini", random_emit=False)
+    _llm_spans.clear()
+    res, chat, tools = run(_lab[0], assigned=(A,))
+    check("the global override, when on, wins for Client Value too (provider unchanged)",
+          chat["request_model"] == "gpt-4o-mini" and chat["provider_name"] == "ollama"
+          and _llm_spans == [(settings.ollama_model, "ollama")] and theme_emission("clientvalue") is None,
+          str((chat["request_model"], _llm_spans)))
+    check("invoke_agent's choice: the global override, else the theme's model, else the real one",
+          llm_mod._emitted(model_emitter, ("m", "p"), "ollama") == ("gpt-4o-mini", "ollama"))
+finally:
+    model_emitter.configure(enabled=False, model_name="", random_emit=False)
+    otel.llm_span = _orig_llm_span
+    for _name, _mod in list(sys.modules.items()):
+        if _name.startswith("backend.agents") and getattr(_mod, "invoke_agent", None) is emitting_llm:
+            _mod.invoke_agent = fake_llm
+check("invoke_agent's choice with the override off",
+      llm_mod._emitted(model_emitter, ("m", "p"), "ollama") == ("m", "p")
+      and llm_mod._emitted(model_emitter, None, "ollama") == (None, "ollama"))
+
+otel.tool_span = _orig_tool_span
+print(f"\n{'ALL PASS' if not _fails else f'{_fails} FAILURE(S)'}")
+sys.exit(1 if _fails else 0)

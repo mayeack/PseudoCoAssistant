@@ -25,6 +25,7 @@ from backend.agents.blueprints.base import Blueprint
 from backend.agents.nodes.agent_control import agent_control_node, agent_control_prompt_node
 from backend.agents.nodes.attachment import attachment_intake_node
 from backend.agents.nodes.client_scope import client_scope_node
+from backend.agents.nodes.client_workspace import client_workspace_node
 from backend.agents.nodes.compliance import compliance_node
 from backend.agents.nodes.defense import prompt_defense_node, response_defense_node
 from backend.agents.nodes.ehr import ehr_lookup_node
@@ -72,18 +73,27 @@ PRE_NODES: List[str] = [
 # since 4.33.0) joins the chain only for a theme with a client workspace
 # (ThemeConfig.workspace): after policy, before prompt_defense, so the facts it
 # computes (requested client, access, work relevance, skill) reach the Agent
-# Control prompt stage. No model call, never terminal. Every other theme's
-# chain is PRE_NODES exactly; pre_nodes_for is the one place that decides.
-WORKSPACE_PRE_NODES: List[str] = ["client_scope"]
+# Control prompt stage. No model call, never terminal.
+# client_workspace (backend/agents/nodes/client_workspace.py,
+# docs/client-value-workspace.md, since 4.34.0) joins it right after
+# internal_docs: the turn's SharePoint retrieval, scoped to the consultant's
+# assigned sites, as governed tool calls. After every prompt screen, so a
+# blocked turn never retrieves; no model call, never terminal. Every other
+# theme's chain is PRE_NODES exactly; pre_nodes_for is the one place that
+# decides.
+WORKSPACE_PRE_NODES: List[str] = ["client_scope", "client_workspace"]
 
 
 def pre_nodes_for(theme_config) -> List[str]:
     """The PRE chain of one theme: ``PRE_NODES``, plus ``client_scope`` right
-    after ``policy`` when the theme has a client workspace."""
+    after ``policy`` and ``client_workspace`` right after ``internal_docs``
+    when the theme has a client workspace."""
     if not getattr(theme_config, "workspace", None):
         return list(PRE_NODES)
-    at = PRE_NODES.index("policy") + 1
-    return PRE_NODES[:at] + WORKSPACE_PRE_NODES + PRE_NODES[at:]
+    nodes = list(PRE_NODES)
+    nodes.insert(nodes.index("policy") + 1, "client_scope")
+    nodes.insert(nodes.index("internal_docs") + 1, "client_workspace")
+    return nodes
 
 
 # Screen / shape the ANSWER. Cisco AI Defense (response_defense) stays the last
@@ -107,6 +117,7 @@ _NODE_FNS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "scheduling_intake": scheduling_intake_node,
     "ehr_lookup": ehr_lookup_node,
     "internal_docs": internal_docs_node,
+    "client_workspace": client_workspace_node,
     "mcp_thrash_launch": mcp_thrash_launch_node,
     "safety": safety_node,
     "injection": injection_node,

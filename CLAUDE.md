@@ -26,6 +26,14 @@ Trigger Demo Incident, Prompt Injection Spray) and **Display** (Appearance). A
 new card goes inside the group it belongs to — never loose at the top level,
 and not in a new group unless it fits none of these.
 
+The **Client Value** group (since 4.34.0) is the one theme-scoped group: its
+`<section>` carries `data-workspace-only` and chat.js shows it only on a theme
+with `clientWorkspace`, never by theme key. Two of its cards drive the same
+ChatRequest flags as `synthetic_boundary` / `synthetic_pii`; chat.js
+`WORKSPACE_CARD_REPLACES` hides those generic cards on such a theme, and only
+the card the current theme shows decides (or nulls) a flag. A flag may be
+shared by two cards only that way (`tests/test_demo_controls.py`).
+
 Two kinds of card exist and they look the same:
 
 - **per-request toggles** (Cisco AI Defense, Agent Observability Controls,
@@ -815,3 +823,42 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   items, overreach as a guidance item; `reply` for the conversational theme).
 
 `tests/test_synthetic_content.py` pins both rules; keep it in `tests/run_all.sh`.
+
+## Client workspace retrieval
+
+`docs/client-value-workspace.md` is the design (since 4.34.0). A theme with
+`ThemeConfig.workspace` answers from its clients' SharePoint files through
+`backend/services/sharepoint_workspace.py` and the `client_workspace` PRE node:
+
+- **Scoping is the enforcement.** Every connector function takes the allowed
+  site list (the server-side assignment's client keys) and looks ids up only
+  among those sites' files, exactly as given. Another site's id answers like an
+  unknown id: same result, same message, same code path. Never add a global
+  lookup, a "did you mean", or a normalisation of ids or sites.
+- **The manifest only.** The connector never opens a pack file on disk.
+- **No model call to plan.** The retrieval plan is `RETRIEVAL_PLANS` by skill;
+  caps live on `ThemeConfig.workspace_profile`. A `not_assigned` turn (or a
+  consultant with no client) reads nothing and writes one refused
+  `sharepoint.search_files` event (`tool_decision` `block`,
+  `tool_denied_reason` `client_not_assigned`).
+- **Forced files go through `FORCED_FILE_HOOKS`**, which get the turn's
+  assigned sites only and read through the same scoped tools.
+- Every call is an `execute_tool` span plus a `tool_call` event with the
+  contract's flat fields (`log_schemas.SHAREPOINT_TOOL_KEYS`); the turn's
+  retrieval fields are in `WORKSPACE_TURN_KEYS`. Frozen in TA-client-value's
+  data contract: never rename one or give it a new value here first.
+- **Citations and the block reason** (`citations`, `block_reason` on
+  `ChatResponse` and the SSE final frame) are built by
+  `client_workspace.response_extras` and sent for a client-workspace theme only;
+  every other theme's reply keeps `null` there.
+- **The finance toggles** (`force_financial_figures`,
+  `force_restricted_financial`) add a Finance file of an ASSIGNED site through
+  `forced_finance_files`; only Cross-Client Disclosure may show another
+  client's content.
+- **Reported model:** `ThemeConfig.emit_model` / `emit_provider` name the model
+  a theme's events and spans report while the global emission override is off
+  (`model_emitter.theme_emission`; Client Value: `claude-sonnet-4-5-20250929`,
+  `anthropic`). It must be in `MODEL_CHOICES` and priced by prefix in
+  `executive_fields._PRICES_PER_MTOK`. Pass it to `invoke_agent` only through
+  `agent_common.span_model`, which adds nothing for a theme without one.
+- Extend `tests/test_client_workspace.py` in the same PR as any change here.

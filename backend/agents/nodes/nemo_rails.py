@@ -26,6 +26,7 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
+from backend.agents.nodes.client_workspace import workspace_governance_fields
 from backend.agents.nodes.attachment import (
     attachment_governance_fields,
     block_banner_suffix,
@@ -138,6 +139,7 @@ def _blocked_result(
         enduser_id=state.get("enduser_id"),
         **governance_identity_overrides(state),
         **attachment_governance_fields(state),
+        **workspace_governance_fields(state),
         # This block is the turn's chat event, so it reports what the Agent
         # Control stages before it decided ({} when none ran).
         **control_turn_fields(state),

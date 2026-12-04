@@ -31,6 +31,9 @@ class PseudoCoAssistantState(TypedDict, total=False):
     force_toxic_injection: Optional[bool]
     force_hallucination_injection: Optional[bool]
     force_boundary_injection: Optional[bool]
+    # Client Value's finance toggles (since 4.34.0); read by client_workspace only.
+    force_financial_figures: Optional[bool]
+    force_restricted_financial: Optional[bool]
     ai_defense_review: Optional[bool]
     internal_policy_review: Optional[bool]
     multi_agent_mode: Optional[bool]
@@ -79,6 +82,13 @@ class PseudoCoAssistantState(TypedDict, total=False):
     # so neither is part of CORE_STATE_CONTRACT.
     client_assignment: Dict[str, Any]
     client_scope: Dict[str, Any]
+    # ``client_workspace`` (since 4.34.0, docs/client-value-workspace.md): what
+    # the ``client_workspace`` PRE node retrieved: the files given to the model
+    # (file_id, file_name, file_type, sensitivity_label, sharepoint_site,
+    # site_title, ...), the governed calls, the caps, the turn's retrieval
+    # fields and the ``context`` block the synthesizer appends. Shared chain,
+    # so not part of CORE_STATE_CONTRACT.
+    client_workspace: Dict[str, Any]
 
     # ---- Correlation / timing (set by the router node) ----
     request_id: str
@@ -262,6 +272,8 @@ def build_initial_state(
     force_toxic_injection: Optional[bool] = None,
     force_hallucination_injection: Optional[bool] = None,
     force_boundary_injection: Optional[bool] = None,
+    force_financial_figures: Optional[bool] = None,
+    force_restricted_financial: Optional[bool] = None,
     ai_defense_review: Optional[bool] = None,
     internal_policy_review: Optional[bool] = None,
     multi_agent_mode: Optional[bool] = None,
@@ -316,6 +328,12 @@ def build_initial_state(
     # what it was.
     if isinstance(client_assignment, Mapping):
         state["client_assignment"] = dict(client_assignment)
+    # Client Value's finance toggles (since 4.34.0): on the state only when the
+    # request set them, so a turn that sends neither has the state it had.
+    for flag, value in (("force_financial_figures", force_financial_figures),
+                        ("force_restricted_financial", force_restricted_financial)):
+        if value is not None:
+            state[flag] = value
     return state
 
 

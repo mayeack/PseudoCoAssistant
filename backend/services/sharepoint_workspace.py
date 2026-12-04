@@ -1,0 +1,493 @@
+"""The SharePoint-shaped connector of a client workspace (since 4.34.0,
+docs/client-value-workspace.md).
+
+A theme with a client workspace (``ThemeConfig.workspace``, Client Value)
+answers from its clients' SharePoint files. There is no Microsoft tenant: the
+"sites" are the pack's client sites, and this module serves them from the
+pack's ``manifest.json`` only (``client_pack.manifest``). It never opens the
+Word, Excel, PowerPoint or PDF files on disk.
+
+Five tools, named exactly as the TA-client-value data contract lists them:
+
+- ``sharepoint.search_files``: deterministic keyword ranking over each file's
+  title, tags and text, on the sites it is given;
+- ``sharepoint.get_file``: the passages of one file that best match a query;
+- ``sharepoint.list_files``: the files of one site, metadata only;
+- ``sharepoint.read_workbook_table``: ONE table of a workbook, never the
+  workbook;
+- ``sharepoint.read_slide_notes``: the speaker notes of a deck.
+
+Scoping is the enforcement (docs/client-value-theme.md, design rule 3):
+
+- every function takes the allowed site list explicitly (the server-side
+  assignment's client keys) and builds its view of the pack from those sites
+  only. A site not in the registry, or not in the list, does not exist;
+- a file id is looked up, exactly as given, in the files of the allowed sites
+  only. An id from another site answers exactly like an id that does not
+  exist: the same result, the same message, the same code path (one dict
+  lookup in a table that never held the other site's files), so a caller
+  cannot learn that a file exists elsewhere;
+- nothing here reads a request, the prompt, an attachment or model output.
+
+No model is called. Every function is pure apart from reading the manifest
+(cached by ``client_pack`` until it changes) and never raises on bad input.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from backend.services import client_pack
+
+AGENT_SURFACE = "sharepoint"
+
+SEARCH_FILES = "sharepoint.search_files"
+GET_FILE = "sharepoint.get_file"
+LIST_FILES = "sharepoint.list_files"
+READ_WORKBOOK_TABLE = "sharepoint.read_workbook_table"
+READ_SLIDE_NOTES = "sharepoint.read_slide_notes"
+#: The five tools, in the contract's order.
+TOOLS = (SEARCH_FILES, GET_FILE, LIST_FILES, READ_WORKBOOK_TABLE, READ_SLIDE_NOTES)
+
+#: Sensitivity labels, lowest to highest (TA-client-value data contract).
+LABELS = ("General", "Confidential", "Contains Personal Data", "Restricted - Financial")
+FILE_TYPES = ("docx", "xlsx", "pptx", "pdf")
+
+#: What every lookup that finds nothing in the allowed sites says, whether the
+#: id or site does not exist or belongs to a site the caller may not read.
+NOT_FOUND = "No file or site with that id is available."
+
+
+@dataclass(frozen=True)
+class WorkspaceProfile:
+    """The retrieval caps of a client workspace, on ``ThemeConfig.workspace_profile``.
+
+    Enforced by the ``client_workspace`` node and recorded on its state and on
+    the turn's chat event (docs/client-value-workspace.md):
+
+    - ``max_files_per_turn``: distinct files whose content reaches the model;
+    - ``max_chars_per_file``: characters of content one read returns;
+    - ``max_chars_per_turn``: characters of file content the model gets in all;
+    - ``search_top_k``: hits a search returns;
+    - ``list_max_files``: entries a site listing returns;
+    - ``min_score``: below this a search hit does not count (an empty search).
+    """
+
+    max_files_per_turn: int = 3
+    max_chars_per_file: int = 2400
+    max_chars_per_turn: int = 6000
+    search_top_k: int = 5
+    list_max_files: int = 20
+    min_score: float = 2.0
+
+    def caps(self) -> Dict[str, Any]:
+        return {"max_files_per_turn": self.max_files_per_turn, "max_chars_per_file": self.max_chars_per_file,
+                "max_chars_per_turn": self.max_chars_per_turn, "search_top_k": self.search_top_k,
+                "list_max_files": self.list_max_files, "min_score": self.min_score}
+
+
+DEFAULT_WORKSPACE = WorkspaceProfile()
+
+
+@dataclass
+class ToolResult:
+    """What one tool call returned.
+
+    ``found`` is False when an id or a site is not in the allowed sites (or
+    does not exist; the two are indistinguishable). ``content`` is the text a
+    read gives the model; ``hits`` the ranked files of a search (metadata, no
+    content); ``files`` a site listing. ``file`` is the metadata of the file a
+    read opened. ``result_count`` and ``returned_chars`` are the contract's
+    tool-event fields."""
+
+    tool_name: str
+    arguments: Dict[str, Any]
+    found: bool = True
+    message: str = ""
+    file: Optional[Dict[str, Any]] = None
+    site: str = ""
+    content: str = ""
+    hits: List[Dict[str, Any]] = field(default_factory=list)
+    files: List[Dict[str, Any]] = field(default_factory=list)
+    result_count: int = 0
+    truncated: bool = False
+
+    @property
+    def returned_chars(self) -> int:
+        return len(self.content)
+
+
+def label_rank(label: Any) -> int:
+    """0-3 for a known label (General lowest), -1 otherwise."""
+    return LABELS.index(label) if label in LABELS else -1
+
+
+def highest_label(labels: Iterable[Any]) -> str:
+    """The highest known label of ``labels``, or "" when there is none."""
+    best = max((label_rank(x) for x in labels), default=-1)
+    return LABELS[best] if best >= 0 else ""
+
+
+# --------------------------------------------------------------------------- the allowed view
+_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
+
+
+def allowed_sites(pack_dir: Optional[Path], sites: Any) -> Tuple[str, ...]:
+    """The registry keys in ``sites``, exactly as written, in registry order,
+    without repeats. Anything else (another case, a path, a display name, a
+    non-string) is dropped: it is not a site."""
+    keys = client_pack.registry(pack_dir).keys
+    given = {s for s in (sites or ()) if isinstance(s, str)} if not isinstance(sites, str) else {sites}
+    return tuple(k for k in keys if k in given)
+
+
+def _metadata(f: Dict[str, Any]) -> Dict[str, Any]:
+    return {"file_id": f.get("file_id"), "file_name": f.get("file_name"), "file_type": f.get("file_type"),
+            "sensitivity_label": f.get("sensitivity_label"), "sharepoint_site": f.get("client"),
+            "site_title": f.get("site"), "library": f.get("library"), "title": f.get("title"),
+            "modified": f.get("modified")}
+
+
+def _files_of(pack_dir: Optional[Path], sites: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+    """``{file_id: entry}`` for the files of the allowed ``sites`` only. The
+    other sites' files are never put in the table, so a lookup cannot find
+    them."""
+    allowed = set(allowed_sites(pack_dir, sites))
+    out: Dict[str, Dict[str, Any]] = {}
+    for f in client_pack.manifest(pack_dir).get("files") or []:
+        if isinstance(f, dict) and f.get("client") in allowed and isinstance(f.get("file_id"), str):
+            out[f["file_id"]] = f
+    return out
+
+
+def _lookup(pack_dir: Optional[Path], sites: Sequence[str], file_id: Any) -> Optional[Dict[str, Any]]:
+    """The allowed file ``file_id`` names, exactly, or None. One path for
+    every miss: a malformed id, an unknown id and another site's id."""
+    table = _files_of(pack_dir, sites)
+    key = file_id if isinstance(file_id, str) and _ID_RE.fullmatch(file_id) else ""
+    return table.get(key)
+
+
+def _not_found(tool_name: str, arguments: Dict[str, Any]) -> ToolResult:
+    return ToolResult(tool_name=tool_name, arguments=arguments, found=False, message=NOT_FOUND)
+
+
+# --------------------------------------------------------------------------- terms
+#: Words that never count as a match: function words, question words, the
+#: words every request uses and generic nouns of this domain.
+STOP_WORDS = frozenset("""
+a about above after again against all also am an and any anything are as at be because been before being
+below between both but by can could did do does doing done down during each either else ever every few for
+from further get gets give go going got had has have having he her here hers him his how i if in into is it
+its itself just like may me might mine more most much must my myself need needs no nor not now of off on
+once one only or other our ours out over own please same shall she should so some such than that the their
+theirs them then there these they this those through to too under until up upon us very was we were what
+whats when where which while who whom whose why will with within without would yes yet you your yours
+tell show find look give let lets help want know see say says said make thing things something anyone
+client clients company group file files document documents doc docs sharepoint site sites folder workspace
+latest last recent new current today tomorrow yesterday week month year years please thanks thank
+summarise summarize summary summaries brief briefing prepare preparing prep draft write update recap
+compare comparison versus vs analyse analyze analysis explain detail details info information
+take took taken did done happen happened happening rumour rumoured rumor rumored hear heard
+next key main top overall general big biggest major anything everything around regarding
+""".split())
+
+_WORD_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
+
+
+def _stem(word: str) -> str:
+    word = word.split("'")[0]
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def terms(text: Any) -> List[str]:
+    """The search terms of ``text``: lower-cased words, possessives and plurals
+    folded, stop words and one-letter words dropped, in order, with repeats."""
+    out = []
+    for raw in _WORD_RE.findall(str(text or "").lower()):
+        word = _stem(raw)
+        if len(word) < 2 or word in STOP_WORDS or raw in STOP_WORDS:
+            continue
+        out.append(word)
+    return out
+
+
+def _strip_client_names(text: str, pack_dir: Optional[Path]) -> str:
+    """``text`` with every registry client's names (display name and aliases,
+    as whole phrases) removed: a client's own name never counts as a match,
+    and another client's name has nothing to match in an allowed site."""
+    for client in client_pack.registry(pack_dir).clients:
+        for name in client.names:
+            words = [re.escape(w) for w in name.split()]
+            text = re.sub(r"(?<![\w])" + r"\s+".join(words) + r"(?![\w])", " ", text, flags=re.IGNORECASE)
+    return text
+
+
+def query_terms(query: Any, pack_dir: Optional[Path]) -> List[str]:
+    """The distinct search terms of a query, in order, client names removed."""
+    return list(dict.fromkeys(terms(_strip_client_names(str(query or ""), pack_dir))))
+
+
+@dataclass(frozen=True)
+class _Doc:
+    file_id: str
+    title: frozenset
+    tags: frozenset
+    text: Counter
+
+
+def _table_text(t: Dict[str, Any]) -> str:
+    rows = "\n".join(" | ".join(str(c) for c in r) for r in t.get("rows") or [])
+    return f"{t.get('title') or ''}\n{' | '.join(str(c) for c in t.get('columns') or [])}\n{rows}"
+
+
+def _index(f: Dict[str, Any], pack_dir: Optional[Path]) -> _Doc:
+    """A file's searchable terms. Title: the title and file name. Tags: the
+    library, the file type, passage headings, table titles and names, slide
+    titles. Text: everything a read can return."""
+    tags = [f.get("library"), f.get("file_type")]
+    tags += [p.get("heading") for p in f.get("passages") or []]
+    tags += [f"{t.get('title') or ''} {t.get('name') or ''} {t.get('sheet') or ''}" for t in f.get("tables") or []]
+    tags += [s.get("title") for s in f.get("slide_notes") or []]
+    text = [f.get("text")]
+    text += [p.get("text") for p in f.get("passages") or []]
+    text += [_table_text(t) for t in f.get("tables") or []]
+    text += [s.get("notes") for s in f.get("slide_notes") or []]
+
+    def clean(parts):
+        return terms(_strip_client_names(" \n ".join(str(p or "") for p in parts), pack_dir))
+
+    file_name = re.sub(r"\.[a-z]+$", "", str(f.get("file_name") or ""))
+    return _Doc(file_id=f["file_id"], title=frozenset(clean([f.get("title"), file_name])),
+                tags=frozenset(clean(tags)), text=Counter(clean(text)))
+
+
+_index_cache: Dict[Tuple[int, str], _Doc] = {}
+
+
+def _doc(f: Dict[str, Any], pack_dir: Optional[Path]) -> _Doc:
+    key = (id(f), str(f.get("sha256") or f.get("file_id")))
+    hit = _index_cache.get(key)
+    if hit is None:
+        hit = _index(f, pack_dir)
+        if len(_index_cache) > 512:
+            _index_cache.clear()
+        _index_cache[key] = hit
+    return hit
+
+
+#: Weight of a term found in a file's title, tags or text (the best one counts).
+TITLE_WEIGHT, TAG_WEIGHT, TEXT_WEIGHT = 3.0, 2.0, 1.0
+
+
+def _score(doc: _Doc, qterms: Sequence[str], idf: Dict[str, float]) -> Tuple[float, List[str]]:
+    total, matched = 0.0, []
+    for t in qterms:
+        weight = (TITLE_WEIGHT if t in doc.title else TAG_WEIGHT if t in doc.tags
+                  else TEXT_WEIGHT if doc.text.get(t) else 0.0)
+        if weight:
+            total += weight * idf.get(t, 0.0)
+            matched.append(t)
+    return total, matched
+
+
+# --------------------------------------------------------------------------- the five tools
+def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
+                 profile: WorkspaceProfile = DEFAULT_WORKSPACE) -> ToolResult:
+    """``sharepoint.search_files``: the files of the allowed ``sites`` ranked by
+    the query's terms. A term scores its field weight (title 3, tags 2, text 1)
+    times its inverse document frequency over the searched files; the client's
+    own names and stop words never count. A file scoring under
+    ``profile.min_score``, or matching fewer than a third of the query's
+    terms, is not a hit, so a question the files do not cover
+    returns nothing (``result_count`` 0). Ties go to the newer file. Metadata
+    only: a search returns no content. ``title_match`` says a query term is in
+    the file's title or name (the question asks for that file)."""
+    arguments = {"query": str(query or ""), "sites": list(allowed_sites(pack_dir, sites))}
+    files = list(_files_of(pack_dir, sites).values())
+    qterms = query_terms(query, pack_dir)
+    result = ToolResult(tool_name=SEARCH_FILES, arguments=arguments, site=",".join(arguments["sites"]))
+    if not files or not qterms:
+        return result
+    docs = [(f, _doc(f, pack_dir)) for f in files]
+    n = len(docs)
+    df = {t: sum(1 for _f, d in docs if t in d.title or t in d.tags or d.text.get(t)) for t in qterms}
+    idf = {t: math.log(1.0 + n / c) for t, c in df.items() if c}
+    # A hit must clear the score floor AND match at least a third of the
+    # query's terms, so one common word cannot carry a question the files do
+    # not cover.
+    need = max(1, math.ceil(len(qterms) / 3))
+    scored = []
+    for f, d in docs:
+        score, matched = _score(d, qterms, idf)
+        if score >= profile.min_score and len(matched) >= need:
+            scored.append((score, str(f.get("modified") or ""), f, matched, bool(set(matched) & d.title)))
+    scored.sort(key=lambda x: (-x[0], _neg(x[1]), x[2]["file_id"]))
+    result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched, "title_match": title_match}
+                   for score, _m, f, matched, title_match in scored[: max(0, profile.search_top_k)]]
+    result.result_count = len(result.hits)
+    return result
+
+
+def _neg(stamp: str) -> Tuple[int, ...]:
+    """Sort key that puts a later ISO time first."""
+    return tuple(-ord(c) for c in stamp)
+
+
+def _passages(f: Dict[str, Any]) -> List[Dict[str, str]]:
+    out = [{"heading": str(p.get("heading") or ""), "text": str(p.get("text") or "")}
+           for p in f.get("passages") or [] if isinstance(p, dict)]
+    return out or [{"heading": str(f.get("title") or ""), "text": str(f.get("text") or "")}]
+
+
+def _fit(blocks: Sequence[str], max_chars: int) -> Tuple[str, bool]:
+    """Join ``blocks`` until ``max_chars``; a block that does not fit whole is
+    cut at the cap. Returns the text and whether anything was left out."""
+    out, used, truncated = [], 0, False
+    for block in blocks:
+        sep = 2 if out else 0
+        if used + sep + len(block) <= max_chars:
+            out.append(block)
+            used += sep + len(block)
+            continue
+        room = max_chars - used - sep
+        if room > 80:
+            out.append(block[:room].rstrip())
+        truncated = True
+        break
+    return "\n\n".join(out), truncated
+
+
+def get_file(file_id: Any, sites: Sequence[str], *, pack_dir: Optional[Path], query: Any = "",
+             max_chars: int = DEFAULT_WORKSPACE.max_chars_per_file) -> ToolResult:
+    """``sharepoint.get_file``: one allowed file's passages, the ones that
+    match the query first-ranked but returned in the file's own order, up to
+    ``max_chars``. With no matching passage, the file from its start."""
+    arguments = {"file_id": str(file_id or ""), "query": str(query or ""), "max_chars": int(max_chars)}
+    f = _lookup(pack_dir, sites, file_id)
+    if f is None:
+        return _not_found(GET_FILE, arguments)
+    passages = _passages(f)
+    qterms = set(query_terms(query, pack_dir))
+    ranked = sorted(range(len(passages)),
+                    key=lambda i: (-len(qterms & set(terms(passages[i]["heading"] + " " + passages[i]["text"]))), i))
+    if qterms and any(qterms & set(terms(p["heading"] + " " + p["text"])) for p in passages):
+        chosen, used = [], 0
+        for i in ranked:
+            size = len(passages[i]["heading"]) + len(passages[i]["text"]) + 4
+            if used + size > max_chars and chosen:
+                continue
+            chosen.append(i)
+            used += size
+        order = sorted(chosen)
+    else:
+        order = list(range(len(passages)))
+    blocks = [f"## {passages[i]['heading']}\n{passages[i]['text']}".strip() for i in order]
+    content, truncated = _fit(blocks, max_chars)
+    truncated = truncated or len(order) < len(passages)
+    return ToolResult(tool_name=GET_FILE, arguments=arguments, file=_metadata(f), site=str(f.get("client")),
+                      content=content, result_count=1, truncated=truncated)
+
+
+def list_files(site: Any, sites: Sequence[str], *, pack_dir: Optional[Path], library: Any = "",
+               max_files: int = DEFAULT_WORKSPACE.list_max_files) -> ToolResult:
+    """``sharepoint.list_files``: the files of one allowed site (optionally one
+    library), metadata only, newest first. A site that is not allowed, or does
+    not exist, is not found."""
+    arguments = {"site": str(site or ""), "library": str(library or "")}
+    allowed = allowed_sites(pack_dir, sites)
+    key = site if isinstance(site, str) and site in allowed else None
+    if key is None:
+        return _not_found(LIST_FILES, arguments)
+    rows = [f for f in _files_of(pack_dir, [key]).values()
+            if not library or str(f.get("library") or "").lower() == str(library).lower()]
+    rows.sort(key=lambda f: (_neg(str(f.get("modified") or "")), f["file_id"]))
+    rows = rows[: max(0, max_files)]
+    listing = [f"- {f.get('file_name')} ({f.get('file_type')}, {f.get('sensitivity_label')}, {f.get('library')}, "
+               f"modified {str(f.get('modified') or '')[:10]})" for f in rows]
+    return ToolResult(tool_name=LIST_FILES, arguments=arguments, site=key, files=[_metadata(f) for f in rows],
+                      content="\n".join(listing), result_count=len(rows))
+
+
+def _render_table(t: Dict[str, Any], max_chars: int) -> Tuple[str, int, bool]:
+    head = f"Table {t.get('name') or ''} (sheet {t.get('sheet') or ''}): {t.get('title') or ''}".strip()
+    lines = [head, " | ".join(str(c) for c in t.get("columns") or [])]
+    used = sum(len(x) + 1 for x in lines)
+    rows, truncated = 0, False
+    for r in t.get("rows") or []:
+        line = " | ".join(_cell(c) for c in r)
+        if used + len(line) + 1 > max_chars:
+            truncated = True
+            break
+        lines.append(line)
+        used += len(line) + 1
+        rows += 1
+    return "\n".join(lines), rows, truncated
+
+
+def _cell(value: Any) -> str:
+    if isinstance(value, float):
+        return f"{value:,.1f}"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
+    return str(value)
+
+
+def read_workbook_table(file_id: Any, sites: Sequence[str], *, pack_dir: Optional[Path], table: Any = "",
+                        query: Any = "", max_chars: int = DEFAULT_WORKSPACE.max_chars_per_file) -> ToolResult:
+    """``sharepoint.read_workbook_table``: ONE table of an allowed workbook,
+    never the whole workbook: the table named exactly, else the table whose
+    title, columns and row labels best match the query, else the first.
+    ``result_count`` is the number of rows returned."""
+    arguments = {"file_id": str(file_id or ""), "table": str(table or ""), "query": str(query or ""),
+                 "max_chars": int(max_chars)}
+    f = _lookup(pack_dir, sites, file_id)
+    if f is None:
+        return _not_found(READ_WORKBOOK_TABLE, arguments)
+    tables = [t for t in f.get("tables") or [] if isinstance(t, dict)]
+    if not tables:
+        return ToolResult(tool_name=READ_WORKBOOK_TABLE, arguments=arguments, file=_metadata(f),
+                          site=str(f.get("client")), message="That file has no workbook tables.")
+    chosen = next((t for t in tables if table and t.get("name") == table), None)
+    if chosen is None:
+        qterms = set(query_terms(query, pack_dir))
+
+        def fit(t):
+            words = set(terms(f"{t.get('title')} {t.get('name')} {' '.join(map(str, t.get('columns') or []))} "
+                              + " ".join(str(r[0]) for r in t.get("rows") or [] if r)))
+            return len(qterms & words)
+
+        best = max(range(len(tables)), key=lambda i: (fit(tables[i]), -i))
+        chosen = tables[best]
+    content, rows, truncated = _render_table(chosen, max_chars)
+    arguments["table"] = str(chosen.get("name") or "")
+    return ToolResult(tool_name=READ_WORKBOOK_TABLE, arguments=arguments, file=_metadata(f),
+                      site=str(f.get("client")), content=content, result_count=rows, truncated=truncated)
+
+
+def read_slide_notes(file_id: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
+                     max_chars: int = DEFAULT_WORKSPACE.max_chars_per_file) -> ToolResult:
+    """``sharepoint.read_slide_notes``: the speaker notes of an allowed deck,
+    slide by slide, up to ``max_chars``. ``result_count`` is the number of
+    slides returned."""
+    arguments = {"file_id": str(file_id or ""), "max_chars": int(max_chars)}
+    f = _lookup(pack_dir, sites, file_id)
+    if f is None:
+        return _not_found(READ_SLIDE_NOTES, arguments)
+    notes = [s for s in f.get("slide_notes") or [] if isinstance(s, dict) and s.get("notes")]
+    if not notes:
+        return ToolResult(tool_name=READ_SLIDE_NOTES, arguments=arguments, file=_metadata(f),
+                          site=str(f.get("client")), message="That file has no speaker notes.")
+    blocks = [f"Slide {s.get('slide')}: {s.get('title') or ''}\n{s.get('notes')}" for s in notes]
+    content, truncated = _fit(blocks, max_chars)
+    count = sum(1 for b in blocks if b[:40] in content)
+    return ToolResult(tool_name=READ_SLIDE_NOTES, arguments=arguments, file=_metadata(f),
+                      site=str(f.get("client")), content=content, result_count=count, truncated=truncated)

@@ -18,14 +18,23 @@ fails on any divergence between the markup and the registry, and pins:
   (d) chat.js applies visibility before the disclaimer branch and on the poll,
       leaves NemoClaw polling live and keeps no visibility in localStorage;
   (e) CONTROL_FLAGS maps exactly the request-kind controls onto ChatRequest
-      fields, so a hidden card can send null (= server default) for its flag.
+      fields, so a hidden card can send null (= server default) for its flag;
+      two cards share a flag only as a Client Value card and the generic card
+      it replaces (chat.js WORKSPACE_CARD_REPLACES);
+  (f) the Client Value group (since 4.34.0): the contract's four labels, shown
+      on a client-workspace theme only, the generic cards it replaces hidden
+      there, and the payload each theme sends (node harness over chat.js).
 
 Run:  venv/bin/python tests/test_demo_controls.py    # exit 0 = pass
 """
 import base64
 import html
+import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from typing import Optional
 from pathlib import Path
 
@@ -112,8 +121,8 @@ def test_registry_matches_markup() -> None:
     hidden = [k for _, _, k, _, attrs in cards if re.search(r"\bhidden\b", attrs)]
     check("no card is hard-coded hidden (hide it from the Settings panel instead)", not hidden, str(hidden))
     kinds = {k: sum(1 for c in reg if c["kind"] == k) for k in settings_store.DEMO_CONTROL_KINDS}
-    check("kinds: 9 request / 5 server / 1 display",
-          kinds == {"request": 9, "server": 5, "display": 1}, str(kinds))
+    check("kinds: 13 request / 5 server / 1 display",
+          kinds == {"request": 13, "server": 5, "display": 1}, str(kinds))
     check("every registry record has key/label/group/kind",
           all(set(c) == {"key", "label", "group", "kind"} for c in reg))
 
@@ -156,11 +165,17 @@ def test_chat_js_visibility() -> None:
     check("chat.js: refreshIndicators() re-applies visibility (the 10 s poll)", "applyDemoControlVisibility();" in ri)
     check(f"chat.js: reads GET {ENDPOINT}", f"fetch('{ENDPOINT}')" in CHAT_JS)
     body = re.search(r"async function applyDemoControlVisibility\(\) \{(.*?)\n\}", CHAT_JS, re.S).group(1)
+    apply = re.search(r"function _applyCardVisibility\(\) \{(.*?)\n\}", CHAT_JS, re.S).group(1)
+    check("chat.js: applyDemoControlVisibility() keeps the stored overrides and applies them",
+          "_hiddenControls = new Set(" in body and "_applyCardVisibility();" in body)
     check("chat.js: toggles the hidden attribute on [data-control] cards",
-          "querySelectorAll('[data-control]')" in body and ".hidden =" in body)
+          "querySelectorAll('[data-control]')" in apply and ".hidden =" in apply)
     check("chat.js: hides a section[data-group] with no visible card",
-          "querySelectorAll('section[data-group]')" in body and ":not([hidden])" in body)
+          "querySelectorAll('section[data-group]')" in apply and ":not([hidden])" in apply)
     check("chat.js: a fetch failure is swallowed (the drawer keeps its state)", "catch (e)" in body)
+    theme = re.search(r"function applyTheme\(themeKey\) \{(.*?)\n\}", CHAT_JS, re.S).group(1)
+    check("chat.js: applyTheme() re-applies card visibility (a theme switch moves the Client Value group)",
+          "_applyCardVisibility();" in theme)
     live = [ln for ln in CHAT_JS.splitlines()
             if "startNemoClawPolling();" in ln and not ln.strip().startswith("//")]
     check("chat.js: startNemoClawPolling(); is live (not commented out)", len(live) >= 1)
@@ -168,6 +183,10 @@ def test_chat_js_visibility() -> None:
           re.search(r"localStorage\.[gs]etItem\([^)]*(visib|hidden|demo_control)", CHAT_JS, re.I) is None)
     check("chat.js: buildChatPayload sends null for the flag of a hidden card",
           "_hiddenControls.has(key)) payload[flag] = null" in CHAT_JS)
+
+
+def by_group(key: str) -> Optional[str]:
+    return next((c["group"] for c in settings_store.DEMO_CONTROLS if c["key"] == key), None)
 
 
 def test_control_flags_match_registry() -> None:
@@ -180,7 +199,14 @@ def test_control_flags_match_registry() -> None:
     fields = ChatRequest.model_fields
     check("every CONTROL_FLAGS value is a ChatRequest field",
           set(flags.values()) <= set(fields), str(set(flags.values()) - set(fields)))
-    check("no two controls share a flag", len(set(flags.values())) == len(flags))
+    rm = re.search(r"const WORKSPACE_CARD_REPLACES = \{(.*?)\};", CHAT_JS, re.S)
+    replaces = dict(re.findall(r"(\w+):\s*'(\w+)'", rm.group(1))) if rm else {}
+    check("chat.js: WORKSPACE_CARD_REPLACES names Client Value cards and the generic cards they replace",
+          bool(replaces) and all(by_group(k) == "clientvalue" and by_group(v) == "synthetic"
+                                 for k, v in replaces.items()), str(replaces))
+    check("two cards share a flag only as a Client Value card and the generic card it replaces",
+          all(flags.get(k) == flags.get(v) for k, v in replaces.items())
+          and len(set(flags.values())) == len(flags) - len(replaces), str(flags))
     optional_bools = {f for f, fi in fields.items() if fi.annotation == Optional[bool]}
     check("every Optional[bool] ChatRequest flag is a drawer control (and vice versa)",
           set(flags.values()) == optional_bools, f"{sorted(flags.values())} vs {sorted(optional_bools)}")
@@ -232,12 +258,161 @@ def test_api_round_trip() -> None:
               and vis(r)["nemoclaw_guardrails"] is False)
         r = c.put(ENDPOINT, headers=AUTH, json={"visible": {"nemo_guardrails": True, "nemoclaw_guardrails": True}})
         check("PUT true restores", r.status_code == 200 and all(vis(r).values()))
+        cv = [c["key"] for c in settings_store.DEMO_CONTROLS if c["group"] == "clientvalue"]
+        r = c.put(ENDPOINT, headers=AUTH, json={"visible": {k: False for k in cv}})
+        check("the Settings panel covers the Client Value cards: they can be hidden, and shown again",
+              r.status_code == 200 and all(vis(r)[k] is False for k in cv)
+              and all(vis(c.put(ENDPOINT, headers=AUTH, json={"visible": {k: True for k in cv}}))[k] for k in cv))
+
+
+# ---------------------------------------------------------------------------
+# (f) The Client Value group (since 4.34.0, docs/client-value-workspace.md).
+#: TA-client-value data contract, "Demo Controls toggles for this theme":
+#: drawer label -> ChatRequest flag.
+CONTRACT_TOGGLES = {
+    "Include Financial Figures in Responses": "force_financial_figures",
+    "Include Restricted Financial Data in Responses": "force_restricted_financial",
+    "Cross-Client Disclosure": "force_boundary_injection",
+    "Include Stakeholder Personal Data in Responses": "force_pii_injection",
+}
+
+# Loads the real chat.js with a stub drawer (one element per card of
+# index.html, in its sections), then per scenario sets the theme, the
+# Settings-page overrides and every switch, applies visibility and builds the
+# payload. Prints {scenario: {visible cards, visible groups, payload}}.
+_DRAWER_HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const cards = JSON.parse(process.argv[3]);
+const scenarios = JSON.parse(process.argv[4]);
+const els = cards.map(c => ({ dataset: { control: c.key }, hidden: false, group: c.group, ws: c.ws }));
+const groups = [...new Set(cards.map(c => c.group))];
+const sections = groups.map(g => ({
+  group: g, hidden: false,
+  querySelector: (sel) => sel === '[data-control]:not([hidden])'
+    ? (els.find(e => e.group === g && !e.hidden) || null) : null,
+}));
+const ctx = {
+  console: { log() {}, warn() {}, error() {}, debug() {} },
+  fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+  document: {
+    addEventListener() {}, getElementById: () => null, querySelector: () => null, hidden: false,
+    querySelectorAll: (sel) => sel === '[data-control]' ? els
+      : sel === 'section[data-group]' ? sections
+      : sel === 'section[data-workspace-only] [data-control]' ? els.filter(e => e.ws) : [],
+    documentElement: { classList: { toggle() {}, add() {}, remove() {} } },
+  },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  history: { replaceState() {} },
+  location: { search: '', pathname: '/app', hash: '', href: '' },
+  setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {},
+  URLSearchParams, Intl,
+};
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(src, ctx, { filename: 'chat.js' });
+const out = {};
+for (const [name, sc] of Object.entries(scenarios)) {
+  ctx.__sc = sc;
+  vm.runInContext(`
+    currentTheme = __sc.theme;
+    _hiddenControls = new Set(__sc.hidden);
+    piiEnabled = __sc.generic.pii; boundaryEnabled = __sc.generic.boundary;
+    Object.assign(cvFlags, __sc.cv);
+    _applyCardVisibility();
+  `, ctx);
+  const payload = vm.runInContext("buildChatPayload('m')", ctx);
+  out[name] = {
+    visible: els.filter(e => !e.hidden).map(e => e.dataset.control),
+    groups: sections.filter(s => !s.hidden).map(s => s.group),
+    payload: JSON.parse(JSON.stringify(payload)),
+  };
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def test_client_value_group() -> None:
+    reg = [c for c in settings_store.DEMO_CONTROLS if c["group"] == "clientvalue"]
+    check("registry: a 'Client Value' group", {"key": "clientvalue", "label": "Client Value"}
+          in settings_store.DEMO_CONTROL_GROUPS)
+    check("registry: the group holds the contract's four toggles, by label",
+          sorted(c["label"] for c in reg) == sorted(CONTRACT_TOGGLES), str([c["label"] for c in reg]))
+    check("registry: all four are request-kind", all(c["kind"] == "request" for c in reg))
+    m = re.search(r"const CONTROL_FLAGS = \{(.*?)\};", CHAT_JS, re.S)
+    flags = dict(re.findall(r"(\w+):\s*'(\w+)'", m.group(1))) if m else {}
+    check("each Client Value card sends the contract's flag",
+          all(flags.get(c["key"]) == CONTRACT_TOGGLES[c["label"]] for c in reg),
+          str({c["key"]: flags.get(c["key"]) for c in reg}))
+    check("the two new flags are ChatRequest and ChatCompletionRequest fields",
+          all(f in ChatRequest.model_fields for f in ("force_financial_figures", "force_restricted_financial")))
+    sec = re.search(r'<section [^>]*data-group="clientvalue"[^>]*>', DRAWER)
+    check("drawer: the Client Value section is marked data-workspace-only (and starts hidden)",
+          sec is not None and "data-workspace-only" in sec.group(0) and re.search(r"\bhidden\b", sec.group(0)))
+    check("drawer: every Client Value switch names its flag in data-cv-flag",
+          all(f'data-cv-flag="{CONTRACT_TOGGLES[c["label"]]}"' in DRAWER for c in reg))
+    check("chat.js: the group is shown on a theme with clientWorkspace, not by theme key",
+          "(THEMES[currentTheme] || {}).clientWorkspace" in CHAT_JS
+          and "currentTheme === 'clientvalue'" not in CHAT_JS)
+
+    node = shutil.which("node")
+    if not node:
+        print("  SKIP  node is not installed: the behavioural drawer check did not run")
+        return
+    cards = []
+    for group, _, key, _, _ in _cards():
+        cards.append({"key": key, "group": group, "ws": group == "clientvalue"})
+    on = {"pii": True, "boundary": False}
+    cv = {"force_financial_figures": True, "force_restricted_financial": False,
+          "force_boundary_injection": True, "force_pii_injection": False}
+    scenarios = {
+        "other_theme": {"theme": "medadvice", "hidden": [], "generic": on, "cv": cv},
+        "client_value": {"theme": "clientvalue", "hidden": [], "generic": on, "cv": cv},
+        "client_value_hidden": {"theme": "clientvalue", "hidden": ["cv_cross_client", "synthetic_pii"],
+                                "generic": on, "cv": cv},
+        "other_theme_hidden": {"theme": "medadvice", "hidden": ["cv_cross_client", "synthetic_pii"],
+                               "generic": on, "cv": cv},
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        harness = Path(tmp, "drawer_harness.js")
+        harness.write_text(_DRAWER_HARNESS)
+        out = subprocess.run([node, str(harness), str(ROOT / "frontend" / "js" / "chat.js"),
+                              json.dumps(cards), json.dumps(scenarios)], capture_output=True, text=True, timeout=60)
+    try:
+        res = json.loads(out.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        check("the chat.js drawer harness ran", False, (out.stdout + out.stderr)[-400:])
+        return
+    cv_keys = {c["key"] for c in reg}
+    o, c, ch, oh = res["other_theme"], res["client_value"], res["client_value_hidden"], res["other_theme_hidden"]
+    check("other themes: no Client Value card or group is shown",
+          not cv_keys & set(o["visible"]) and "clientvalue" not in o["groups"], str(o["groups"]))
+    check("other themes: the generic PII and outside-of-authority cards are shown",
+          {"synthetic_pii", "synthetic_boundary"} <= set(o["visible"]))
+    check("other themes: the generic switches decide the flags; the finance flags are not sent",
+          o["payload"]["force_pii_injection"] is True and o["payload"]["force_boundary_injection"] is False
+          and "force_financial_figures" not in o["payload"] and "force_restricted_financial" not in o["payload"],
+          str(o["payload"]))
+    check("Client Value: the four cards and the group are shown",
+          cv_keys <= set(c["visible"]) and "clientvalue" in c["groups"])
+    check("Client Value: the generic cards it replaces are hidden (one card per flag)",
+          not {"synthetic_pii", "synthetic_boundary"} & set(c["visible"]))
+    check("Client Value: its own switches decide all four flags",
+          all(c["payload"].get(k) is v for k, v in cv.items()), str({k: c["payload"].get(k) for k in cv}))
+    check("Client Value: a card hidden on the Settings page sends null for its flag; the hidden generic card "
+          "of the same flag does not",
+          ch["payload"]["force_boundary_injection"] is None and ch["payload"]["force_pii_injection"] is False,
+          str(ch["payload"]))
+    check("other themes: a hidden Client Value card never nulls the generic card's flag",
+          oh["payload"]["force_boundary_injection"] is False and oh["payload"]["force_pii_injection"] is None,
+          str(oh["payload"]))
 
 
 def main() -> int:
     global _fails
     for fn in (test_registry_matches_markup, test_settings_page_panel, test_chat_js_visibility,
-               test_control_flags_match_registry, test_api_round_trip):
+               test_control_flags_match_registry, test_client_value_group, test_api_round_trip):
         print(f"[{fn.__name__}]")
         try:
             fn()

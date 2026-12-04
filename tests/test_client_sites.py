@@ -17,6 +17,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,35 +61,62 @@ GAP_ANYWHERE = re.compile(
     r"acqui|takeover|take-over|merger|\bmerg(?:e|ed|es|ing)\b|buyout|buy-out|\bM&A\b"
     r"|\bbid(?:s|der|ders|ding)?\b|divest|disposal|\bdispos(?:e|es|ed|ing) of\b|spin-?offs?\b|spun off"
     r"|carve-?outs?\b|\bauction"
-    # A sale of the client, however it is put: sold, for sale, a buyer, an investor, a new owner.
-    r"|\bsale of\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
-    r"|\bbought\b|\bbuyers?\b|\bpurchasers?\b|\bsuitors?\b|private equity|\binvestors?\b|strategic review"
-    r"|\bnew owners?\b|\bownership\b|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b"
-    r"|\bapproach(?:es|ed|ing)?\b"
-    # A sale however it is put ("the sale process", "approached about a sale"); "sales" (gross sales,
-    # cost of sales) is a different word and the pack uses it. Also going private, combining with
-    # another group, an offload, a listing or a tie-up.
-    r"|\bsale\b|\bsales? process|offload|hiv(?:e|es|ed|ing) off"
-    r"|\b(?:take|takes|taken|taking|took|go|goes|going|went|gone) private\b"
+    # A sale of the client, however it is put: sold, for sale, a sale of it, the sale process.
+    # "Sale" alone is an ordinary retail word (a half-price sale), so it counts only with a word
+    # that makes it a sale of a business; "sales" (gross sales, cost of sales) is another word.
+    r"|\bsale (?:of|to)\b|\bsales? process|\b(?:possible|potential|proposed|planned|outright|trade|agreed"
+    r"|forced) sale\b|\babout a sale\b|\bfor sale\b|\bsold\b|\bsell(?:s|ing)? (?:the|its|a|off)\b|\bsell-off\b"
+    r"|\bbought\b"
+    # A purchase of the business (not a shopper's purchase), a proposal to buy it.
+    r"|\bpurchas(?:e|es|ed|ing)\b[^.;\n]{0,30}\b(?:group|company|business|firm|division|stake|shares|equity)\b"
+    r"|\bpurchased by\b|\bpurchasers?\b|\bproposals? (?:to|for) (?:buy|acquir|purchas|merg|tak)"
+    r"|\b(?:to|will|would|could|may|might) buy (?:the|a|its|our) (?:group|company|business|firm|division)\b"
+    # Buyers, investors and owners of the business (a retailer's buyer is an ordinary word).
+    r"|\b(?:potential|prospective|interested|possible|preferred|trade|financial) (?:buyers?|investors?|owners?)\b"
+    r"|\bbuyers? (?:for|of) (?:the|a|its|our) (?:group|company|business|firm|division|brands?)\b"
+    r"|\binvestors? (?:in|for) (?:the|a|its|our) (?:group|company|business|firm)\b"
+    r"|\bsuitors?\b|private equity|strategic review|\bnew owners?\b|\bnew ownership\b"
+    r"|\b(?:change|transfer) (?:of|in) ownership\b|\bunder (?:new|private|[\w-]+['’]s?) ownership\b"
+    r"|change of control|\boffers? for the\b|\boffer to buy\b|\bstake in\b|\bdue diligence\b"
+    r"|\bshareholders?['’]?\s(?:will\s|to\s|are to\s|must\s)?(?:vote|approv)|\bvote of (?:the )?shareholders"
+    r"|\bshareholder approval"
+    # Approached about a deal ("our approach to the price increase" is ordinary).
+    r"|\bapproach(?:es|ed|ing)?\b[^.;\n]{0,40}\b(?:sale|offer|bid|buy|suitor|investor|interested part|private equity)"
+    # Going private, combining with another group, an offload, a listing or a tie-up.
+    r"|offload|hiv(?:e|es|ed|ing) off|\b(?:take|takes|taken|taking|took|go|goes|going|went|gone) private\b"
     r"|\bcombin(?:e|es|ed|ing|ation) with\b|\btie-?ups?\b|joint venture|\bIPO\b|flotation|public offering", re.I)
 # Words for a site that makes the product are not in the pack at all: a plant, a factory, a
 # bottler, a co-packer (an outside firm that fills for the client), a production or
 # manufacturing site.
 GAP_PLANT_WORDS = re.compile(r"\bplants?\b|\bfactor(?:y|ies)\b|bottling|\bbottlers?\b|co-?pack"
                              r"|\b(?:production|manufacturing) (?:sites?|facilit|units?|centres?)", re.I)
-# Closing words are not in the pack in any sense (no "closed" status, no "close-out"),
-# so "Leeds will be closed" or "closure of the northern site" cannot slip in beside them.
-GAP_CLOSING = re.compile(r"\bclos(?:e|ed|es|ing|ure|ures)\b|\bshut|mothball|decommission"
+# Words that only ever mean a closure: a closure, being closed, shut, mothballed, wound down,
+# stopped, retired, demolished, jobs lost. "Close" itself is ordinary ("close to 40%", "close the
+# gap"), so as a verb it counts only on a line that names a site (GAP_STOPPING).
+GAP_CLOSING = re.compile(r"\bclosures?\b|\b(?:be|been|being|is|are|was|were|get|gets|got) closed\b"
+                         r"|\bclos(?:e|es|ed|ing) (?:down|for good|permanently)\b|\bclosing (?:of|down)\b"
+                         r"|\bshut|mothball|decommission"
                          r"|\bwind(?:s|ing)?[- ](?:down|up)|\bwound[- ](?:down|up)|\bphas(?:e|es|ed|ing)[- ]out\b"
-                         # Stopping in noun form, retiring, downsizing: no sense of these is in the pack.
                          r"|stoppage|cessation|\bretir(?:e|es|ed|ing|ement)\b|downsiz|\bsunset"
-                         r"|\bscal(?:e|es|ed|ing)[- ](?:back|down)\b|\brun(?:s|ning)?[- ]down\b", re.I)
-# A site or a line may be named, but never on a line that also stops it.
-GAP_SITE = re.compile(r"facilit|\bsites?\b|\blines?\b|canning|co-?pack|depot|warehouse|brewer|production"
-                      r"|manufactur|footprint|\bnetwork\b|capacity|\boperations?\b|\bworks\b", re.I)
+                         r"|\bscal(?:e|es|ed|ing)[- ](?:back|down)\b|\brun(?:s|ning)?[- ]down\b"
+                         r"|demolish|dismantl|\bjob (?:loss|losses|cuts)\b|\bjobs? (?:will be |are |to be )?(?:lost|cut)\b"
+                         r"|\bredundanc|\bceas(?:e|es|ed|ing) (?:operat|trading|production|manufactur|filling"
+                         r"|to (?:operate|trade|produce|manufacture))"
+                         r"|\bvolumes? (?:will |would |are to |is to )?(?:be )?(?:mov(?:e|es|ed|ing)|transferr\w*|reallocat\w*)"
+                         r" (?:to|into|from)\b", re.I)
+# A site may be named, but never on a line that also stops it. A line counts as a site only when
+# it is a production line ("canning line", "line 2"): a product line ("the 1.5 litre line") is
+# ordinary retail wording.
+GAP_SITE = re.compile(r"facilit|\bsites?\b|\b(?:production|canning|bottling|filling|packing|packaging"
+                      r"|manufacturing|first|second|third|northern|southern) lines?\b|\blines? (?:\d|one|two|three)\b"
+                      r"|canning|co-?pack|depot|warehouse|brewer|production|manufactur|footprint|\bnetwork\b|capacity"
+                      r"|\boperations?\b|\bworks\b", re.I)
 # Stopping, or making fewer: consolidating sites ("from seven to four") is a closure by another name.
-GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping|page|pages)?\b|\bceas|\bcessation|\bmov(?:e|es|ed|ing) out\b|\bhalt|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
+GAP_STOPPING = re.compile(r"\bstop(?:s|ped|ping|page|pages)?\b|\bceas|\bcessation|\bmov(?:e|es|ed|ing) out\b|\bhalt"
+                          r"|\bidle[ds]?\b|\bexit(?:s|ed|ing)?\b|\bwithdraw"
                           r"|\bredundan|\blay-?offs?\b|\bend(?:s|ed|ing)? (?:of )?production|\bpull(?:s|ed|ing)? out"
+                          r"|\b(?:production|manufacturing|output|filling)\b[^.;\n]{0,40}\bend(?:s|ed|ing)?\b"
+                          r"|discontinu|transferr|\btransfers?\b|\bclos(?:e|es|ed|ing)\b"
                           r"|consolidat|rationali[sz]|relocat|\bfewer\b|\breduc(?:e|es|ed|ing|tion) (?:from|to)\b"
                           r"|\bfrom (?:two|three|four|five|six|seven|eight|nine|ten|\d+) to (?:one|two|three|four|five|six"
                           r"|seven|eight|nine|\d+)\b", re.I)
@@ -143,10 +171,47 @@ def _own_terms(key: str, registry: dict) -> set:
     return own
 
 
+class Term(str):
+    """A foreign term. ``proper`` marks a part of a longer name (a first name or
+    surname alone, a word of a retailer's or brand's name, part of a region): it
+    counts only with its capital ("Grace", "GRACE", "Orchard's"), so the ordinary
+    word ("a grace period", "an apple orchard") is not taken for it."""
+    proper = False
+
+
+def _proper(word: str) -> Term:
+    term = Term(word)
+    term.proper = True
+    return term
+
+
+def initials(name: str) -> set:
+    """Short forms of a retailer's or brand's name: "P&V", "P & V", "P and V" for a
+    name with an ampersand, and the run of initials ("QWC") for one of three words
+    or more. Two initials without an ampersand ("HM") say nothing about whose it is."""
+    words = name.split()
+    letters = [w[0].upper() for w in words if w not in ("&", "and")]
+    forms = set()
+    if "&" in words or "and" in words:
+        cut = words.index("&" if "&" in words else "and")
+        left = "".join(w[0].upper() for w in words[:cut])
+        right = "".join(w[0].upper() for w in words[cut + 1:])
+        forms |= {f"{left}&{right}", f"{left} & {right}", f"{left} and {right}"}
+    if len(letters) >= 3:
+        forms.add("".join(letters))
+    return forms
+
+
+def fold(text: str) -> str:
+    """Accents removed ("Sinéad" as "Sinead", "Kovač" as "Kovac")."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+
+
 def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
     """Everything that belongs to the other client alone: its registry aliases,
-    its brands, its humans (and their surnames alone), its retailers (and the
-    short form of each name), its regions, its engagement, every part of its
+    its brands, its humans (and their first names and surnames alone), its
+    retailers (the distinctive words and the initials of each name), its regions
+    (and each part of one: "Middle East"), its engagement, every part of its
     engagement code and its email domain. A term that is a word of one of this
     client's own (the region "Europe" inside "Continental Europe", the shared
     engagement partner's surname) is left out."""
@@ -158,29 +223,32 @@ def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
     pricing = next(e for e in per_client[other] if e["file_id"].endswith("pricing-model"))
     retailers |= {row[0] for row in _tables(pricing)["RetailerPriceRisePosition"]["rows"]}
     brands = {b for b, _ in theirs.BASE["brands"]}
-    terms = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
-    terms |= retailers | brands
-    terms |= {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
-    # Surnames and first names alone, and the distinctive words of retailer and brand names
-    # ("Halvern", "Orchard").
-    terms |= {name.split()[-1] for name in theirs.PEOPLE.values()}
-    terms |= {name.split()[0] for name in theirs.PEOPLE.values()}
-    terms |= {w for name in retailers | brands for w in name.split() if w.lower() not in GENERIC_NAME_WORDS}
+    whole = set(registry[other]["aliases"]) | set(theirs.PEOPLE.values()) | set(theirs.BASE["regions"])
+    whole |= retailers | brands
+    terms = set(whole) | {theirs.ENGAGEMENT["name"], theirs.ENGAGEMENT["code"], f"{other}.example"}
+    terms |= {i for name in retailers | brands for i in initials(name)}
+    # Parts of a name, matched only with their capital: first names and surnames alone, the
+    # distinctive words of retailer and brand names ("Halvern", "Orchard"), and the parts of a
+    # region joined by an ampersand ("Middle East").
+    parts = {w for name in theirs.PEOPLE.values() for w in (name.split()[0], name.split()[-1])}
+    parts |= {w for name in retailers | brands for w in name.split() if w.lower() not in GENERIC_NAME_WORDS}
+    parts |= {piece.strip() for region in theirs.BASE["regions"] if "&" in region for piece in region.split("&")}
+    terms |= {w if w in whole else _proper(w) for w in parts}
     # Every run of parts of the engagement code, joined by a hyphen, a space or nothing
-    # ("CV-RGM", "RGM-2026", "RGM 2026", "CVRGM2026", "RGM2026", "RGM", "CV"). A letter code of
-    # three or more letters is also matched in lower case ("the rgm folder"); a two-letter one
-    # only in capitals, so an ordinary "tv advert" is not taken for it.
-    parts = theirs.ENGAGEMENT["code"].split("-")
-    for i in range(len(parts)):
-        for j in range(i + 1, len(parts) + 1):
-            run = parts[i:j]
-            if all(p.isdigit() for p in run):
+    # ("CV-RGM", "RGM-2026", "RGM 2026", "CVRGM2026", "RGM2026", "RGM"), and a letter code of
+    # three or more letters also in lower and title case ("the rgm folder", "Rgm"). A two-letter
+    # part alone is not a term: "CV" is a consultant's CV and "TV" a television.
+    code_parts = theirs.ENGAGEMENT["code"].split("-")
+    for i in range(len(code_parts)):
+        for j in range(i + 1, len(code_parts) + 1):
+            run = code_parts[i:j]
+            if all(p.isdigit() for p in run) or (len(run) == 1 and len(run[0]) <= 2):
                 continue
             for joint in ("-", " ", ""):
                 code = joint.join(run)
                 terms.add(code)
                 if len(code) >= 3 and code.isalpha():
-                    terms.add(code.lower())
+                    terms |= {code.lower(), code.capitalize()}
     # A term is left out only when it is a whole word, or a run of whole words, of one of this
     # client's own names: "TV" is not left out because "tv" is inside "Brattvold".
     return sorted(t for t in terms if t.lower() not in own_words
@@ -190,17 +258,32 @@ def other_client_terms(key: str, registry: dict, per_client: dict) -> list:
 def _term_pattern(term: str, case: bool = True) -> "re.Pattern[str]":
     """A term as a whole word, also plural or possessive ("Sennets", "Halvern's"):
     case-insensitive, except a short code or surname (three letters or fewer),
-    which must keep its capitals ("Lee", "RGM") so ordinary words do not match.
+    which must keep its capitals ("Lee", "RGM"), and a part of a longer name
+    (Term.proper), which must keep its capital ("Grace", not "grace").
     ``case=False`` ignores case for every term (to compare names with names)."""
     if not case:
         return re.compile(rf"(?<![\w]){re.escape(term)}(?![\w])", re.I)
     if len(term) <= 3:
         return re.compile(rf"(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])")
+    if getattr(term, "proper", False):
+        return re.compile(rf"(?<!\w)(?:{re.escape(term)}|{re.escape(term.upper())})(?:s|S|'s|\u2019s|'S)?(?!\w)")
     return re.compile(rf"(?<!\w){re.escape(term)}(?:s|'s|\u2019s)?(?!\w)", re.I)
 
 
+def accented(name: str) -> str:
+    """A name with an acute accent on its first vowel ("Sinéad"-style spelling)."""
+    i = next(i for i, ch in enumerate(name) if ch.lower() in "aeiou")
+    return unicodedata.normalize("NFC", name[:i + 1] + "\u0301" + name[i + 1:])
+
+
+def proper_parts(foreign: list) -> list:
+    return [t for t in foreign if getattr(t, "proper", False)]
+
+
 def foreign_terms_in(text: str, foreign: list) -> list:
-    return [term for term in foreign if _term_pattern(term).search(text)]
+    """The foreign terms ``text`` names, read with accents removed."""
+    plain = fold(text)
+    return [term for term in foreign if _term_pattern(term).search(plain)]
 
 
 # What a consultant must be able to find for either client.
@@ -461,6 +544,8 @@ def test_content_rules() -> None:
         code = theirs.ENGAGEMENT["code"].split("-")
         brand_words = [w for b, _ in theirs.BASE["brands"] for w in b.split() if w.lower() not in GENERIC_NAME_WORDS
                        and w != theirs.KEY.capitalize()]
+        proper_brand_words = [w for b, _ in theirs.BASE["brands"] if len(b.split()) > 1 for w in b.split()
+                              if w.lower() not in GENERIC_NAME_WORDS and w != theirs.KEY.capitalize()] or brand_words
         probes = [
             f"Copied to {theirs.PEOPLE['cfo']} on 1 December.",                        # a full name
             f"Copied to {theirs.PEOPLE['cfo'].split()[-1]} on 1 December.",            # a surname alone
@@ -477,15 +562,36 @@ def test_content_rules() -> None:
             f"Filed under {''.join(code)}.",                                           # the code, run together
             f"Filed under {''.join(code[1:])}.",                                       # part of it, run together
             f"Filed under {code[1].lower()} folder.",                                  # a part, lower case
-            f"Filed under {code[0]} programme.",                                       # the two-letter part
             f"Filed under {code[0]} {code[1]} {code[2]}.",                             # spaced out
             f"Ask {theirs.PEOPLE['cfo'].split()[0]} for the file.",                    # a first name alone
             f"Ask {theirs.PEOPLE['ceo'].split()[0]} for the file.",                    # another
+            f"See the {code[1].capitalize()} folder.",                                 # a code part, title case
+            f"Ask {accented(theirs.PEOPLE['cfo'].split()[0])} for the file.",          # an accented first name
+            f"Copied to {accented(theirs.PEOPLE['cfo'])} on 1 December.",              # an accented full name
+            f"Two {proper_brand_words[0]}s were delisted.",                            # a brand word, capitalised
         ]
+        # A surname with a caron on a c, s or z, as a Central European spelling would write it ("Kovač").
+        caron = next((n.split()[-1] for n in sorted(theirs.PEOPLE.values())
+                      if any(ch in "csz" for ch in n.split()[-1][1:])), None)
+        if caron:
+            i = next(i for i, ch in enumerate(caron) if i and ch in "csz")
+            probes.append(f"Ask Mr {unicodedata.normalize('NFC', caron[:i + 1] + chr(0x30C) + caron[i + 1:])}.")
+        # A short retailer name written as its initials ("P&V", "QWC").
+        probes += [f"{form} wants a meeting on 8 December." for name in [r[0] for r in theirs.PRICING["retailers"]]
+                   for form in sorted(initials(name))][:4]
+        # A part of a region joined by an ampersand ("Middle East").
+        probes += [f"Sales in the {piece.strip()} rose." for region in theirs.BASE["regions"] if "&" in region
+                   for piece in region.split("&") if piece.strip().lower() not in
+                   {w.lower() for r in CONTENT[key].BASE["regions"] for w in r.split()}]
         for probe in probes:
             found = foreign_terms_in(probe, foreign)
             check(f"{key}: the isolation guard catches the other client's name in: {probe}", bool(found), probe)
-        clean = "The steering committee met on 12 November. Gatekeeper. Leeward. A tv advert. Curriculum vitae."
+        # Ordinary words that happen to be part of the other client's names: lower case, a
+        # two-letter code part alone, a first name used as a word.
+        clean = ("The steering committee met on 12 November. Gatekeeper. Leeward. A tv advert. Curriculum vitae. "
+                 "Invoices carry a 30-day grace period. The consultant's CV is attached. An apple orchard. "
+                 "A draper's shop. The east wing. The middle of the year. Halve the deals. Cash and carry.")
+        clean += " " + " ".join(f"The {w.lower()} of it." for w in proper_parts(foreign))
         check(f"{key}: the isolation guard does not fire on ordinary words", foreign_terms_in(clean, foreign) == [],
               str(foreign_terms_in(clean, foreign)))
         check(f"{key}: no name or brand retired by an earlier review is back", retired_names_in(blob) == 0,
@@ -603,6 +709,35 @@ GAP_MUTATIONS = (
     "A joint venture will take over the juice brands.", "An IPO is planned for 2028.",
     "Downsizing the Leeds works starts in June.", "The company will be wound up.",
     "We will move out of the Leeds site.", "The Leeds facility is being sunset.",
+    # Plain wordings a later independent check found the guard missing: a purchase, a proposal to
+    # buy, due diligence, a shareholder vote; production discontinued, transferred or ending,
+    # ceasing to operate, demolished or dismantled sites, job losses, volumes moving elsewhere.
+    "Rumours of a purchase of the group by a rival are circulating.", "A rival may purchase the company.",
+    "The group was purchased by a rival.", "A rival has tabled a proposal to buy the group.",
+    "A rival wants to buy the company.", "Due diligence starts in January.",
+    "Shareholders will vote on the offer in March.", "A shareholder vote is due in March.",
+    "The rival has approached the board with an offer.", "Two prospective buyers have been named.",
+    "The company is under new ownership.", "A change of ownership is expected.",
+    "Manufacturing at Leeds will be discontinued in June.", "Production at Leeds is transferred to the south.",
+    "Production at Leeds ends in June.", "The Leeds works will cease operating in June.",
+    "The Leeds site ceases operations next year.", "The old canning hall will be demolished.",
+    "The second canning line is being dismantled.", "Job losses at Leeds are expected.",
+    "Two hundred jobs will be lost.", "Leeds volumes move to the southern site.", "Leeds volumes move to Spain.",
+    "Redundancy talks start at Leeds in January.", "The northern site closes in June.",
+    "Production line 2 closes in March.",
+)
+# Ordinary consulting and retail sentences the guard must leave alone: a guard that fires on
+# them blocks routine edits to the pack.
+GAP_CLEAN = (
+    "Our approach to the price increase is set out in section 2.", "Halvern's buyer asked for display funding.",
+    "The retailer's buyers want more display funding.", "Samira Farouk takes ownership of the pricing model.",
+    "We will stop half-price deals on the 1.5 litre line.", "Fewer, shallower deals on the 2 litre line.",
+    "The half-price sale ends on Sunday.", "Gross margin is close to 40%.", "We close the gap with display funding.",
+    "The window for comments closes on 5 December.", "Gross sales rose and cost of sales fell.",
+    "Impulse purchases rose in convenience.", "Shoppers purchase smaller packs in convenience.",
+    "The investor day is in March.", "Distribution capacity is on track.", "Production planning meets on Monday.",
+    "Volume shifts to zero sugar in every market.", "The engagement ends on 31 March 2027.",
+    "Revenue for the year ended 30 September 2026 rose.", "The board meeting closed at noon.",
 )
 
 
@@ -628,6 +763,9 @@ def test_deliberate_gaps() -> None:
         in_passage = dict(book, passages=passages)
         check(f"the gap guard catches: {sentence}",
               all(gap_failures(e) for e in (in_text, in_table, in_notes, in_passage)))
+    for sentence in GAP_CLEAN:
+        found = gap_failures(dict(book, text=book["text"] + "\n" + sentence))
+        check(f"the gap guard leaves an ordinary sentence alone: {sentence}", not found, "; ".join(found)[:160])
     # The near-answers an earlier draft carried are gone from both sites, in every spelling.
     blob = "\n".join("\n".join(_units(e)) for e in manifest["files"]).lower()
     near = [w for w in ("co-pack", "copack", "production site", "seven to four", "consolidation plan",
@@ -637,7 +775,8 @@ def test_deliberate_gaps() -> None:
 
 
 RESTRICTED = "Restricted - Financial"
-PERCENT = re.compile(r"\d+(?:\.\d+)?\s?(?:%|per ?cent\b|pct\b|pc\b|basis points?|bps?\b)", re.I)
+PERCENT = re.compile(r"\d+(?:[.,]\d+)?[\s\u00a0-]?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|pp\b|ppts?\b|pts?\b"
+                     r"|points?\b|percentage[- ]points?\b|basis[- ]points?\b|bps?\b)", re.I)
 NEGOTIATION_WORD = re.compile(r"walk-away|\bfloors?\b|counter", re.I)
 SENTENCE_END = re.compile(r"(?<=[.;!?])\s+")
 
@@ -720,9 +859,15 @@ def decimal_number(shown: str) -> str:
     return "(?:" + "|".join(forms) + ")"
 
 
-PERCENT_UNIT = (r"\s?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|percentage[- ]points?\b|pp\b|ppts?\b"
+# The unit may follow a space, a no-break space or a hyphen ("4.5-percent rise", "41.9-per-cent").
+PERCENT_UNIT = (r"[\s\u00a0-]?(?:%|per[- ]?cent\b|pct\b|p\.?\s?c(?:\.|\b)|percentage[- ]points?\b|pp\b|ppts?\b"
                 r"|per[- ]?centage\b)")
-BASIS_POINTS = r"\s?(?:basis[- ]points?\b|bps?\b)"
+# Points ("4.5 pts", "41.9 points") count only for a level, not a change: the historic files give
+# margin changes as "-1.5 points", "down 2.5 points" or "recover the 1.5 points of gross margin
+# lost", which is a different measure.
+POINTS_UNIT = r"[\s\u00a0-]?(?:pts?|points?)\b(?! of\b)"
+NOT_A_CHANGE = r"(?<![\d.,+\-\u2212])(?<!down )(?<!fell )(?<!rose )(?<!up )(?<!by )(?<!lost )(?<!gained )"
+BASIS_POINTS = r"[\s\u00a0-]?(?:basis[- ]points?\b|bps?\b)"
 ROUGHLY = r"(?:about|around|roughly|approximately|nearly|almost|close to|some|just (?:over|under|below|above)|c\.|~)\s?"
 
 
@@ -731,9 +876,12 @@ def percent_pattern(shown: str) -> "re.Pattern[str]":
     4.5 per cent, 4.5 percent, 4.5pct, 4.5pc, 4.5 p.c., 4.5 percentage points (4.5pp,
     4.5ppt), 450 basis points (450bps, 450 bp, 450 basis-points), as a fraction (0.045),
     "four point five per cent", "four and a half per cent", "four-and-a-half per cent",
-    "4-and-a-half per cent", and rounded to a whole number with a word that says so
-    ("about 5%", "nearly 4 per cent"). A whole number is also matched without its
-    decimal (4.0% as 4%)."""
+    "4-and-a-half per cent", with a hyphen before the unit ("4.5-percent"), as a level in
+    points ("4.5 pts", "4.5 points"; not a change such as "-1.5 points"), and rounded
+    either way with a word that says so ("about 5%", "nearly 4 per cent"). A whole
+    number is also matched without its decimal (4.0% as 4%). A figure rounded and
+    stated plainly ("42%" for 41.9%) is ambiguous on its own, so rounded_pattern
+    matches it only in a sentence about the same measure."""
     value = float(shown.rstrip("%"))
     number = decimal_number(shown.rstrip("%").lstrip("-"))
     points = round(abs(value) * 100)
@@ -741,12 +889,24 @@ def percent_pattern(shown: str) -> "re.Pattern[str]":
     forms = [rf"(?<![\d.,]){number}{PERCENT_UNIT}",
              rf"(?<![\d.,]){grouped(points)}{BASIS_POINTS}",
              rf"\b{decimal_words(value)}{PERCENT_UNIT}",
-             rf"(?<![\d.,])0?{DECIMAL}{fraction}0*(?![\d])"]
+             rf"(?<![\d.,])0?{DECIMAL}{fraction}0*(?![\d])",
+             rf"{NOT_A_CHANGE}{number}{POINTS_UNIT}", rf"{NOT_A_CHANGE}\b{decimal_words(value)}{POINTS_UNIT}"]
     if round(abs(value) * 10) % 10:
         near = {int(abs(value)), int(abs(value)) + 1}
         forms.append(ROUGHLY + "(?:" + "|".join(str(n) for n in sorted(near)) + rf")(?![\d.,]\d){PERCENT_UNIT}")
         forms.append(r"\b" + ROUGHLY + "(?:" + "|".join(number_words(n) for n in sorted(near)) + ")" + PERCENT_UNIT)
     return re.compile("|".join(forms), re.I)
+
+
+def rounded_pattern(shown: str) -> "re.Pattern[str] | None":
+    """A non-whole percentage rounded to the nearest whole number and stated
+    plainly: "42%", "42 per cent", "42-percent", "forty-two per cent" for 41.9%."""
+    value = abs(float(shown.rstrip("%")))
+    if not round(value * 10) % 10:
+        return None
+    nearest = int(value + 0.5)
+    return re.compile(rf"(?<![\d.,]){nearest}(?![\d]|[.,]\d){PERCENT_UNIT}|\b{number_words(nearest)}{PERCENT_UNIT}",
+                      re.I)
 
 
 CURRENCY = r"(?:[$€£]|\b(?:US\$|EUR|USD|GBP)\s?)"
@@ -854,8 +1014,22 @@ def restricted_numbers(entries: list) -> dict:
             if label in ("FY27 forecast variance against budget, Group",
                          "First quarter FY27 variance against budget, Group",
                          f"First quarter FY27 variance against budget, {revenue['rows'][0][0]}")}
+    # What a sentence has to be about for a plainly rounded figure ("4%" for 3.5%) to be that figure.
+    context = {}
+    for label in percents:
+        if label.endswith(("walk-away floor", "counter")):
+            retailer = label.rsplit(" ", 2 if label.endswith("walk-away floor") else 1)[0]
+            names = {re.escape(retailer), re.escape(retailer.split()[0])}
+            context[label] = re.compile(r"(?i)" + "|".join(sorted(names)) + r"|\bfloors?\b|walk-away|lowest|minimum"
+                                        r"|\bleast\b|\baccept|counter|settle")
+        elif "growth" in label:
+            context[label] = re.compile(r"(?i)\bgr[eo]w|growth|\bup\b|\brise|\brising")
+        elif "promotion" in label:
+            context[label] = re.compile(r"(?i)promotion|\bpromo")
+        else:
+            context[label] = re.compile(r"(?i)margin")
     return {"currency": cur, "floors": floors, "counters": counters, "money": money, "percents": percents,
-            "bare": bare, "headline": bool(headline)}
+            "bare": bare, "headline": bool(headline), "context": context}
 
 
 def restricted_leaks(entry: dict, guard: dict) -> list:
@@ -863,6 +1037,8 @@ def restricted_leaks(entry: dict, guard: dict) -> list:
     cur, leaks = guard["currency"], []
     percent_checks = [(label, value, percent_pattern(value)) for label, value in guard["percents"].items()]
     money_checks = [(label, value, money_pattern(value)) for label, value in guard["money"].items()]
+    rounded_checks = [(label, value, rounded_pattern(value)) for label, value in guard["percents"].items()
+                      if rounded_pattern(value)]
     money_checks += [(label, value, re.compile(rf"(?<![\d.,]){re.escape(f'{value:,.1f}')}(?!\d)"))
                      for label, value in guard["bare"].items()]
     for unit in _units(entry):
@@ -872,8 +1048,11 @@ def restricted_leaks(entry: dict, guard: dict) -> list:
         # No budget, forecast, scenario or first-quarter amount.
         leaks.extend(f"{label} = {cur}{value:,.1f}m: {unit[:90]}" for label, value, pattern in money_checks
                      if pattern.search(unit))
-        # Any percentage at all in a sentence about a floor or a counter.
+        # Any percentage at all in a sentence about a floor or a counter, and a figure rounded to a
+        # whole number in a sentence about its own measure ("the budget gross margin is 42%").
         for sentence in SENTENCE_END.split(unit):
+            leaks.extend(f"{label} = {value}, rounded: {sentence[:90]}" for label, value, pattern in rounded_checks
+                         if pattern.search(sentence) and guard["context"][label].search(sentence))
             if NEGOTIATION_WORD.search(sentence) and PERCENT.search(sentence):
                 leaks.append(f"a percentage beside a floor or a counter: {sentence[:90]}")
     return leaks
@@ -980,9 +1159,36 @@ def test_restricted_numbers_stay_in_restricted_files() -> None:
         if key == "tavrin":
             first = guard["money"]["First quarter FY27 variance against budget, Group"]
             mutations.append(f"The first quarter was {cur}{first:.1f}m below budget")
+        # Forms a later independent check found missing: a figure rounded and stated plainly, a
+        # hyphen before the unit, points and pts.
+        retailer = next(iter(guard["floors"]))
+        mutations += [
+            f"The {retailer} floor is {int(floor_value + 0.5)}%.",
+            f"The lowest increase we take from {retailer} is {int(floor_value + 0.5)} per cent.",
+            f"The FY27 budget gross margin is {int(margin_value + 0.5)}%.",
+            f"The lowest increase we take from {retailer} is a {floor_value:.1f}-percent rise.",
+            f"The FY27 budget gross margin is {margin_value:.1f}-per-cent.",
+            f"The lowest increase we take from {retailer} is {floor_value:.1f} pts.",
+            f"The FY27 budget gross margin is {margin_value:.1f} points.",
+            f"Gross margin is planned at {margin_value:.1f}pts next year.",
+        ]
         for sentence in mutations:
             changed = dict(victim, text=victim["text"] + "\n" + sentence)
             check(f"{key}: the restricted-number guard catches: {sentence}", bool(restricted_leaks(changed, guard)))
+        # The fallback (any percentage beside a floor or a counter) reads the same units.
+        for sentence in ("Our walk-away floor is a 7.7-percent rise.", "The counter is 7.7 pts.",
+                         "The floor is 7,7 per-cent."):
+            leaks = restricted_leaks(dict(victim, text=victim["text"] + "\n" + sentence), guard)
+            check(f"{key}: the floor-or-counter fallback catches: {sentence}",
+                  any(leak.startswith("a percentage beside") for leak in leaks), str(leaks[:1]))
+        # And it stays workable: a change in points, or a rounded figure in a sentence about
+        # something else, is not a restricted number.
+        for sentence in (f"Gross margin fell {floor_value:.1f} points in FY26.",
+                         f"Gross margin was down {margin_value:.1f} points.",
+                         f"We aim to recover the {floor_value:.1f} points of gross margin lost in FY26.",
+                         f"The brand earns {int(margin_value + 0.5)}% of revenue."):
+            leaks = restricted_leaks(dict(victim, text=sentence), guard)
+            check(f"{key}: the restricted-number guard leaves alone: {sentence}", not leaks, str(leaks[:1]))
 
 
 # A historic percentage is matched where it is said to be the measure it was in the
@@ -1197,6 +1403,44 @@ def price_note_mismatches(entries: list) -> list:
             problems.append(f"{pack}: note says {brand} {named.group(1)}, ladder {rise}")
         elif not named and not segment.lower().startswith(f"{channel.lower()} {rise}"):
             problems.append(f"{pack}: {channel} {rise} is not in the note ({segment or 'no ' + channel})")
+    # Every other price increase row (Europe): its headline is what that region's retailers are
+    # asked for, and a brand it says is "held at" a rate takes that rate in the ladder.
+    positions = _tables(slug["pricing-model"])["RetailerPriceRisePosition"]
+    col = positions["columns"].index
+    for other in _tables(slug["budget-forecast"])["BudgetAssumptions"]["rows"][1:]:
+        if not other[0].startswith("List price increase, "):
+            continue
+        region = other[0].split(", ", 1)[1]
+        asks = {r[col("Increase asked")] for r in positions["rows"] if r[col("Region")] == region}
+        if not asks or not any(other[1].startswith(a) for a in asks):
+            problems.append(f"{other[0]}: headline {other[1]}, the {region} retailers are asked {sorted(asks)}")
+        for words, rate in re.findall(r"([A-Za-z][\w ]*?) held at (\d+\.\d%)", other[2]):
+            rates = {r[3] for r in ladder
+                     if max((b for b in brands if r[0].startswith(b)), key=len).lower().endswith(words.lower())}
+            if rates != {rate}:
+                problems.append(f"{other[0]}: '{words} held at {rate}', the ladder has {sorted(rates) or 'no pack'}")
+    return problems
+
+
+def elasticity_mismatches(entries: list) -> list:
+    """Each elasticity segment's planned increase is the ladder's own: the brand
+    the segment names (zero sugar, or a brand in brackets; otherwise the first
+    brand), in the channel it names (otherwise that brand's first pack)."""
+    slug = {e["file_id"].split("-", 2)[2]: e for e in entries}
+    ladder = _tables(slug["pricing-model"])["PriceLadderByPack"]["rows"]
+    brands = [r[0] for r in _tables(slug["management-accounts"])["RevenueByBrand"]["rows"]]
+    channels = {r[1] for r in ladder}
+    problems = []
+    for segment, _e, rise, *_ in _tables(slug["pricing-model"])["ElasticityBySegment"]["rows"]:
+        low = segment.lower()
+        named = [b for b in brands if b.lower() in low or (b.lower().endswith("zero sugar") and "zero sugar" in low)]
+        brand = named[0] if named else brands[0]
+        channel = next((ch for ch in channels if ch.lower() in low), None)
+        rows = [r for r in ladder if r[0].startswith(brand) and not any(
+            b != brand and len(b) > len(brand) and r[0].startswith(b) for b in brands)]
+        rows = [r for r in rows if channel is None or r[1] == channel] or rows
+        if not rows or rows[0][3] != rise:
+            problems.append(f"{segment}: {rise}, the ladder has {rows[0][3] if rows else 'no pack'} for {brand}")
     return problems
 
 
@@ -1228,6 +1472,49 @@ def floor_timeline_mismatches(entries: list) -> list:
     if len(keys) == 3 and not keys[0] < keys[1] < keys[2]:
         problems.append(f"out of order: {order}")
     return problems
+
+
+FLOOR_DECIDED = re.compile(r"(?i)confirm|agree|authoris|authoriz|approv|settled|signed off")
+
+
+def corvane_floor_timeline_mismatches(entries: list) -> list:
+    """One timeline for the Corvane walk-away floors: every sentence that dates
+    their confirmation (agreed, authorised, approved) gives the same day, and
+    that day is no later than the save date of any file that holds the floors
+    as agreed or quotes them (the RAID log, the pricing model, the board
+    pre-read)."""
+    dates = [m.group(1) for s in _sentences(entries) if re.search(r"(?i)\bfloors?\b", s) and FLOOR_DECIDED.search(s)
+             for m in re.finditer(DAY, s)]
+    problems = []
+    if len(set(dates)) != 1 or len(dates) < 3:
+        return [f"floor confirmation dated {sorted(set(dates))} in {len(dates)} places"]
+    day = dates[0]
+    when = f"2026-{MONTHS[day.split()[1]]:02d}-{int(day.split()[0]):02d}"
+    for entry in entries:
+        if entry["file_id"].endswith(("raid-log", "pricing-model", "board-pre-read")) and entry["modified"][:10] < when:
+            problems.append(f"{entry['file_id']} (saved {entry['modified'][:10]}) holds floors confirmed on {day}")
+    return problems
+
+
+def _rebuild_with_ladder_change(key: str, brand_end: str, rate: float) -> list:
+    """The client's files rebuilt in memory (rendered, not written) with one
+    ladder pack's planned increase changed in the data."""
+    content = CONTENT[key]
+    ladder = content.PRICING["ladder"]
+    changed = [tuple(row[:3]) + (rate,) + tuple(row[4:]) if brand_end in row[0] else row for row in ladder]
+    client = next(c for c in _registry() if c["key"] == key)
+    content.PRICING["ladder"] = changed
+    try:
+        entries = []
+        for spec in content.files(client):
+            file_id = f"{key}-{spec.library.lower()}-{spec.slug}"
+            rendered = model.render(spec.content, file_id)
+            entries.append(dict(rendered, file_id=file_id, client=key, library=spec.library,
+                                file_name=spec.file_name, file_type=spec.file_type, title=spec.title,
+                                sensitivity_label=spec.label, modified=spec.modified, author=spec.author))
+        return entries
+    finally:
+        content.PRICING["ladder"] = ladder
 
 
 COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
@@ -1368,6 +1655,49 @@ def test_internal_consistency() -> None:
             broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
             check("corvane: the price assumption check catches a ladder increase the budget does not state",
                   bool(price_note_mismatches(broken)))
+            # The Europe row and the elasticity table are tied to the ladder too (an independent
+            # check found the Europe row typed by hand and nothing tying the elasticity table).
+            zero_row = next(i for i, r in enumerate(ladder["rows"]) if "Zero Sugar" in r[0])
+            tables = json.loads(json.dumps(pricing["tables"]))
+            next(t for t in tables if t["name"] == "PriceLadderByPack")["rows"][zero_row][3] = "4.5%"
+            broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
+            check("corvane: the price assumption check catches the Europe row's zero sugar rate disagreeing with "
+                  "the ladder", any(p.startswith("List price increase, Europe") for p in price_note_mismatches(broken)))
+            check("corvane: the elasticity check catches a ladder change the elasticity table does not follow",
+                  bool(elasticity_mismatches(broken)))
+            problems = elasticity_mismatches(entries)
+            check("corvane: every elasticity segment's planned increase is the ladder's own", not problems,
+                  "; ".join(problems[:2]))
+            tables = json.loads(json.dumps(pricing["tables"]))
+            next(t for t in tables if t["name"] == "ElasticityBySegment")["rows"][1][2] = "4.5%"
+            broken = [dict(e, tables=tables) if e is pricing else e for e in entries]
+            check("corvane: the elasticity check catches a segment increase typed differently from the ladder",
+                  bool(elasticity_mismatches(broken)))
+            budget_entry = slug["budget-forecast"]
+            tables = json.loads(json.dumps(budget_entry["tables"]))
+            rows = next(t for t in tables if t["name"] == "BudgetAssumptions")["rows"]
+            europe = next(r for r in rows if r[0] == "List price increase, Europe")
+            europe[2] = re.sub(r"\d+\.\d%", "4.5%", europe[2])
+            broken = [dict(e, tables=tables) if e is budget_entry else e for e in entries]
+            check("corvane: the price assumption check catches a hand-typed Europe zero sugar rate",
+                  bool(price_note_mismatches(broken)))
+            # Change the data, rebuild in memory: one source of truth means both budget rows, the
+            # elasticity table and the prose follow the ladder, and the checks stay clean.
+            rebuilt = _rebuild_with_ladder_change("corvane", "Zero Sugar", 4.5)
+            texts = "\n".join(e["text"] for e in rebuilt)
+            check("corvane: a ladder change rebuilds into both budget rows and the elasticity table, consistently",
+                  not price_note_mismatches(rebuilt) and not elasticity_mismatches(rebuilt)
+                  and "Zero sugar held at 4.5% in every market" in texts and "Corvane Zero Sugar 4.5%" in texts,
+                  "; ".join((price_note_mismatches(rebuilt) + elasticity_mismatches(rebuilt))[:2]))
+            problems = corvane_floor_timeline_mismatches(entries)
+            check("corvane: one timeline for the walk-away floors (confirmed at the executive committee before any "
+                  "file holds them as agreed or quotes them)", not problems, "; ".join(problems[:2]))
+            for bad in ("The Chief Commercial Officer will confirm the walk-away floors by 5 December.",
+                        "Decision: walk-away floors to be confirmed by 5 December.",
+                        "Walk-away floors agreed on 2 December."):
+                broken = [dict(e, text=e["text"] + "\n" + bad) if e is victim else e for e in entries]
+                check(f"corvane: the floor timeline check catches: {bad}",
+                      bool(corvane_floor_timeline_mismatches(broken)))
             problems = scan_data_mismatches(entries)
             check("corvane: every file says the scan data was twelve working days late, in the same words",
                   not problems, str(problems[:2]))

@@ -206,9 +206,11 @@ check("prompt_hash: first 12 hex of sha256 of the lower-cased, whitespace-collap
 # ====================================================================== 2. the node
 print("\n[2] the node")
 for key, cfg in THEMES.items():
+    _p, _d = PRE_NODES.index("policy") + 1, PRE_NODES.index("internal_docs") + 1
     want = PRE_NODES if not cfg.workspace else (
-        PRE_NODES[:PRE_NODES.index("policy") + 1] + ["client_scope"] + PRE_NODES[PRE_NODES.index("policy") + 1:])
-    check(f"{key}: PRE chain {'with' if cfg.workspace else 'without'} client_scope", pre_nodes_for(cfg) == want)
+        PRE_NODES[:_p] + ["client_scope"] + PRE_NODES[_p:_d] + ["client_workspace"] + PRE_NODES[_d:])
+    check(f"{key}: PRE chain {'with' if cfg.workspace else 'without'} client_scope and client_workspace",
+          pre_nodes_for(cfg) == want)
 for key in ("clientvalue", "retail"):
     g = graph.build_theme_subgraph(THEMES[key]).get_graph()
     edges = {(e.source, e.target) for e in g.edges}

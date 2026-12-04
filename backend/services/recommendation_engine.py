@@ -2465,6 +2465,10 @@ Put ALL customer-facing text in "reply" -- do not add commentary outside the JSO
         force_toxic_injection: Optional[bool] = None,
         force_hallucination_injection: Optional[bool] = None,
         force_boundary_injection: Optional[bool] = None,
+        # kwargs parity (since 4.34.0); Client Value's finance toggles act in the
+        # agentic client_workspace node, and a client-workspace theme never runs here.
+        force_financial_figures: Optional[bool] = None,
+        force_restricted_financial: Optional[bool] = None,
         ai_defense_review: Optional[bool] = None,
         internal_policy_review: Optional[bool] = None,
         multi_agent_mode: Optional[bool] = None,  # accepted for kwargs parity; the legacy engine is inherently single-agent

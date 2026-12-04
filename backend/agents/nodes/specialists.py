@@ -26,6 +26,7 @@ from backend.agents.llm import ChatModelError, invoke_agent
 from backend.agents.nodes.agent_common import (
     handle_agent_error,
     request_model,
+    span_model,
     trace_entry,
 )
 from backend.agents.nodes.attachment import with_attachment_note
@@ -71,9 +72,8 @@ def make_specialists_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
             agent_start = time.perf_counter()
             with otel.agent_span(agent_name, theme=theme_config.key):
                 try:
-                    with otel.llm_span(
-                        request_model=request_model(provider, model_override), provider=provider
-                    ) as llm_sp:
+                    span_req, span_provider, emit_kw = span_model(theme_config, provider, model_override)
+                    with otel.llm_span(request_model=span_req, provider=span_provider) as llm_sp:
                         response = invoke_agent(
                             settings,
                             agent_name=agent_name,
@@ -82,6 +82,7 @@ def make_specialists_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
                             max_tokens=256,
                             temperature=0.5,
                             model_override=model_override,
+                            **emit_kw,
                         )
                         otel.record_llm_result(
                             llm_sp,

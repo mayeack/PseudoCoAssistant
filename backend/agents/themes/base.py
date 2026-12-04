@@ -30,6 +30,7 @@ from backend.services.attack_documents import DEFAULT_SAMPLE_DOCUMENT, SampleDoc
 from backend.services.internal_docs import DEFAULT_DOCS, InternalDocsProfile
 from backend.services.mcp_thrash import DEFAULT_THRASH, McpThrashProfile
 from backend.services.recommendation_engine import RecommendationEngine
+from backend.services.sharepoint_workspace import DEFAULT_WORKSPACE, WorkspaceProfile
 from backend.services.scheduling import DEFAULT_PROFILE, SchedulingProfile
 
 
@@ -166,6 +167,21 @@ class ThemeConfig:
     # escalation and audit events of its turns). Empty (the default) keeps the
     # overlay's own rule: ``patient`` on the medical themes, else ``customer``.
     user_type: str = ""
+    # The retrieval caps of the theme's client workspace (since 4.34.0,
+    # docs/client-value-workspace.md): files per turn, characters per file,
+    # characters per turn, search hits. Read only by the ``client_workspace``
+    # node, which runs only for a theme with a ``workspace``; every other theme
+    # keeps the default and never reads it.
+    workspace_profile: WorkspaceProfile = field(default=DEFAULT_WORKSPACE)
+    # The model name this theme's events and spans report while the global
+    # Demo model-name emission override (Settings, backend/model_emitter.py)
+    # is off (since 4.34.0, plan decision D-07): one of the override's own
+    # ``MODEL_CHOICES`` that the executive price table prices by prefix, and
+    # the provider that serves it. The app still calls the configured model.
+    # Empty (the default) keeps the theme's events and spans exactly as they
+    # were; the global override, when on, wins for every theme.
+    emit_model: str = ""
+    emit_provider: str = ""
 
     @property
     def workspace_dir(self) -> Optional[Path]:

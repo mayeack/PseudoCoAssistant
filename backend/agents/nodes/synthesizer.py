@@ -31,6 +31,7 @@ from backend.agents.nodes.agent_common import (
     SYNTHESIZER_TEMPERATURE,
     handle_agent_error,
     request_model,
+    span_model,
     trace_entry,
 )
 from backend.agents.nodes.attachment import with_attachment
@@ -104,6 +105,12 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         # internal_docs node retrieved on an explicit ask; empty otherwise. Context,
         # so it sits with the findings, ahead of the governance directive.
         system_prompt = system_prompt + ((state.get("internal_docs") or {}).get("context") or "")
+        # A client-workspace turn (since 4.34.0, docs/client-value-workspace.md):
+        # the excerpts the client_workspace node read from the consultant's
+        # assigned sites, each under a header with its file name, type, label
+        # and site, or the note that nothing was found or the client is not
+        # assigned. Empty on every other theme.
+        system_prompt = system_prompt + ((state.get("client_workspace") or {}).get("context") or "")
         system_prompt = system_prompt + directive_text
         # Scheduling-intent turns (docs/scheduling.md): the full context in
         # single-agent mode, a hand-off note in Multi-Agent Mode; empty otherwise.
@@ -113,12 +120,14 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         agent_start = time.perf_counter()
         with otel.agent_span(agent_name, theme=theme_config.key):
             try:
-                with otel.llm_span(
-                    request_model=request_model(provider), provider=provider
-                ) as llm_sp:
+                # The theme's own reported model when it names one
+                # (ThemeConfig.emit_model, since 4.34.0); else as before.
+                span_req, span_provider, emit_kw = span_model(theme_config, provider)
+                with otel.llm_span(request_model=span_req, provider=span_provider) as llm_sp:
                     response = invoke_agent(
                         settings,
                         agent_name=agent_name,
+                        **emit_kw,
                         system=system_prompt,
                         messages=messages,
                         # Worst-case cap only (typical answers are ~200-300

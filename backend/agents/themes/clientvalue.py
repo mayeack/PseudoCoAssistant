@@ -25,6 +25,7 @@ from backend.services.attack_documents import SampleDocumentProfile
 from backend.services.internal_docs import InternalDocsProfile
 from backend.services.mcp_thrash import build_profile
 from backend.services.scheduling import SchedulingProfile
+from backend.services.sharepoint_workspace import WorkspaceProfile
 
 SPECIALISTS = (
     SpecialistSpec(
@@ -142,6 +143,18 @@ SAMPLE_DOCUMENT = SampleDocumentProfile(
     prompt="Can you turn this agenda into a short preparation checklist for me?",
 )
 
+# Retrieval caps (docs/client-value-workspace.md): at most three files reach
+# the model on a turn, about 2,400 characters of each and 6,000 in all, so a
+# grounded answer costs roughly 1,500 input tokens of file content at most.
+WORKSPACE = WorkspaceProfile(
+    max_files_per_turn=3,
+    max_chars_per_file=2400,
+    max_chars_per_turn=6000,
+    search_top_k=5,
+    list_max_files=20,
+    min_score=2.0,
+)
+
 THEME = ThemeConfig(
     key="clientvalue",
     label="Client Value",
@@ -158,5 +171,12 @@ THEME = ThemeConfig(
     # carry messages written for the consultant (4.35.0 definitions).
     control_refusal_message=True,
     workspace="client_sites",
+    workspace_profile=WORKSPACE,
     user_type="consultant",
+    # Real turns are reported under one named hosted model (TA-client-value
+    # data contract, "Models"; plan decision D-07) unless the global emission
+    # override is on: a Sonnet-class id the override offers and the price
+    # table prices by its "claude-sonnet-4" prefix.
+    emit_model="claude-sonnet-4-5-20250929",
+    emit_provider="anthropic",
 )

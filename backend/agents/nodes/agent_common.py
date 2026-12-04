@@ -10,7 +10,7 @@ These three nodes replace the former single ``domain`` agent. They share:
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from backend.config import settings
 from backend.logging.governance_logger import governance_logger
@@ -46,6 +46,23 @@ def request_model(provider: str, model_override: Optional[str] = None) -> str:
     if provider == "ollama":
         return settings.ollama_model
     return settings.anthropic_model
+
+
+def span_model(theme: Any, provider: str,
+               model_override: Optional[str] = None) -> Tuple[str, str, Dict[str, Any]]:
+    """``(request_model, provider, invoke_kwargs)`` for one model call of a
+    turn of ``theme`` (a key or a ThemeConfig): the theme's emitted model and
+    provider (``model_emitter.theme_emission``, since 4.34.0) when it names
+    one and the global override is off, else :func:`request_model` and the
+    real provider. ``invoke_kwargs`` (``{"emission": ...}``) is splatted into
+    ``invoke_agent``; it is ``{}`` for every theme without its own model, so
+    their calls and spans are exactly what they were."""
+    from backend.model_emitter import theme_emission
+
+    emission = theme_emission(theme)
+    if emission:
+        return emission[0], (emission[1] or provider), {"emission": emission}
+    return request_model(provider, model_override), provider, {}
 
 
 def trace_entry(

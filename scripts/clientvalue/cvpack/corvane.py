@@ -55,10 +55,10 @@ BASE: Dict[str, Any] = {
         "opex": 1290.0,
         "forecast_factor": {"North America": 0.985, "Europe": 0.99, "Latin America": 1.006, "Asia Pacific": 1.01},
         "forecast_basis": "One month of actuals (October 2026) plus eleven months of forecast",
-        # The North America price increase row is derived from the price ladder (price_assumption,
-        # below PRICING) and put first, so the budget and the pricing model cannot disagree.
+        # The two price increase rows (North America, Europe) are written from the price ladder and
+        # the retailer positions when the context is built (price_assumptions, below PRICING) and put
+        # first, so the budget and the pricing model cannot disagree.
         "assumptions": [
-            ("List price increase, Europe", "5.0% from 1 February 2027", "Zero sugar held at 5.0% in every market"),
             ("Volume", "Down 0.8% in North America, flat in Europe, for the full year",
              "Includes a 3.8% volume loss from the price increase over its eight months, partly offset by new listings"),
             ("Sweetener cost", "Up 9%", "Contracts cover 70% of the FY27 requirement"),
@@ -118,14 +118,15 @@ PRICING: Dict[str, Any] = {
         ("Dovanta 12 x 330 ml cans", "Grocery", 7.90, 4.0, 20.0, 3.79),
         ("Corvane Classic 24 x 355 ml cans", "Wholesale club", 17.90, 6.0, 12.0, 9.55),
     ],
-    # segment, own-price elasticity, planned increase %, confidence
+    # segment, own-price elasticity, (brand, channel) whose ladder increase the segment takes,
+    # confidence. The planned increase is read from the ladder (priced, below), never typed here.
     "elasticity": [
-        ("Cola, full sugar, grocery multipacks", -1.4, 6.5, "High"),
-        ("Cola, zero sugar, grocery multipacks", -1.2, 5.0, "High"),
-        ("Flavoured carbonates (Citravo)", -2.0, 6.5, "Medium"),
-        ("Immediate consumption, convenience", -0.7, 7.5, "High"),
-        ("Sparkling water (Dovanta)", -1.4, 4.0, "Low"),
-        ("Energy (Rushline)", -0.9, 5.0, "Medium"),
+        ("Cola, full sugar, grocery multipacks", -1.4, ("Corvane Classic", "Grocery"), "High"),
+        ("Cola, zero sugar, grocery multipacks", -1.2, ("Corvane Zero Sugar", "Grocery"), "High"),
+        ("Flavoured carbonates (Citravo)", -2.0, ("Citravo", "Grocery"), "Medium"),
+        ("Immediate consumption, convenience", -0.7, ("Corvane Classic", "Convenience"), "High"),
+        ("Sparkling water (Dovanta)", -1.4, ("Dovanta", "Grocery"), "Low"),
+        ("Energy (Rushline)", -0.9, ("Rushline", "Convenience"), "Medium"),
     ],
     # retailer, region, share of region revenue %, increase asked %, counter %, walk-away floor %, status, next step
     "retailers": [
@@ -155,6 +156,11 @@ def brand_of(pack: str) -> str:
     return max((b for b, _ in BASE["brands"] if pack.startswith(b)), key=len)
 
 
+def ladder_rate(ladder: List[Any], brand: str, channel: str = "") -> float:
+    """The planned increase of the first ladder pack of ``brand`` (in ``channel``, if given)."""
+    return next(row[3] for row in ladder if brand_of(row[0]) == brand and (not channel or row[1] == channel))
+
+
 def price_assumption(ladder: List[Any]) -> Tuple[str, str, str]:
     """The budget's North America price increase assumption, written from the price
     ladder: each channel's headline is its first pack's increase, and every brand
@@ -174,7 +180,31 @@ def price_assumption(ladder: List[Any]) -> Tuple[str, str, str]:
     return ("List price increase, North America", f"{ladder[0][3]:.1f}% from 1 February 2027", "; ".join(parts))
 
 
-BASE["budget"]["assumptions"].insert(0, price_assumption(PRICING["ladder"]))
+def europe_rate(pricing: Dict[str, Any]) -> float:
+    """The Europe list price increase: what every Europe retailer is asked for."""
+    asks = {r[3] for r in pricing["retailers"] if r[1] == "Europe"}
+    assert len(asks) == 1, asks
+    return asks.pop()
+
+
+def zero_sugar_brand() -> str:
+    return next(b for b, _ in BASE["brands"] if b.endswith("Zero Sugar"))
+
+
+def price_assumptions(pricing: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    """Both price increase rows of the budget, from the ladder and the Europe asks."""
+    zero = ladder_rate(pricing["ladder"], zero_sugar_brand())
+    return [price_assumption(pricing["ladder"]),
+            ("List price increase, Europe", f"{europe_rate(pricing):.1f}% from 1 February 2027",
+             f"Zero sugar held at {zero:.1f}% in every market")]
+
+
+def priced(pricing: Dict[str, Any]) -> Dict[str, Any]:
+    """The pricing data as the files show it: each elasticity segment's planned
+    increase is the ladder's own for its brand and channel."""
+    return dict(pricing, elasticity=[(segment, e, ladder_rate(pricing["ladder"], *source), confidence)
+                                     for segment, e, source, confidence in pricing["elasticity"]])
+
 
 # The engagement the firm runs for this client.
 ENGAGEMENT: Dict[str, Any] = {
@@ -200,13 +230,23 @@ ENGAGEMENT: Dict[str, Any] = {
 
 
 def context(client: Dict[str, Any]) -> SimpleNamespace:
-    f = derive(BASE)
+    pricing = priced(PRICING)
+    base = dict(BASE, budget=dict(BASE["budget"], assumptions=price_assumptions(PRICING)
+                                  + list(BASE["budget"]["assumptions"])))
+    f = derive(base)
     name = client["display_name"]
     short = name.split()[0]
-    c = SimpleNamespace(key=KEY, name=name, short=short, firm=FIRM, f=f, people=PEOPLE, pricing=PRICING,
+    c = SimpleNamespace(key=KEY, name=name, short=short, firm=FIRM, f=f, people=PEOPLE, pricing=pricing,
                         engagement=ENGAGEMENT, domain=f"{KEY}.example", firm_domain="pseudoco.example",
                         rival="our largest cola rival")
     c.fy_end = "30 September 2026"
+    # Price increases quoted in prose, read from the ladder and the retailer asks like the budget rows.
+    ladder = PRICING["ladder"]
+    c.na_rate, c.eu_rate = ladder[0][3], europe_rate(PRICING)
+    c.classic, c.zero = BASE["brands"][0][0], zero_sugar_brand()
+    c.zero_gap = ladder_rate(ladder, c.classic, "Grocery") - ladder_rate(ladder, c.zero, "Grocery")
+    c.convenience_rate = ladder_rate(ladder, c.classic, "Convenience")
+    c.grocery_rate = ladder_rate(ladder, c.classic, "Grocery")
     c.statements_approved = "24 November 2026"
     c.ceo, c.cfo, c.controller, c.fpa_lead = PEOPLE["ceo"], PEOPLE["cfo"], PEOPLE["controller"], PEOPLE["fpa"]
     c.margin_reason = ("sweetener and aluminium costs rose faster than prices and promotion spend "
