@@ -1036,22 +1036,30 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   and the latest rule also fires on a word for the latest in the key terms.
   A period term never makes a hit by itself (a hit matches one other term at
   least), nor a `title_match` (else "next year" opens the FY27 budget).
-  `ALIASES` is data and every entry has a test example; keep it to
-  shorthand a test question needs.
+  `NAMES` and `ALIASES` are data and every entry has a test example, in the
+  table's order; keep them to shorthand a test question needs. `NAMES`
+  translates a name for something ("steerco") and applies beside a subject.
+  An `ALIASES` phrase asks for a kind of file ("where are we") and applies
+  only when the question has no subject of its own (`_own_subject_words`):
+  its files' words outvote any subject beside them, covered or not. Order in
+  `ALIASES` matters: the two narrower "how is/did X do" phrases come before
+  the general one.
 - **Key terms never turn an empty search into a full one**
   (`_nothing_to_read`; asked by `key_terms` and by `search_files(...,
   question=)`). A question with a subject of its own (`_own_subject_words`)
   is searched as typed first (`_ranked`); when that finds nothing a turn
-  could read, the key-term search returns nothing and the query leaves the
-  shorthand as typed. Without this the files' words for shorthand outvote a
-  subject no file covers ("where are we on the rumoured acquisition?" must
-  find nothing; `SHORTHAND_GAPS` and the `PLAIN` property check in
-  tests/test_client_workspace.py). Never judge a subject word by the files'
-  vocabulary: a word the files lack is no proof of a gap, and a document
-  word ("sale") is no proof the files cover it. `_FILLER`, `_IDIOMS` and
-  `_RESULTS_WORDS` only decide whether a question has a subject; every word
-  added to `_FILLER` lets shorthand run beside it, so add chat words only,
-  never a word that could name an event.
+  could read, the key-term search returns nothing and the query keeps the
+  question's own words as typed ("where are we on the rumoured acquisition?"
+  must find nothing; `SHORTHAND_GAPS` and the `PLAIN` property check in
+  tests/test_client_workspace.py). Nor a full search into an empty one: when
+  the key terms find no file, `search_files` returns the hits of the question
+  as typed. Never judge a subject word by the files' vocabulary: a word the
+  files lack is no proof of a gap, and a document word ("sale") is no proof
+  the files cover it. `_FILLER`, `_IDIOMS` and `_RESULTS_WORDS` only decide
+  whether a question has a subject; every word added to `_FILLER` lets
+  shorthand run in its place, so add chat words and the engagement's own
+  nouns only, never a word that could name an event. "site" stays a stop
+  word and out of `_IDIOMS`: in this app it names the SharePoint site.
   The files' words rank a file and never count as a `title_match`: only the
   question's own words open a Restricted - Financial or Contains Personal
   Data file, and no alias points at the stakeholder contacts.

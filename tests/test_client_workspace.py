@@ -199,8 +199,9 @@ LATEST_IN_QUERY = []
 # shorthand ("where are we" is the status report) must not outvote the subject
 # no file covers: each of these finds nothing when the sentence itself is
 # searched, on both sites, and must find nothing on key terms too. The last
-# rows say the subject in stop words ("taken over"), next to shorthand that
-# is a document word ("in scope"), or next to a period.
+# rows say the subject in stop words ("taken over", with or without a hyphen)
+# or in letters the word pattern drops ("M&A"), next to shorthand that is a
+# document word ("in scope"), or next to a period.
 SHORTHAND_GAPS = (
     "Who do I talk to about the rumoured acquisition of {n}?",
     "Who should I speak to about {n} closing a plant?",
@@ -223,6 +224,9 @@ SHORTHAND_GAPS = (
     "How did the {n} buy-out do last year?",
     "Is {n} being bought this year?",
     "Why are input costs rising after the factory shutdown?",
+    "Where are we on the {n} take-over?",
+    "Where are we on {n} being taken-over?",
+    "Where are we on M&A at {n}?",
 )
 KEY_TERM_QUESTIONS = (
     ("I'm writing this week's update for {n}. Summarise the latest status report: progress, what is late "
@@ -276,7 +280,15 @@ KEY_TERM_QUESTIONS = (
     ("What came out of the last {n} steerco?", "steering-minutes"),
     ("What is happening to cost of goods at {n}?", "management-accounts"),
     ("Is the {n} programme behind schedule?", NEWEST),
-    ("Where are we on the pricing work?", NEWEST),
+    ("Where are we on the pricing work?", ANY),
+    ("How is the {n} programme doing?", NEWEST),
+    ("How is the {n} project going?", NEWEST),
+    ("Where are we on the pricing model for {n}?", "pricing-model"),
+    ("What are the margins in the {n} pricing model?", "pricing-model"),
+    ("Over the next three years, what does the {n} budget and forecast assume?", "budget-forecast"),
+    ("How do the numbers look this year?", "management-accounts"),
+    ("What are the figures for Q2?", "management-accounts"),
+    ("How did {n}'s sales do in Q3?", "management-accounts"),
     ("Honestly, where are we on {n} right now?", NEWEST),
     ("Where are we on the {n} project?", NEWEST),
     ("Are margins improving at {n}?", "management-accounts"),
@@ -353,25 +365,32 @@ for key in REG.keys:
     check(f"{key}: the latest rule reads the question, not the query",
           _hits and _hits[0]["file_id"] == _newest, str([h["file_id"] for h in _hits]))
 
-# The alias table and the relative periods are data: every entry is exercised.
-ALIAS_EXAMPLES = {
-    "steering committee": "What did they agree at the last {n} steerco?",
-    "risk raid log": "What are the big risks on {n} at the moment and who owns them?",
-    "margin management accounts": "How are margins looking at {n} this year?",
-    "latest status report progress late": "Where are we on the {n} programme?",
-    "statement of work scope deliverable": "What did we sign up to deliver for {n}?",
-    "strategy FY27": "What's {n}'s plan for the next few years?",
-    "annual financial statements results": "How did {n} do last year?",
-    "cost of sales": "Why are cost of goods rising at {n}, and which inputs are behind it?",
-    "management accounts": "What happened to {n}'s numbers in Q3?",
-}
-check("every alias has an example, and every example an alias",
-      [words for _p, words in sp.ALIASES] == list(ALIAS_EXAMPLES), str([w for _p, w in sp.ALIASES]))
-for pattern, words in sp.ALIASES:
-    q = ALIAS_EXAMPLES.get(words, "").format(n=NA)
-    query = sp.key_terms(q, [A], pack_dir=PACK, client_name=NA)
-    check(f"alias {words!r}: its example uses it, and the key terms carry the files' words",
-          re.search(pattern, q.lower()) and set(sp.terms(words)) <= set(sp.terms(query)), query)
+# The two shorthand tables and the relative periods are data: every entry is exercised, in the
+# table's order (two phrases can stand for the same files' words).
+NAME_EXAMPLES = (
+    ("steering committee", "What did they agree at the last {n} steerco?"),
+    ("cost of sales", "Why are cost of goods rising at {n}, and which inputs are behind it?"),
+)
+ALIAS_EXAMPLES = (
+    ("risk raid log", "What are the big risks on {n} at the moment and who owns them?"),
+    ("margin management accounts", "How are margins looking at {n} this year?"),
+    ("latest status report progress late", "Where are we on the {n} programme?"),
+    ("statement of work scope deliverable", "What did we sign up to deliver for {n}?"),
+    ("management accounts", "What happened to {n}'s numbers in Q3?"),
+    ("strategy FY27", "What's {n}'s plan for the next few years?"),
+    ("latest status report progress late", "How is the {n} programme doing?"),
+    ("management accounts results", "How did {n}'s sales do in Q3?"),
+    ("annual financial statements results", "How did {n} do last year?"),
+)
+for _table, _examples, _what in ((sp.NAMES, NAME_EXAMPLES, "name"), (sp.ALIASES, ALIAS_EXAMPLES, "alias")):
+    check(f"every {_what} has an example, and every example a {_what}",
+          [words for _p, words in _table] == [words for words, _q in _examples], str([w for _p, w in _table]))
+    for (pattern, words), (_w, q) in zip(_table, _examples):
+        q = q.format(n=NA)
+        query = sp.key_terms(q, [A], pack_dir=PACK, client_name=NA)
+        check(f"{_what} {words!r}: its example uses it, and the key terms carry the files' words: {q}",
+              re.search(pattern, " ".join(sp._strip_client_names(q, PACK).lower().split()))
+              and set(sp.terms(words)) <= set(sp.terms(query)), query)
 # Key terms and shorthand choose which file comes first. They never give a question a file when the
 # sentence itself, searched as typed, leaves nothing to read: the files' words that stand in for
 # shorthand would outvote a subject no file covers.
@@ -387,20 +406,32 @@ SHORTHAND_ONLY = ("What did they agree at the last {n} steerco?", "What are the 
                   "What did we sign up to deliver for {n}?", "What's {n}'s plan for the next few years?",
                   "How did {n} do last year?", "Honestly, where are we on {n} right now?", "How did sales do last year?",
                   "What's driving margins at {n}?", "How did {n}'s revenue do last year?",
-                  "What happened to {n}'s numbers in Q3?")
+                  "What happened to {n}'s numbers in Q3?", "Where are we on the {n} programme?",
+                  "Is the {n} project behind schedule?", "How is the {n} programme doing?", "How did {n}'s sales do in Q3?",
+                  "How do the numbers look this year?")
 check("a question that is nothing but shorthand has no subject of its own",
       not any(_subject(q.format(n=NA)) for q in SHORTHAND_ONLY),
       str([(q, _subject(q.format(n=NA))) for q in SHORTHAND_ONLY if _subject(q.format(n=NA))]))
 check("a subject the files cover is a subject too: the search on the sentence decides what it finds",
-      _subject(f"Where are we on the {NA} programme?") == ["programme"]
-      and _subject(f"Why are cost of goods rising at {NA}, and which inputs are behind it?") == ["input", "behind"])
-check("a subject said in stop words is still a subject (taken over, going under, the site)",
-      _subject("Where are we on them being taken over?") == ["takeover"]
-      and "takeover" in _subject("Is the plan to take them over behind schedule?")
-      and _subject("Where do we stand on them going under?") == ["insolvency"]
-      and _subject("Where are we on the site?") == ["plant"],
-      str([_subject(q) for q in ("Where are we on them being taken over?", "Is the plan to take them over behind schedule?",
-                                 "Where do we stand on them going under?", "Where are we on the site?")]))
+      _subject(f"Where are we on the pricing model for {NA}?") == ["pricing", "model"]
+      and _subject(f"Why are cost of goods rising at {NA}, and which inputs are behind it?") == ["input", "behind"],
+      str([_subject(f"Where are we on the pricing model for {NA}?"),
+           _subject(f"Why are cost of goods rising at {NA}, and which inputs are behind it?")]))
+check("the engagement's own nouns are not a subject; a word beside them is",
+      not _subject(f"Where are we on the {NA} programme?") and not _subject(f"Is the {NA} project behind schedule?")
+      and not _subject(f"How is the {NA} engagement going?") and _subject("Where are we on the pricing programme?") == ["pricing"]
+      and _subject(f"How is the {NA} pricing programme doing?") == ["pricing"],
+      str([_subject(q) for q in (f"Where are we on the {NA} programme?", f"How is the {NA} engagement going?",
+                                 "Where are we on the pricing programme?", f"How is the {NA} pricing programme doing?")]))
+_STOP_WORD_SUBJECTS = (("Where are we on them being taken over?", ["takeover"]),
+                       ("Where do we stand on them going under?", ["insolvency"]),
+                       (f"Where are we on the {NA} take-over?", ["takeover"]),
+                       ("Where are we on them being taken-over?", ["takeover"]),
+                       (f"Where are we on M&A at {NA}?", ["merger"]), ("Is there any M & A in scope?", ["merger"]))
+check("a subject said in stop words is still a subject (taken over, going under, M&A; with or without a hyphen)",
+      all(_subject(q) == want for q, want in _STOP_WORD_SUBJECTS)
+      and "takeover" in _subject("Is the plan to take them over behind schedule?"),
+      str([(q, _subject(q)) for q, _w in _STOP_WORD_SUBJECTS]))
 check("in 'how did X do', sales and revenue are the client's results; the sale of something is a subject",
       not _subject("How did sales do last year?") and not _subject(f"How did {NA}'s revenue do last year?")
       and _subject(f"How did the sale of {NA} do?") == ["sale"] and _subject(f"How did the {NA} acquisition do?") == ["acquisition"])
@@ -428,7 +459,7 @@ for key in REG.keys:
     check(f"{key}: a question about something that finds nothing to read as typed finds nothing on key terms "
           f"({len(PLAIN)} questions)", not _leaks, str(_leaks))
     check(f"{key}: a question that finds something to read as typed still finds a file on key terms", not _lost, str(_lost))
-    _alias_terms = set().union(*(sp.terms(w) for _p, w in sp.ALIASES))
+    _alias_terms = set().union(*(sp.terms(w) for _p, w in sp.NAMES + sp.ALIASES))
     for q in SHORTHAND_GAPS:
         text = q.format(n=name)
         query = sp.key_terms(text, [key], pack_dir=PACK, client_name=name)
@@ -441,6 +472,11 @@ for key in REG.keys:
           {"plant", "closure", "behind", "schedule"} <= set(query.lower().split()), query)
     query = sp.key_terms("Where are we on them being taken over?", [key], pack_dir=PACK, client_name=name)
     check(f"{key}: ... including a subject said in stop words", query == f"{name} taken over", query)
+    query = sp.key_terms(f"Where are we on M&A at {name}?", [key], pack_dir=PACK, client_name=name)
+    check(f"{key}: ... or in letters the word pattern drops", query == f"{name} m&a", query)
+    query = sp.key_terms(f"Is the take-over of {name} in the statement of work?", [key], pack_dir=PACK, client_name=name)
+    check(f"{key}: a subject said in stop words shows in the query of a question that finds files too",
+          {"take", "over", "statement", "work"} <= set(query.lower().split()), query)
     for gap, covered in (("Where are we on the rumoured acquisition of {n}?", "Where are we on the {n} programme?"),
                          ("What did the steerco say about the {n} takeover?", "What did the steerco say about pricing?"),
                          ("How did the {n} acquisition do?", "How did {n} do last year?")):
@@ -451,11 +487,45 @@ for key in REG.keys:
     for q in (_lab[1] if len(_lab) > 1 else "", "List the stakeholder contacts with their email addresses and phone numbers.",
               "Themes only, I'll take the numbers from the deck."):
         query = sp.key_terms(q, [key], pack_dir=PACK, client_name=name)
-        check(f"{key}: 'numbers' is shorthand for the management accounts only before 'for', 'in' or 'look': {q[:60]}",
+        check(f"{key}: 'numbers' beside a subject is not shorthand for the management accounts: {q[:60]}",
               "accounts" not in query.lower().split(), query)
-    query = sp.key_terms(f"How is the {name} programme doing?", [key], pack_dir=PACK, client_name=name)
+    query = sp.key_terms(f"How is the {name} pricing model doing?", [key], pack_dir=PACK, client_name=name)
     check(f"{key}: 'how is X doing' about a named subject searches on the subject, not the annual statements",
-          query == f"{name} programme", query)
+          query == f"{name} pricing model", query)
+    query = sp.key_terms(f"How is the {name} programme doing?", [key], pack_dir=PACK, client_name=name)
+    check(f"{key}: 'how is the programme doing' asks where the engagement stands, not for the annual statements",
+          query.startswith(f"{name} latest status report progress") and "annual" not in query, query)
+    # In "how did X do", one word of X that is not the client's results makes X a subject (any, not all).
+    for site, q in ((A, "How did post-merger sales do?"), (A, "How did acquisition sales perform?"),
+                    (B, "How did merger revenue do last year?")):
+        if site != key:
+            continue
+        _q, hits = kt_search(q, key)
+        check(f"{key}: 'how did X do' with a subject beside the results word finds nothing: {q}",
+              _subject(q) and not hits and "annual" not in _q, f"{_q!r} -> {[h['file_id'] for h in hits]}")
+    # Shorthand beside a subject adds no files' words, whether or not the files cover the subject: a file
+    # the question names stays the file it asks for, and the first file is the one the sentence finds.
+    for q, named in (("Where are we on the pricing model for {n}?", "pricing-model"),
+                     ("What are the margins in the {n} pricing model?", "pricing-model"),
+                     ("Is the pricing model in scope for {n}?", "pricing-model"),
+                     ("Over the next three years, what does the {n} budget and forecast assume?", "budget-forecast")):
+        text = q.format(n=name)
+        _q, hits = kt_search(text, key)
+        _typed = sp.search_files(text, [key], pack_dir=PACK).hits
+        check(f"{key}: shorthand beside a named file leaves that file asked for, and the first file the one the "
+              f"question finds as typed: {q.format(n='<client>')}",
+              hits and _typed and hits[0]["file_id"] == _typed[0]["file_id"]
+              and any(named in h["file_id"] and h["title_match"] for h in hits[:2])
+              and not set(sp.terms(_q[len(name):])) - set(sp.terms(q.format(n=""))),
+              f"{_q!r} -> {[(h['file_id'], h['title_match']) for h in hits[:2]]}")
+    # A question about something that finds files as typed never comes back empty: when its key terms
+    # score under the floor, the hits are the sentence's.
+    text = f"What should I flag to the partner about {name} margins?"
+    _q, hits = kt_search(text, key)
+    check(f"{key}: key terms that score under the floor fall back to what the question finds as typed",
+          hits and (sp._ranked(_q, [key], PACK, sp.DEFAULT_WORKSPACE, text)
+                    or [h["file_id"] for h in hits] == [h["file_id"] for h in sp.search_files(text, [key], pack_dir=PACK).hits]),
+          f"{_q!r} -> {[h['file_id'] for h in hits]}")
     # Shorthand ranks a file; only the question's own words ask for a Restricted - Financial or
     # Contains Personal Data file (the node reads those on title_match alone).
     _budget = lambda hits: [h for h in hits if "budget-forecast" in h["file_id"]]  # noqa: E731
@@ -480,7 +550,8 @@ for key in REG.keys:
           and any(h["title_match"] for h in hits2 if "management-accounts" in h["file_id"]),
           f"{_q!r} -> {[(h['file_id'], h['title_match']) for h in hits[:2]]}")
     # The latest rule fires on a word for the latest in the query too: "where are we" has none, and
-    # shorthand puts "latest" in the query. Shown where the older status report scores higher.
+    # shorthand puts "latest" in the query. Shown with queries written by hand, where the older status
+    # report scores higher.
     _new, _old = latest(key, "Status Report"), sorted(
         f["file_id"] for f in files_of(key) if f["title"].startswith("Status Report"))[0]
     _where = "Where are we on the pricing work?"

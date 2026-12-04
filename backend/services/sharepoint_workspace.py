@@ -313,32 +313,51 @@ RELATIVE_PERIODS: Dict[str, str] = {
     "next year": "FY27",
 }
 
-#: Consultant shorthand and the words the client files use for it, applied by
-#: ``key_terms`` in this order (regular expressions on the lower-cased
-#: question). Data: every entry is exercised by tests/test_client_workspace.py.
-#: A ``kept`` group holds the words a pattern runs over ("how did <kept> do"):
-#: when they name a subject other than the client's results (``_kept``), that
-#: entry is not applied. No entry points at a Contains Personal Data file:
-#: shorthand never asks for contact details.
-ALIASES: Tuple[Tuple[str, str], ...] = (
+#: A consultant's own name for something the client files name otherwise,
+#: applied by ``key_terms`` (regular expressions on the lower-cased question).
+#: A translation: it adds no subject of its own, so it is applied to any
+#: question whose own words leave something to read. Data: every entry is
+#: exercised by tests/test_client_workspace.py.
+NAMES: Tuple[Tuple[str, str], ...] = (
     (r"\bsteer(?:ing)?\s*cos?\b|\bsteering (?:group|meeting)s?\b", "steering committee"),
+    (r"\bcosts? of goods(?: sold)?\b|\bcogs\b|\binput costs?\b", "cost of sales"),
+)
+
+#: A phrase that asks for a kind of file without naming anything, and the
+#: files' words for it. These words rank a file by themselves, so they are put
+#: in only when the question has no subject of its own
+#: (``_own_subject_words``): beside a subject they would outvote it, whether
+#: the files cover it ("where are we on the pricing model?") or not ("where
+#: are we on the rumoured acquisition?"). A ``kept`` group holds the words a
+#: pattern runs over ("how did <kept> do", "how is <kept> programme doing"):
+#: when they name a subject other than the client's results (``_kept``), the
+#: question has a subject. Order matters: "how is the programme doing" asks
+#: where the engagement stands, and "how did <kept> do in Q3" asks for a
+#: quarter or half the annual statements do not hold, so both are tried
+#: before "how did <kept> do". No entry points at a Contains Personal Data
+#: file.
+ALIASES: Tuple[Tuple[str, str], ...] = (
     (r"\brisks\b", "risk raid log"),
     (r"\bmargins\b", "margin management accounts"),
     (r"\bwhere (?:are|do) we stand\b|\bwhere are we\b|\brunning late\b|\bbehind schedule\b|\bwhat'?s late\b",
      "latest status report progress late"),
     (r"\bsign(?:ed)? up to deliver\b|\bin scope\b|\bout of scope\b", "statement of work scope deliverable"),
+    (r"\b(?:numbers|figures)\b", "management accounts"),
     (r"\b(?:plan|strategy|priorities) for the next \w+ years\b|\bover the next \w+ years\b|\blong[- ]term plan\b",
      "strategy " + RELATIVE_PERIODS["next year"]),
+    (r"\bhow (?:did|is|are|has|have) (?P<kept>(?:\S+ ){0,3}?)(?:programme|program|project|engagement)s? "
+     r"(?:do|doing|done|going|gone|progressing|getting on|coming along)\b", "latest status report progress late"),
+    (r"\bhow (?:did|is|are|has|have) (?P<kept>(?:\S+ ){0,3})(?:do|doing|done|perform|performing|performed)\b"
+     r"(?=[^.?!]*\b(?:q[1-4]|h[12])\b)", "management accounts results"),
     (r"\bhow (?:did|is|are|has|have) (?P<kept>(?:\S+ ){0,3})(?:do|doing|done|perform|performing|performed)\b",
      "annual financial statements results"),
-    (r"\bcosts? of goods(?: sold)?\b|\bcogs\b|\binput costs?\b", "cost of sales"),
-    (r"\b(?:numbers|figures) (?:for|in|look|looked|looking)\b", "management accounts"),
 )
 
 #: Words that say nothing about what a question is about, beyond the stop
 #: words. Read only by ``_subject_raws``, to tell a question that is nothing
 #: but shorthand from one with a subject of its own; a search still scores
-#: them like any other word.
+#: them like any other word. The last line is the engagement's own nouns:
+#: "where are we on the programme?" names nothing beyond the engagement.
 _FILLER = frozenset("""
 right moment currently presently lately recently actually really basically honestly quick quickly quite exactly
 roughly still already far along way bit little lot sort kind stuff maybe perhaps sure sorry hi hello hey ok okay
@@ -346,7 +365,7 @@ think thinking thought wonder wondering curious remind reminder looking agree ag
 go goes going went come comes coming came getting seem seems feel feels talk talked talking discuss discussed
 mention mentioned decide decided conclude concluded cover covered saying end ended start started well fine
 driving drive drives rising rise improving improve moving trending trend financially sit sits attend attended
-project projects timeline
+project projects timeline programme programmes program programs engagement engagements account
 """.split())
 
 #: In "how did X do", an X that is the client's own results, as typed. Any
@@ -356,13 +375,14 @@ _RESULTS_WORDS = frozenset("""
 revenue revenues sales business results numbers figures profit profits performance financials earnings
 """.split())
 
-#: A subject said in stop words only. Read by ``_own_subject_words`` alone,
-#: so "are they being taken over?" and "is the site closing?" are questions
-#: about something ("site" is a stop word for the search: every file is on one).
+#: A subject that leaves no word of its own: said in stop words ("taken
+#: over", "going under") or in letters the word pattern drops ("M&A"). Read by
+#: ``_own_subject_words``, so these are questions about something, and by
+#: ``key_terms``, so the query of such a question shows them.
 _IDIOMS: Tuple[Tuple[str, str], ...] = (
-    (r"\b(?:take|takes|taken|took|taking)\s+(?:\w+\s+)?over\b", "takeover"),
-    (r"\b(?:go|goes|going|gone|went)\s+under\b", "insolvency"),
-    (r"\bsites?\b", "plant"),
+    (r"\b(?:take|takes|taken|took|taking)[\s-]+(?:\w+\s+)?over\b", "takeover"),
+    (r"\b(?:go|goes|going|gone|went)[\s-]+under\b", "insolvency"),
+    (r"\bm\s*(?:&|and)\s*a\b", "merger"),
 )
 
 #: A search hit with one of these labels is read only when the question names
@@ -379,6 +399,9 @@ _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "augu
 _PERIOD_RE = re.compile(r"(?:fy\d{2}(?:\d{2})?|q[1-4]|h[12]|20\d\d|" + "|".join(_MONTHS) + r")")
 #: Days and times of day: when a meeting is, never what a file is about.
 _TIME_WORDS = frozenset("monday tuesday wednesday thursday friday saturday sunday tonight morning afternoon".split())
+#: The words of a question as ``key_terms`` reads them: ``_WORD_RE``, and
+#: "m&a" as one word so a query can show it.
+_TOKEN_RE = re.compile(r"m&a|" + _WORD_RE.pattern)
 #: A capitalised word that does not start a sentence: a name.
 _PROPER_RE = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]{2,}\b")
 
@@ -420,25 +443,32 @@ def _kept(m: "re.Match") -> str:
     return kept if any(raw.split("'")[0] not in _RESULTS_WORDS for raw in _subject_raws(kept)) else ""
 
 
+def _translate(low: str) -> str:
+    """``low`` (a lower-cased question) with a consultant's names for things
+    replaced by the files' (``NAMES``)."""
+    for pattern, words in NAMES:
+        low = re.sub(pattern, f" {words.lower()} ", low)
+    return low
+
+
 def _expand(low: str) -> str:
-    """``low`` (a lower-cased question, client names removed) with consultant
-    shorthand replaced by the files' words (``ALIASES``). "How did X do" keeps
-    X; when X is a subject of its own the files' words are not put in."""
+    """``low`` with the phrases that ask for a kind of file replaced by the
+    files' words (``ALIASES``). "How did X do" keeps X."""
     for pattern, words in ALIASES:
-        low = re.sub(pattern, lambda m, words=words: (
-            f" {_kept(m)} " if _kept(m) else f" {words.lower()} {m.groupdict().get('kept') or ''} "), low)
+        low = re.sub(pattern, lambda m, words=words: f" {words.lower()} {m.groupdict().get('kept') or ''} ", low)
     return low
 
 
 def _own_subject_words(question: Any, pack_dir: Optional[Path]) -> List[str]:
     """What a question is about beyond its shorthand: its subject words
-    (``_subject_raws``, stemmed) once client names, the shorthand of ``ALIASES`` and
-    relative periods are taken out. Empty for a question that is nothing but
-    shorthand ("how did <client> do last year?")."""
+    (``_subject_raws``, stemmed) once client names, the shorthand of ``NAMES``
+    and ``ALIASES`` and relative periods are taken out, with a subject said in
+    stop words put in as a word (``_IDIOMS``). Empty for a question that is
+    nothing but shorthand ("how did <client> do last year?")."""
     low = " ".join(_strip_client_names(str(question or ""), pack_dir).lower().split())
     for pattern, word in _IDIOMS:
         low = re.sub(pattern, f" {word} ", low)
-    for pattern, _words in ALIASES:
+    for pattern, _words in NAMES + ALIASES:
         low = re.sub(pattern, lambda m: f" {_kept(m)} ", low)
     return [_stem(raw) for raw in _subject_raws(_RELATIVE_PERIOD_RE.sub(" ", low))]
 
@@ -468,35 +498,44 @@ def key_terms(message: Any, sites: Sequence[str], *, pack_dir: Optional[Path], c
 
     Every registry client's names are removed (``_strip_client_names``) and
     ``client_name``, the searched site's own name, is put first for whoever
-    reads the query; it never scores. Consultant shorthand becomes the files'
-    words (``ALIASES``) and "this year" or "next year" a fiscal year
-    (``RELATIVE_PERIODS``). Kept: the words that ask for the latest, document
-    words of the allowed ``sites`` (``_vocabulary``), periods, numbers, names
-    the files hold, and subject words no file holds. Dropped: stop words, days
-    and filler that only a file's text holds. When no document word is left,
-    the question's own words are kept, as a search on the question would.
+    reads the query; it never scores. A consultant's name for something
+    becomes the files' name for it (``NAMES``: "steerco" is the steering
+    committee) and "this year" or "next year" a fiscal year
+    (``RELATIVE_PERIODS``). A phrase that asks for a kind of file becomes the
+    files' words for it (``ALIASES``: "where are we" is the latest status
+    report) only when the question has no subject of its own
+    (``_own_subject_words``); a question with a subject is searched on its own
+    words, so shorthand never outvotes what was asked about. Kept: the words
+    that ask for the latest, document words of the allowed ``sites``
+    (``_vocabulary``), periods, numbers, names the files hold, and subject
+    words no file holds. Dropped: stop words, days and filler that only a
+    file's text holds. When no document word is left, the question's own words
+    are kept, as a search on the question would.
 
     A question whose own words leave nothing to read (``_nothing_to_read``)
-    keeps all of its own words and gets no shorthand: its search finds
-    nothing, and the query shows what was asked, including a subject said in
-    stop words ("taken over", ``_IDIOMS``)."""
+    keeps all of its own words and gets no translation either: its search
+    finds nothing, and the query shows what was asked. A subject said in stop
+    words ("taken over", ``_IDIOMS``) is always kept as typed, so the query
+    shows it too."""
     text = _strip_client_names(str(message or ""), pack_dir)
     low = " ".join(text.lower().split())
-    own_words = _nothing_to_read(message, sites, pack_dir, profile)
+    subject = _own_subject_words(message, pack_dir)
+    own_words = bool(subject) and _nothing_to_read(message, sites, pack_dir, profile)
     said: set = set()
-    if own_words:
-        for pattern, _word in _IDIOMS:
-            for m in re.finditer(pattern, low):
-                said.update(_WORD_RE.findall(m.group(0)))
-    else:
-        low = _expand(low)
+    for pattern, _word in _IDIOMS:
+        for m in re.finditer(pattern, low):
+            said.update(_TOKEN_RE.findall(m.group(0)))
+    if not own_words:
+        low = _translate(low)
+        if not subject:
+            low = _expand(low)
     low = _RELATIVE_PERIOD_RE.sub(lambda m: f" {RELATIVE_PERIODS[' '.join(m.group(0).split())].lower()} ", low)
     proper = {w.lower() for w in _PROPER_RE.findall(" ".join(text.split()))}
     doc_words, all_words = _vocabulary(pack_dir, sites)
     keep: List[str] = []
     recency: List[str] = []
     text_only: List[str] = []
-    for raw in _WORD_RE.findall(low):
+    for raw in _TOKEN_RE.findall(low):
         word = _stem(raw)
         if raw in said:
             keep.append(raw)
@@ -547,12 +586,17 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     never count as asking for it. And with ``question``, a question whose own
     words leave nothing to read (``_nothing_to_read``) finds nothing, whatever
     the query: key terms and shorthand choose which file comes first, and
-    never turn an empty search into a full one."""
+    never turn an empty search into a full one. Nor a full search into an
+    empty one: when the query finds no file (its key terms left out a word
+    that only a file's text holds, and the rest scores under the floor), the
+    hits are those of the question as typed."""
     arguments = {"query": str(query or ""), "sites": list(allowed_sites(pack_dir, sites))}
     result = ToolResult(tool_name=SEARCH_FILES, arguments=arguments, site=",".join(arguments["sites"]))
     if question is not None and _nothing_to_read(question, sites, pack_dir, profile):
         return result
     ranked = _ranked(query, sites, pack_dir, profile, question)
+    if not ranked and question is not None:
+        ranked = _ranked(question, sites, pack_dir, profile)
     result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched, "title_match": title_match}
                    for score, f, matched, title_match in ranked[: max(0, profile.search_top_k)]]
     result.result_count = len(result.hits)
