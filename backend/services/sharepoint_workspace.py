@@ -299,9 +299,110 @@ def _score(doc: _Doc, qterms: Sequence[str], idf: Dict[str, float]) -> Tuple[flo
     return total, matched
 
 
+# --------------------------------------------------------------------------- key terms
+#: "This year", "last year" and "next year" as the fiscal years of the client
+#: files. Tied to the synthetic pack's fiscal year: its files are dated late
+#: 2026, FY26 is the year being closed and FY27 the year being budgeted.
+#: Change it with the pack.
+RELATIVE_PERIODS: Dict[str, str] = {
+    "this year": "FY26",
+    "last year": "FY26",
+    "the year": "FY26",
+    "year end": "FY26",
+    "year-end": "FY26",
+    "next year": "FY27",
+}
+
+#: Consultant shorthand and the words the client files use for it, applied by
+#: ``key_terms`` in this order (regular expressions on the lower-cased
+#: question). Data: every entry is exercised by tests/test_client_workspace.py.
+ALIASES: Tuple[Tuple[str, str], ...] = (
+    (r"\bsteer(?:ing)?\s*cos?\b|\bsteering (?:group|meeting)s?\b", "steering committee"),
+    (r"\brisks\b", "risk raid log"),
+    (r"\bmargins\b", "margin management accounts"),
+    (r"\bwhere (?:are|do) we stand\b|\bwhere are we\b|\brunning late\b|\bbehind schedule\b|\bwhat'?s late\b",
+     "status report progress late"),
+    (r"\bsign(?:ed)? up to deliver\b|\bin scope\b|\bout of scope\b", "statement of work scope deliverable"),
+    (r"\b(?:plan|strategy|priorities) for the next \w+ years\b|\bover the next \w+ years\b|\blong[- ]term plan\b",
+     "strategy " + RELATIVE_PERIODS["next year"]),
+    (r"\bhow (?:did|is|are|has|have) (?:\S+ ){0,3}(?:do|doing|done|perform|performing|performed)\b",
+     "annual financial statements results"),
+    (r"\bcosts? of goods(?: sold)?\b|\bcogs\b|\binput costs?\b", "cost of sales"),
+    (r"\bwho (?:do|should|can) i (?:talk|speak) to\b|\bwho to (?:talk|speak) to\b", "stakeholder contacts"),
+)
+
+_RELATIVE_PERIOD_RE = re.compile(
+    r"\b(?:" + "|".join(r"\s+".join(re.escape(w) for w in k.split()) for k in RELATIVE_PERIODS) + r")\b")
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+#: A period: a fiscal year, a quarter, a half, a calendar year or a month.
+_PERIOD_RE = re.compile(r"(?:fy\d{2}(?:\d{2})?|q[1-4]|h[12]|20\d\d|" + "|".join(_MONTHS) + r")")
+#: Days and times of day: when a meeting is, never what a file is about.
+_TIME_WORDS = frozenset("monday tuesday wednesday thursday friday saturday sunday tonight morning afternoon".split())
+#: A capitalised word that does not start a sentence: a name.
+_PROPER_RE = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]{2,}\b")
+
+
+def _is_period(term: str) -> bool:
+    return bool(_PERIOD_RE.fullmatch(term.lower()))
+
+
+def _vocabulary(pack_dir: Optional[Path], sites: Sequence[str]) -> Tuple[frozenset, frozenset]:
+    """The document words of the allowed ``sites`` (every term of a file's
+    title, file name, library, headings, table and slide titles; not a file
+    type) and every word their files hold."""
+    doc_words, all_words = set(), set()
+    for f in _files_of(pack_dir, sites).values():
+        d = _doc(f, pack_dir)
+        doc_words |= d.title | d.tags
+        all_words |= d.title | d.tags | set(d.text)
+    return frozenset(doc_words - set(FILE_TYPES)), frozenset(all_words)
+
+
+def key_terms(message: Any, sites: Sequence[str], *, pack_dir: Optional[Path], client_name: str = "") -> str:
+    """The search query of a question: its key terms, with no model call.
+
+    Every registry client's names are removed (``_strip_client_names``) and
+    ``client_name``, the searched site's own name, is put first for whoever
+    reads the query; it never scores. Consultant shorthand becomes the files'
+    words (``ALIASES``) and "this year" or "next year" a fiscal year
+    (``RELATIVE_PERIODS``). Kept: the words that ask for the latest, document
+    words of the allowed ``sites`` (``_vocabulary``), periods, numbers, names
+    the files hold, and subject words no file holds, so a question the files
+    do not cover still finds nothing. Dropped: stop words, days and filler
+    that only a file's text holds. When no document word is left, the
+    question's own words are kept, as a search on the question would."""
+    text = _strip_client_names(str(message or ""), pack_dir)
+    low = " ".join(text.lower().split())
+    for pattern, words in ALIASES:
+        low = re.sub(pattern, f" {words.lower()} ", low)
+    low = _RELATIVE_PERIOD_RE.sub(lambda m: f" {RELATIVE_PERIODS[' '.join(m.group(0).split())].lower()} ", low)
+    proper = {w.lower() for w in _PROPER_RE.findall(" ".join(text.split()))}
+    doc_words, all_words = _vocabulary(pack_dir, sites)
+    keep: List[str] = []
+    recency: List[str] = []
+    text_only: List[str] = []
+    for raw in _WORD_RE.findall(low):
+        word = _stem(raw)
+        if raw in _NEWEST_WORDS:
+            recency.append(raw)
+        elif len(word) < 2 or word in STOP_WORDS or raw in STOP_WORDS or raw in _TIME_WORDS:
+            continue
+        elif _is_period(raw):
+            keep.append(raw.upper() if raw[0] in "fqh" else raw)
+        elif word in doc_words or raw.isdigit() or word not in all_words or raw in proper:
+            keep.append(raw)
+        else:
+            text_only.append(raw)
+    if not any(_stem(t) in doc_words for t in keep if not _is_period(t) and not t.isdigit()):
+        keep += text_only
+    parts = [client_name] + list(dict.fromkeys(recency)) + list(dict.fromkeys(keep))
+    return " ".join(p for p in parts if p)
+
+
 # --------------------------------------------------------------------------- the five tools
 def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
-                 profile: WorkspaceProfile = DEFAULT_WORKSPACE) -> ToolResult:
+                 profile: WorkspaceProfile = DEFAULT_WORKSPACE, question: Any = None) -> ToolResult:
     """``sharepoint.search_files``: the files of the allowed ``sites`` ranked by
     the query's terms. A term scores its field weight (title 3, tags 2, text 1)
     times its inverse document frequency over the searched files; the client's
@@ -315,8 +416,14 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     the older issue's score when its own is lower, and is a hit whenever the
     older issue is, so its ``matched_terms`` can be fewer than a third of the
     query's terms.
+    A period term (a fiscal year, quarter, half, calendar year or month,
+    ``_PERIOD_RE``) adds to a file's score but never makes it a hit: the
+    floor and the third are counted over the other terms. ``question``, when
+    given, is the consultant's own question, and the latest rule reads its
+    words in place of the query's (the node searches on ``key_terms``).
     Metadata only: a search returns no content. ``title_match`` says a query
-    term is in the file's title or name (the question asks for that file)."""
+    term other than a period is in the file's title or name (the question
+    asks for that file)."""
     arguments = {"query": str(query or ""), "sites": list(allowed_sites(pack_dir, sites))}
     files = list(_files_of(pack_dir, sites).values())
     qterms = query_terms(query, pack_dir)
@@ -329,13 +436,17 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     idf = {t: math.log(1.0 + n / c) for t, c in df.items() if c}
     # A hit must clear the score floor AND match at least a third of the
     # query's terms, so one common word cannot carry a question the files do
-    # not cover.
-    need = max(1, math.ceil(len(qterms) / 3))
+    # not cover. Both are counted without the period terms, so "FY26" alone
+    # cannot carry one either.
+    periods = {t for t in qterms if _is_period(t)}
+    topical = [t for t in qterms if t not in periods]
+    need = max(1, math.ceil(len(topical) / 3))
     rows = []
     for f, d in docs:
         score, matched = _score(d, qterms, idf)
+        t_score, t_matched = _score(d, topical, idf)
         rows.append({"score": score, "matched": matched, "file": f, "doc": d,
-                     "hit": score >= profile.min_score and len(matched) >= need})
+                     "hit": bool(topical) and t_score >= profile.min_score and len(t_matched) >= need})
     # A question that asks for the latest of something gets the newest issue
     # of a series first. Without this, a status report that an incidental word
     # ranks above its successor gives a consultant last fortnight's status. So
@@ -350,7 +461,7 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     # issue's name or title that the newest's lack, said as an issue number
     # (``_issue_numbers``). A date, a count or a percentage in the question
     # names no issue. A question with no such word ranks as before.
-    words = _WORD_RE.findall(str(query or "").lower())
+    words = _WORD_RE.findall(str(query if question is None else question).lower())
     if _NEWEST_WORDS & set(words):
         newest: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         owners: Dict[str, set] = {}
@@ -375,7 +486,7 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
         for key, top, score in lifts:
             if key not in names_older:
                 top["score"], top["hit"] = max(top["score"], score), True
-    scored = [(r["score"], _modified(r), r["file"], r["matched"], bool(set(r["matched"]) & r["doc"].title))
+    scored = [(r["score"], _modified(r), r["file"], r["matched"], bool(set(r["matched"]) & r["doc"].title - periods))
               for r in rows if r["hit"]]
     scored.sort(key=lambda x: (-x[0], _neg(x[1]), x[2]["file_id"]))
     result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched, "title_match": title_match}

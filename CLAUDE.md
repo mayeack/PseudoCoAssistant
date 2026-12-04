@@ -1020,6 +1020,18 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   older issue, by a title word or by a number said as an issue number
   (`_issue_numbers`); a date, a count or a percentage names none. Never widen
   this to a topic search or to files of other names.
+- **The search runs on key terms, not the sentence** (since 4.38.0,
+  `sharepoint_workspace.key_terms`, docs/client-value-workspace.md). No model
+  call: the site's client name, then document words of the searched sites,
+  periods, numbers, names the files hold and subject words no file holds
+  (so a gap stays empty). `search_query`, the search's arguments and its
+  span input, and the refused search carry the key terms and never another
+  client's name; the reads and the latest rule (`search_files(...,
+  question=)`) keep the whole question. A period term never makes a hit on
+  its own, nor a `title_match` (else "next year" opens the FY27 budget).
+  `ALIASES` is data and every entry has a test example; keep it to
+  shorthand a test question needs. `RELATIVE_PERIODS` ("last year" = FY26)
+  is tied to the synthetic pack's fiscal year: change it with the pack.
 - **A field listing in place of JSON is recovered** (since 4.38.0,
   `RecommendationEngine._field_listing`, docs/client-value-theme.md): when the
   local model answers `reply: ...` / `severity: ...` / `confidence: ...` with

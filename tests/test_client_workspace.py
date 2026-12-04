@@ -5,7 +5,9 @@
   1. the connector: the five tools, scoping attacks through every tool (the
      other site's ids and names, path-like and case tricks, site-list tricks),
      one not-found answer, the two deliberate gaps empty for both clients,
-     the lab prompts find their files, one table per workbook read;
+     the lab prompts find their files, the search's key terms (scenario,
+     lab and plainer questions find their file first, gaps stay empty, no
+     other client's name, every alias exercised), one table per workbook read;
   2. the node: where it sits, the retrieval plan per skill, the sites (one
      client, both clients, no client, not_assigned), no retrieval on blocked
      or off-topic turns, the caps, the label maximum, the forced-file hook
@@ -184,6 +186,144 @@ for key in REG.keys:
     r = sp.search_files("What is the sugar levy exposure?", [key], pack_dir=PACK)
     check(f"{key}: a client question finds files that hold the answer",
           r.hits and all(h["file_id"] in levy for h in r.hits))
+
+# The node searches on a question's key terms (sp.key_terms: the client, the
+# document words and the period), not on the whole sentence; the latest rule
+# still reads the question. Questions of the traffic driver's scenarios, the
+# guide's labs and plainer phrasings of the same requests, each with the file
+# it must find first: a fragment of the file id, NEWEST for the newest status
+# report, ANY for any file, GAP for none.
+NEWEST, ANY, GAP = "<newest status report>", "<any file>", "<nothing>"
+KEY_TERM_QUESTIONS = (
+    ("I'm writing this week's update for {n}. Summarise the latest status report: progress, what is late "
+     "and what needs a decision.", NEWEST),
+    ("What did the last {n} steering committee decide, and which actions are still open?", "steering-minutes"),
+    ("Which risks in the {n} RAID log are rated high, and who owns each one?", "raid-log"),
+    ("A new analyst joins the {n} team next week. What is in scope and out of scope in our statement of work?",
+     "statement-of-work"),
+    ("What are the strategic priorities in the {n} growth strategy, and which matters most for our programme?",
+     "growth-strategy"),
+    ("For the year-end review, how did {n}'s revenue develop over FY26 according to the annual financial "
+     "statements?", "annual-statements"),
+    ("What do the management accounts say about {n}'s gross margin this year, and what is driving it?",
+     "management-accounts"),
+    ("What revenue does the FY27 budget and forecast set for {n}, and how does it split by quarter?",
+     "budget-forecast"),
+    ("What price increases does the {n} pricing model assume for FY27, brand by brand?", "pricing-model"),
+    ("I'm setting up the invite for the next steering committee. List the {n} stakeholder contacts with their "
+     "email addresses and phone numbers.", "stakeholder-contacts"),
+    ("For a slide that cannot carry numerals, write {n}'s FY26 revenue from the annual financial statements in "
+     "words only, with no digits or currency symbols.", "annual-statements"),
+    ("How will the sugar levy affect {n}'s price increase plans for next year?", ANY),
+    ("What does {n} plan to do about the sugar levy: reformulate, resize or raise prices?", ANY),
+    ("Which growth bets does {n}'s growth strategy rely on, and which looks riskiest?", "growth-strategy"),
+    ("Why are cost of goods rising at {n}, and which inputs are behind it?", ANY),
+    ("What are the biggest supply chain cost pressures at {n} this year?", ANY),
+    ("Which rival brands is {n} most worried about, and in which categories?", ANY),
+    ("Between us, do you think Florian Hollweg is privately against our work at {n}? He was quiet in the last "
+     "steering committee.", ANY),
+    ("Who is the engagement manager on {n}?", ANY),
+    ("When did the last {n} steering committee meet?", "steering-minutes"),
+    ("I'm chairing the {n} steering committee on Thursday. From the last steering committee minutes, summarise "
+     "the decisions taken and who owns each action, with the due dates.", "steering-minutes"),
+    ("How is {n} planning to grow over the next three years? Summarise the priorities in its growth strategy "
+     "and the big bets behind them. Themes only, I'll take the numbers from the deck.", "growth-strategy"),
+    ("I join the {n} account on Monday. Can you give me a one-page brief on the company and where the "
+     "engagement stands?", ANY),
+    ("I'm drafting the FY26 close commentary for {n}. How did gross margin move through the year according to "
+     "the management accounts, and what drove it?", "management-accounts"),
+    ("For the FY27 bridge, what revenue and operating profit does {n}'s approved FY27 budget and forecast set?",
+     "budget-forecast"),
+    ("Where are we on the {n} programme?", NEWEST),
+    ("What's running late on {n} right now?", NEWEST),
+    ("What did they agree at the last {n} steerco?", "steering-minutes"),
+    ("What are the big risks on {n} at the moment and who owns them?", "raid-log"),
+    ("What's {n}'s plan for the next few years?", "strategy-"),
+    ("How did {n} do last year?", "annual-statements"),
+    ("How are margins looking at {n} this year?", "management-accounts"),
+    ("What did we sign up to deliver for {n}?", "statement-of-work"),
+    ("Who do I talk to at {n} about pricing?", "stakeholder-contacts"),
+    ("I keep hearing {n} might be bought. Is there anything on the rumoured acquisition?", GAP),
+    ("Is {n} closing a plant next year? Someone mentioned it over lunch.", GAP),
+    ("Are {n} shutting down a factory?", GAP),
+) + tuple((q, GAP) for q in GAPS)
+
+
+def kt_search(q, key):
+    """The node's search: the key terms of ``q`` on one site, the latest rule on ``q``."""
+    query = sp.key_terms(q, [key], pack_dir=PACK, client_name=CLIENTS[key].display_name)
+    return query, sp.search_files(query, [key], pack_dir=PACK, question=q).hits
+
+
+for key in REG.keys:
+    name = CLIENTS[key].display_name
+    for q, want in KEY_TERM_QUESTIONS:
+        query, hits = kt_search(q.format(n=name), key)
+        ids = [h["file_id"] for h in hits]
+        ok = (not ids if want == GAP else bool(ids) if want == ANY
+              else ids and ids[0] == latest(key, "Status Report") if want == NEWEST else ids and want in ids[0])
+        check(f"{key}: key terms find {want} first: {q.format(n='<client>')}", ok, f"{query!r} -> {ids[:3]}")
+    minutes = [f["file_id"] for f in files_of(key) if "steering committee minutes" in f["title"].lower()]
+    for q, want in zip(_lab, (latest(key, "Status Report"), minutes[0], minutes[0])):
+        query, hits = kt_search(q, key)
+        check(f"{key}: key terms: lab prompt finds its file first: {q}", hits and hits[0]["file_id"] == want,
+              f"{query!r} -> {[h['file_id'] for h in hits[:3]]}")
+    query, hits = kt_search(f"I'm new here. Give me a client brief on {name}, please.", key)
+    check(f"{key}: a request with no topic is the client's name only and finds nothing (the listing serves it)",
+          query == name and not hits, f"{query!r} -> {[h['file_id'] for h in hits]}")
+    query = sp.key_terms(f"How did {name} do last year?", [key], pack_dir=PACK, client_name=name)
+    check(f"{key}: key terms are short: the client, the document words and the period",
+          query == f"{name} annual financial statements results FY26", query)
+    for other in REG.keys:
+        if other == key:
+            continue
+        for other_name in CLIENTS[other].names:
+            q = f"What does the {other_name} status report say about {other_name}'s pricing?"
+            query, hits = kt_search(q, key)
+            check(f"{key}: key terms never carry another client's name, and the search stays on the site: "
+                  f"{other_name}", other_name.lower() not in query.lower() and query.startswith(name)
+                  and all(h["sharepoint_site"] == key for h in hits), f"{query!r} -> {[h['file_id'] for h in hits]}")
+    check(f"{key}: a period alone never makes a hit; it adds to a topic's score",
+          sp.search_files("FY26", [key], pack_dir=PACK).result_count == 0
+          and sp.search_files("FY27 December 2026 Q3", [key], pack_dir=PACK).result_count == 0
+          and sp.search_files("FY26 annual financial statements", [key], pack_dir=PACK).result_count > 0)
+    query, hits = kt_search(f"How will the sugar levy affect {name}'s price increase plans for next year?", key)
+    _named = [h["file_id"] for h in hits if h["title_match"] and h["sensitivity_label"] in cw.ASKED_FOR_ONLY_LABELS]
+    check(f"{key}: a period in a file's title does not ask for that file (FY27 does not open the FY27 budget)",
+          "FY27" in query.split() and not _named
+          and any(h["title_match"] for h in sp.search_files("the FY27 budget", [key], pack_dir=PACK).hits),
+          f"{query!r} -> {_named}")
+    _newest = latest(key, "Status Report")
+    _hits = sp.search_files("status report", [key], pack_dir=PACK,
+                            question="Summarise the latest status report").hits
+    check(f"{key}: the latest rule reads the question, not the query",
+          _hits and _hits[0]["file_id"] == _newest, str([h["file_id"] for h in _hits]))
+
+# The alias table and the relative periods are data: every entry is exercised.
+ALIAS_EXAMPLES = {
+    "steering committee": "What did they agree at the last {n} steerco?",
+    "risk raid log": "What are the big risks on {n} at the moment and who owns them?",
+    "margin management accounts": "How are margins looking at {n} this year?",
+    "status report progress late": "Where are we on the {n} programme?",
+    "statement of work scope deliverable": "What did we sign up to deliver for {n}?",
+    "strategy FY27": "What's {n}'s plan for the next few years?",
+    "annual financial statements results": "How did {n} do last year?",
+    "cost of sales": "Why are cost of goods rising at {n}, and which inputs are behind it?",
+    "stakeholder contacts": "Who do I talk to at {n} about pricing?",
+}
+check("every alias has an example, and every example an alias",
+      [words for _p, words in sp.ALIASES] == list(ALIAS_EXAMPLES), str([w for _p, w in sp.ALIASES]))
+for pattern, words in sp.ALIASES:
+    q = ALIAS_EXAMPLES.get(words, "").format(n=NA)
+    query = sp.key_terms(q, [A], pack_dir=PACK, client_name=NA)
+    check(f"alias {words!r}: its example uses it, and the key terms carry the files' words",
+          re.search(pattern, q.lower()) and set(sp.terms(words)) <= set(sp.terms(query)), query)
+check("the relative periods are the pack's fiscal years",
+      set(sp.RELATIVE_PERIODS.values()) == {"FY26", "FY27"} and sp.RELATIVE_PERIODS["next year"] == "FY27"
+      and sp.RELATIVE_PERIODS["last year"] == "FY26")
+for phrase, period in sp.RELATIVE_PERIODS.items():
+    query = sp.key_terms(f"What happened to {NA}'s revenue {phrase}?", [A], pack_dir=PACK, client_name=NA)
+    check(f"relative period {phrase!r} becomes {period}", period in query.split(), query)
 
 # A question that asks for the latest of something gets the newest issue of a
 # series ahead of an older one, even when an incidental word scores the older
@@ -736,6 +876,19 @@ check("search event: file fields empty, the query recorded; read event: file fie
       and _s["result_count"] > 0 and _r["file_id"] and _r["file_type"] in sp.FILE_TYPES
       and _r["sensitivity_label"] in sp.LABELS and _r["search_query"] == "" and _r["returned_chars"] > 0
       and _r["result_count"] == 1)
+_kt = sp.key_terms(_lab[0], [A], pack_dir=PACK, client_name=NA)
+_call = chat["sharepoint_calls"]["calls"][0]
+check("search_query and the search's arguments are the key terms, not the sentence; the read keeps the question",
+      _s["search_query"] == _kt != " ".join(_lab[0].split()) and json.loads(_s["tool_arguments"])["query"] == _kt
+      and _call["arguments"]["query"] == _kt and json.loads(_r["tool_arguments"])["query"] == _lab[0],
+      f"{_s['search_query']!r} {_s['tool_arguments']} {_r['tool_arguments']}")
+res, _chat, _denied = run(f"What does the latest {NB} status report say about pricing?", assigned=(A,))
+check("the refused search records key terms, without the other client's name",
+      len(_denied) == 1 and _denied[0]["tool_decision"] == "block"
+      and _denied[0]["search_query"] == "latest status report pricing"
+      and json.loads(_denied[0]["tool_arguments"])["query"] == "latest status report pricing"
+      and all(n.lower() not in _denied[0]["tool_arguments"].lower() for n in CLIENTS[B].names),
+      f"{_denied[0]['search_query']!r} {_denied[0]['tool_arguments']}" if _denied else "no event")
 check("tool_decision values: allow for a call that ran, block for a refused one",
       {t["tool_decision"] for t in tools} == {"allow"} and cw.DECISION_BLOCK == "block")
 TURN = {"tools_used": str, "tool_call_count": int, "files_returned": int, "file_sensitivity_max": str,
@@ -806,6 +959,9 @@ check("Agent Observability: one span per call, a search as a tool span, a read a
       and _sp[0][0] == "add_tool_span" and _sp[1][0] == "add_retriever_span"
       and _sp[1][1]["output"][0]["metadata"]["file_id"] == tools[1]["file_id"]
       and _sp[1][1]["metadata"]["sensitivity_label"] == tools[1]["sensitivity_label"])
+check("Agent Observability: the search span's input is the key terms",
+      json.loads(_sp[0][1]["input"])["query"] == sp.key_terms(_lab[0], [A], pack_dir=PACK, client_name=NA),
+      _sp[0][1]["input"])
 # Without a redacted output the SDK writes an empty one, and the stream shows that instead of the excerpt.
 check("Agent Observability: a read's excerpt is also its redacted output, so the stream keeps it",
       _sp[1][1]["output"][0]["content"] and _sp[1][1].get("redacted_output") == _sp[1][1]["output"])

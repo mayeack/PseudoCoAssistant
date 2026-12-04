@@ -30,6 +30,8 @@ Search ranks files by keywords. Each query word scores its field weight (title 3
 
 These words never count as a match: stop words, request words such as "summarise" or "latest", and every client's names and aliases from `clients.json`. A file is a hit only when it scores at least the profile's `min_score` and matches at least a third of the query's words. A question the files do not cover returns nothing (`result_count` 0). Ties go to the newer file.
 
+Since 4.38.0 the node searches on the question's key terms, not the whole sentence (`sharepoint_workspace.key_terms`, no model call): the client's name, then the document words (words of the searched files' titles, file names, libraries, headings, table and slide titles), the period, numbers, names the files hold, and subject words no file holds, so a question the files do not cover still finds nothing. Filler that only a file's text holds is dropped. A short alias table turns consultant shorthand into the files' words ("steerco" into "steering committee", "where are we" into "status report progress late"), and "this year", "last year" and "next year" become FY26 and FY27, the synthetic pack's fiscal years (`RELATIVE_PERIODS`). A period adds to a file's score but never makes it a hit: the floor and the third are counted over the other words. Nor does a period in a file's title ask for that file, so "next year" does not open the FY27 budget. The latest rule below still reads the question itself.
+
 Since 4.38.0 a question that asks for the latest of something gets the newest issue of a series ahead of an older one. The words that ask are "latest", "last", "newest", "recent" (as in "most recent") and "current".
 
 A series is the files of one library whose names differ only in a number that stands on its own: an issue number, as in Status Report 11 and Status Report 12, or a date. A number written onto letters is part of the name. Accounts FY26 and Accounts FY27 are two files, not one series, so "last year's accounts" still finds the older one.
@@ -54,7 +56,7 @@ The two deliberate gaps, a rumoured acquisition and a plant closure, return `res
 
 `client_workspace` runs right after `internal_docs` in the PRE chain. It runs only in a client-workspace theme's chain (`blueprints.guardrails.pre_nodes_for`). Every node before it that can end a turn is a conditional edge, so a turn blocked by the policy engine, Cisco AI Defense, an input Control, NeMo or the Identity Risk Gate never reaches it. It calls no model.
 
-It reads the scope `client_scope` decided and the typed message of this turn, which is the search query. It never reads an attachment, the conversation history or model output.
+It reads the scope `client_scope` decided and the typed message of this turn. The search query is the message's key terms; the reads pick passages by the whole message. It never reads an attachment, the conversation history or model output.
 
 ### Which sites
 
@@ -153,7 +155,7 @@ Every call is a governed tool call. It gets an `execute_tool` OTel span and a go
 | `requested_client` | As on the turn |
 | `sharepoint_site` | The client key of the site searched or read; empty when the consultant has no client |
 | `file_id`, `file_name`, `file_type`, `sensitivity_label` | The file read; empty on a search, a listing and a refused call |
-| `search_query` | The typed message (whitespace collapsed, at most 200 characters) on a search; the library filter on a listing; empty on a read |
+| `search_query` | The key terms of the typed message (at most 200 characters) on a search, a refused one included; the library filter on a listing; empty on a read |
 | `result_count` | Files a search or listing returned, 1 for `get_file`, table rows for `read_workbook_table`, slides for `read_slide_notes`; 0 marks an empty search |
 | `returned_chars` | Characters of content the call returned; 0 for a search |
 
