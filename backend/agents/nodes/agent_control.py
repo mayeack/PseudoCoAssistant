@@ -285,19 +285,20 @@ def _correct(
             body, count = correction.apply(body)
             withheld += count
         text = steer_corrections.with_notice(body, notices)
-        # The correction's own time: the re-check is timed on the Control stage.
+        # The correction's own time: the re-check is timed on the Control
+        # stage, and is outside this span as it is outside a rewrite's.
         duration_ms = round((time.perf_counter() - started) * 1000, 1)
-        if withheld:
-            recheck = _evaluate(state, text)
-            if recheck.should_block:
-                outcome = "denied"
-            elif recheck.errored:
-                outcome = "unverified"
-            elif not recheck.steered:
-                outcome = "applied"
-        body_withheld = outcome == "unresolved"
-        if body_withheld:
-            text = steer_corrections.with_notice(steer_corrections.BODY_WITHHELD, notices)
+    if withheld:
+        recheck = _evaluate(state, text)
+        if recheck.should_block:
+            outcome = "denied"
+        elif recheck.errored:
+            outcome = "unverified"
+        elif not recheck.steered:
+            outcome = "applied"
+    body_withheld = outcome == "unresolved"
+    if body_withheld:
+        text = steer_corrections.with_notice(steer_corrections.BODY_WITHHELD, notices)
     trace.append(correction_entry(name=name, text=text, duration_ms=duration_ms))
     return text, recheck, outcome, {"corrections": names, "withheld": withheld, "body_withheld": body_withheld}
 

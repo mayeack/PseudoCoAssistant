@@ -527,9 +527,15 @@ the Control outcome as five flat fields:
   listed Control the response-stage node withholds every number the
   Control's pattern finds, puts the Control's message under the answer, and
   re-checks. A figure is withheld whole (sign, currency, digit groups, units,
-  both ends of a range): what is left of one tells its size and passes the
-  re-check, so extend `_NUMBER` and `_sweep` with a test for any new written
-  form. If any Control still steers, only `BODY_WITHHELD` and the message
+  every part of a range, and the numbers chained to it by to, through, and,
+  or, vs or an arrow): what is left of one tells its size and passes the
+  re-check. When it is unclear whether a number is the other half of a
+  figure, it is withheld; what stays is what its own form sets apart (a
+  label, a year, an ordinal or a period, the day of a date, a whole number
+  that counts things in the plural, anything on the next line), because
+  taking it changes what the answer says. Extend `_NUMBER` and `_sweep`
+  with a test on both sides for any new written form. If any Control still
+  steers, only `BODY_WITHHELD` and the message
   are delivered: never fall back to delivering the answer. The message of
   such a Control is read by the user, so it holds no number. The correction is an
   `agent_trace` record with role `correction` and no tokens;
@@ -543,13 +549,16 @@ the Control outcome as five flat fields:
 - **A Control's refusal message is opt-in per theme**
   (`ThemeConfig.control_refusal_message`, default off; Client Value is the
   only theme that sets it, since 4.33.0). `steering_context.message` is also the steer model's
-  instruction, so a theme sets the field only when every deny Control on its
-  stream has a message written for the user. Read the message only through
+  instruction (except for a Control in `steer_corrections.json`, whose message
+  is the notice the user reads under the corrected answer), so a theme sets
+  the field only when every deny Control on its stream has a message written
+  for the user. Read the message only through
   `control_refusal_messages(verdict, theme)` and
   `control_denial_note(verdict, theme)`; never put `denial_messages()`
   straight into a banner or a response, and never branch on the theme key.
-- **Only a deny's message is shown**, and the theme's urgent-help line still
-  closes the banner. A block caused by a failed evaluation keeps its own
+- **Only a deny's message is shown in the block banner** (a corrected steer's
+  message is shown under the corrected answer), and the theme's urgent-help
+  line still closes the banner. A block caused by a failed evaluation keeps its own
   banner.
 - **The five flat fields are a frozen contract** with the TA-client-value
   Splunk app: `control_decision_pre`, `control_decision_post`,
@@ -633,8 +642,9 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   `control_decision_pre` / `_post` as `not_run` when the stage did not run)
   from `turn_context` on every event whose theme has a workspace. Add a new
   contract field to `WORKSPACE_TURN_KEYS`, never at an emit site.
-  `model_call_count` is the length of `agent_trace`; `answer_chars` is 0 on a
-  block and on non-chat events. Trace metadata gains the client keys
+  `model_call_count` counts the `agent_trace` records that are model calls (a
+  `correction` record is not one); `answer_chars` is 0 on a block and on
+  non-chat events. Trace metadata gains the client keys
   (`_WORKSPACE_GOVERNANCE_KEYS`) only on a workspace turn.
 - **A failed workspace turn writes an error event and no chat event**, and
   that error event is labelled (since 4.36.0): `turn_outcome` is `error`, and
