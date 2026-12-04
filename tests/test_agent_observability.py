@@ -509,6 +509,9 @@ check("the retriever span carries the governance metadata, the doc ids and the s
 check("a retriever span is a leaf: the conclude count is unchanged",
       _seq.count("conclude") == _baseline.count("conclude"))
 check("additive: a turn without internal_docs emits no retriever span", "add_retriever_span" not in _baseline)
+_llm = [c[1] for c in fake.calls if c[0] == "add_llm_span"]
+check("another theme's turn with internal_docs: its LLM steps keep the plain string input",
+      bool(_llm) and all(isinstance(k["input"], str) for k in _llm))
 
 # The attached document's read (attachment on the governance event,
 # docs/attachments.md) becomes flat attachment_* keys on every span and ONE leaf

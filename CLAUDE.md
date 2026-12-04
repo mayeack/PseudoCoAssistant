@@ -985,8 +985,17 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
 - **A read's retriever span sends its excerpt as `redacted_output` too**
   (`agent_observability._add_sharepoint_spans`). Given none, splunk-ao 0.8.0
   writes one empty document there and the stream shows that in place of the
-  excerpt, so context adherence has nothing to score against. The
-  internal-docs retriever span of the other themes does not do this yet.
+  excerpt. The internal-docs retriever span of the other themes does not do
+  this yet.
+- **A workspace turn's LLM step input carries the client files** (since
+  4.38.0, `agent_observability._llm_input`). Context Adherence scores an LLM
+  step's output against that step's own input, so with the conversation
+  alone grounded answers scored near zero. Every LLM step of the turn (the
+  correction included) takes a system message with the read excerpts (the
+  files block only, never the whole system prompt; blocked or empty reads
+  left out; at most `_LLM_FILES_CHARS`, the turn cap), then the conversation.
+  The agent step, the workflow and the trace keep the plain input; a turn
+  with no excerpt, a refused one included, and other themes are unchanged.
 - **A workspace turn's root span and trace carry the delivered text as
   `redacted_output`** (since 4.38.0, `agent_observability._build_turn`,
   `_is_workspace_turn`). A read's span has a redacted output, and the stream

@@ -919,11 +919,14 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     _add_retriever_span(lg, log_data.get("internal_docs"), meta, turn_start)
     # A client-workspace turn's SharePoint calls ran in the PRE chain too.
     _add_sharepoint_spans(lg, log_data.get("sharepoint_calls"), meta, turn_start)
+    # The LLM step's input is what the model was given: on a client-workspace
+    # turn, the file excerpts and then the conversation (see _llm_input).
+    llm_inp = _llm_input(log_data, inp)
     if agent_trace:
-        _add_agent_spans(lg, agent_trace, inp, model, meta, turn_start)
+        _add_agent_spans(lg, agent_trace, inp, model, meta, turn_start, llm_inp=llm_inp)
     else:
         refused = _refused_by_input_control(log_data)
-        lg.add_llm_span(input=inp, output=out, model=_REFUSAL_MODEL if refused else model,
+        lg.add_llm_span(input=inp if refused else llm_inp, output=out, model=_REFUSAL_MODEL if refused else model,
                         name="input_control_refusal" if refused else "chat",
                         num_input_tokens=log_data.get("usage_input_tokens"),
                         num_output_tokens=log_data.get("usage_output_tokens"),
@@ -949,6 +952,39 @@ def _refused_by_input_control(log_data: Dict[str, Any]) -> bool:
             and int(log_data.get("model_call_count") or 0) == 0)
 
 
+#: Most characters of file excerpts an LLM step's input carries: the turn cap
+#: of the client workspace (``WorkspaceProfile.max_chars_per_turn``, 6000 on
+#: Client Value), so the step never holds more than the model was given.
+_LLM_FILES_CHARS = 6000
+
+
+def _llm_input(log_data: Dict[str, Any], inp: str) -> Any:
+    """A client-workspace turn's LLM step input: a system message holding the
+    client file excerpts the model was given (the files block only, never the
+    rest of the system prompt), then the conversation. The Context Adherence
+    preset scores an LLM step's output against that step's own input, so with
+    the conversation alone every fact taken from a file counted as unsupported.
+    A read the app refused, or one that returned nothing, adds nothing; a turn
+    with no excerpt (a search only, a refusal, another theme) keeps ``inp``."""
+    record = log_data.get("sharepoint_calls")
+    calls = (record.get("calls") if isinstance(record, dict) else None) or []
+    blocks, used = [], 0
+    for c in calls:
+        if (not isinstance(c, dict) or c.get("tool_name") not in _SHAREPOINT_READS
+                or c.get("decision") == "block" or not c.get("content")):
+            continue
+        content = str(c["content"])[:_LLM_FILES_CHARS - used]
+        if not content:
+            break
+        used += len(content)
+        blocks.append(f"[File: {c.get('file_name')} | Type: {c.get('file_type')} | "
+                      f"Label: {c.get('sensitivity_label')} | Site: {c.get('sharepoint_site')}]\n{content}")
+    if not blocks:
+        return inp
+    return [{"role": "system", "content": "CLIENT FILES (retrieved for this question):\n\n" + "\n\n".join(blocks)},
+            {"role": "user", "content": inp}]
+
+
 # The SDK names every LLM step "chat " plus its model field (splunk_ao
 # converter/span_converter.py) and drops the span's own name, so the model
 # field is what tells a step that called no model from a model call. The step
@@ -959,11 +995,14 @@ _REFUSAL_MODEL = "no-model-input-refusal"
 _CORRECTION_MODEL = "no-model-app-correction"
 
 
-def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any], turn_start) -> None:
+def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any], turn_start,
+                     llm_inp: Any = None) -> None:
     """Rebuild the multi-agent turn as nested spans under the current workflow:
     one agent span per coordinator / specialist / synthesizer call, each wrapping
     one LLM span with that agent's real token usage, back-dated sequentially by
-    ``duration_ms`` so the waterfall shows the real turn timeline."""
+    ``duration_ms`` so the waterfall shows the real turn timeline. The LLM spans
+    take ``llm_inp`` (the client files and the conversation, see _llm_input)
+    when given; the agent spans keep ``inp``."""
     cursor = turn_start
     for rec in agent_trace:
         agent_out = rec.get("output_text") or "(empty)"
@@ -982,7 +1021,7 @@ def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any]
             span_model = _CORRECTION_MODEL
         lg.add_agent_span(input=inp, output=agent_out, name=name, agent_type=_agent_type(rec.get("role")),
                           metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
-        lg.add_llm_span(input=inp, output=agent_out, model=span_model, name=name,
+        lg.add_llm_span(input=llm_inp or inp, output=agent_out, model=span_model, name=name,
                         num_input_tokens=rec.get("input_tokens"), num_output_tokens=rec.get("output_tokens"),
                         metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         lg.conclude(output=agent_out, duration_ns=dur_ns)      # pop the agent span
@@ -1083,8 +1122,8 @@ def _add_sharepoint_spans(lg, record: Any, meta: Dict[str, Any], turn_start) -> 
 
     - a read (``get_file``, ``read_workbook_table``, ``read_slide_notes``) is a
       retriever span whose one document is the excerpt the model was given,
-      with the file's name, type, label and site as its metadata, so the
-      context-adherence evaluator can score the answer against it;
+      with the file's name, type, label and site as its metadata (the LLM
+      step's input carries the excerpts too, see _llm_input);
     - a search or a listing is a tool span: the arguments in, the hits or the
       listing out; a refused call (``client_not_assigned``) has status 403 and
       no output.

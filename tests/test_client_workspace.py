@@ -823,6 +823,51 @@ check("a corrected steer: one model call, and the delivered answer as a second L
       and not _llm_spans[-1]["num_output_tokens"] and _llm_spans[-1]["metadata"].get("agent_control_correction") == "true"
       and "41.5%" in _llm_spans[0]["output"] and steered["steer_outcome"] == "applied",
       str([(k["name"], k["output"]) for k in _llm_spans]))
+# Context Adherence scores an LLM step's output against that step's own input, so the step carries
+# the file excerpts the model was given (a system message, the files block only), then the question.
+res, chat, tools = run(_lab[0], assigned=(A,))
+_lg = _Trace()
+ao._build_turn(_lg, chat)
+_reads = [c for c in chat["sharepoint_calls"]["calls"] if c["tool_name"] in ao._SHAREPOINT_READS and c.get("content")]
+_llm_spans = [k for n, k in _lg.calls if n == "add_llm_span"]
+_plain = [k["input"] for n, k in _lg.calls if n in ("start_trace", "add_workflow_span", "add_agent_span")]
+check("an LLM step of a grounded turn carries the file excerpt in its input, as a system message before the question",
+      _reads and _llm_spans and all(
+          isinstance(k["input"], list) and [m["role"] for m in k["input"]] == ["system", "user"]
+          and all(c["file_name"] in k["input"][0]["content"] and c["content"] in k["input"][0]["content"]
+                  for c in _reads)
+          and "answer only from them" not in k["input"][0]["content"] for k in _llm_spans),
+      str([k["input"] for k in _llm_spans])[:300])
+check("the agent step, the workflow and the trace keep the plain question",
+      len(_plain) >= 3 and all(isinstance(i, str) for i in _plain)
+      and _llm_spans[0]["input"][1]["content"] == _plain[0])
+_lg = _Trace()
+ao._build_turn(_lg, steered)
+_llm_spans = [k for n, k in _lg.calls if n == "add_llm_span"]
+check("a correction step has the same context as the chat step",
+      len(_llm_spans) == 2 and isinstance(_llm_spans[0]["input"], list)
+      and _llm_spans[1]["model"] == ao._CORRECTION_MODEL and _llm_spans[1]["input"] == _llm_spans[0]["input"],
+      str([k["input"] for k in _llm_spans])[:300])
+_r = _llm_of(_refused_chat)
+check("a refused turn's LLM input is the question string", len(_r) == 1 and isinstance(_r[0]["input"], str))
+_search_only = dict(chat, sharepoint_calls={**chat["sharepoint_calls"], "calls": [
+    c for c in chat["sharepoint_calls"]["calls"] if c["tool_name"] not in ao._SHAREPOINT_READS]})
+_r = _llm_of(_search_only)
+check("a search-only turn's LLM input is the question string",
+      _r and all(isinstance(k["input"], str) for k in _r), str(_r)[:200])
+_read = next(c for c in chat["sharepoint_calls"]["calls"] if c["tool_name"] in ao._SHAREPOINT_READS)
+_blocked = dict(chat, sharepoint_calls={"calls": [dict(_read, decision="block", content="BLOCKED-EXCERPT"),
+                                                  dict(_read, content="")]})
+_r = _llm_of(_blocked)
+check("a read a Control blocked, or one with no content, never goes in",
+      _r and all(isinstance(k["input"], str) for k in _r), str(_r)[:200])
+_many = dict(chat, sharepoint_calls={"calls": [dict(_read, content="~" * 2400) for _ in range(4)]})
+_r = _llm_of(_many)
+check("the excerpts in an LLM step's input never exceed the turn cap",
+      _r and ao._LLM_FILES_CHARS == sp.DEFAULT_WORKSPACE.max_chars_per_turn
+      == THEMES["clientvalue"].workspace_profile.max_chars_per_turn
+      and all(k["input"][0]["content"].count("~") == ao._LLM_FILES_CHARS for k in _r),
+      str([k["input"][0]["content"].count("~") for k in _r]))
 def _root(lg):
     """The turn's workflow span and the last two concludes of one built turn: the ones that close
     the workflow span and the trace (an agent span inside the turn has a conclude of its own)."""
