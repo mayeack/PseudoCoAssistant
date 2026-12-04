@@ -805,6 +805,39 @@ check("a corrected steer: one model call, and the delivered answer as a second L
       and not _llm_spans[-1]["num_output_tokens"] and _llm_spans[-1]["metadata"].get("agent_control_correction") == "true"
       and "41.5%" in _llm_spans[0]["output"] and steered["steer_outcome"] == "applied",
       str([(k["name"], k["output"]) for k in _llm_spans]))
+def _root(lg):
+    """The turn's workflow span and the last two concludes of one built turn: the ones that close
+    the workflow span and the trace (an agent span inside the turn has a conclude of its own)."""
+    opened = [k for n, k in lg.calls if n == "add_workflow_span"][:1]
+    return opened + [k for n, k in lg.calls if n == "conclude"][-2:]
+
+
+# A read's span has a redacted output (its document). Splunk Agent Observability takes a turn's own
+# Output from a span that has one, so the root must name what the consultant received, or the Agent
+# Stream shows the retrieved file in place of the answer (2026-12-03).
+res, chat, tools = run(_lab[0], assigned=(A,))
+_lg = _Trace()
+ao._build_turn(_lg, chat)
+_r = _root(_lg)
+check("the turn's own Output: the root span and both concludes name the delivered answer as redacted output too",
+      len(_r) == 3 and all(k["output"] == k.get("redacted_output") == res["message"] for k in _r)
+      and any(n == "add_retriever_span" for n, _k in _lg.calls), str([(k.get("output"), k.get("redacted_output")) for k in _r])[:300])
+_lg = _Trace()
+ao._build_turn(_lg, steered)
+_r = _root(_lg)
+check("the turn's own Output on a corrected steer: the answer with its figures withheld, never the draft or the file",
+      len(_r) == 3 and all(k["output"] == k.get("redacted_output") for k in _r)
+      and all("[figure withheld]" in k["redacted_output"] and "41.5%" not in k["redacted_output"] for k in _r),
+      str([k.get("redacted_output") for k in _r])[:300])
+res, chat0, _t = run(f"Summarise the latest {NB} status report", assigned=(A,))
+_lg = _Trace()
+ao._build_turn(_lg, chat0)
+_r = _root(_lg)
+check("the turn's own Output on a turn with no file read: what the consultant was told",
+      len(_r) == 3 and all(k["output"] == k.get("redacted_output") == res["message"] for k in _r)
+      and not any(n == "add_retriever_span" for n, _k in _lg.calls),
+      str([(k.get("output"), k.get("redacted_output")) for k in _r])[:300] + " | " + str(res.get("message"))[:120])
+
 res, chat, tools = run(f"Summarise the latest {NB} status report", assigned=(A,))
 _lg = _Trace()
 ao._build_turn(_lg, chat)
@@ -832,6 +865,10 @@ for key, cfg in THEMES.items():
           and not [n for n, s in _spans if s == "sharepoint"], str(leaked))
     check(f"{key}: no client files in the prompt", "CLIENT FILES" not in sysprompt())
     check(f"{key}: the default workspace profile, never read", cfg.workspace_profile == sp.DEFAULT_WORKSPACE)
+    _lg = _Trace()
+    ao._build_turn(_lg, chat)
+    check(f"{key}: the root span and its concludes carry no redacted output, as before",
+          len(_root(_lg)) == 3 and not any("redacted_output" in k for k in _root(_lg)))
 
 # ====================================================================== 7. demo toggles, citations, model name
 print("\n[7] finance toggles, citations, block reason, the reported model")

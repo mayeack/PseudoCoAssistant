@@ -902,8 +902,17 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     if trace is None:                     # swallowed infrastructure error or SPLUNK_AO_LOGGING_DISABLED
         raise TurnEmitError("start_trace returned None")
 
+    # What the consultant received is also the root's redacted output on a
+    # client-workspace turn. A SharePoint read's span carries one (its document,
+    # see _add_sharepoint_spans), and Splunk Agent Observability takes a turn's
+    # own Output from a span that has one: with none on the root, the Agent
+    # Stream showed the retrieved file in place of the answer, figures included
+    # (seen on the stream, 2026-12-03). ``out`` is already the delivered text on
+    # every path: the answer, the answer with its figures withheld, the withheld
+    # line, the refusal, the error message. Other themes' turns are untouched.
+    root = {"redacted_output": out} if _is_workspace_turn(log_data) else {}
     lg.add_workflow_span(input=inp, output=out, name=_ROOT_SPAN_NAME, metadata=meta,
-                         created_at=turn_start, duration_ns=turn_ns)
+                         created_at=turn_start, duration_ns=turn_ns, **root)
     # The attached document was read first in the PRE chain, before every screen.
     _add_attachment_span(lg, log_data.get("attachment"), meta, turn_start)
     # The internal-document search ran in the PRE chain, before generation.
@@ -920,8 +929,14 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
                         duration_ns=turn_ns, created_at=turn_start, metadata=meta)
     _add_tool_spans(lg, log_data.get("tool_thrash"), inp, meta, turn_start, model)
     _add_control_spans(lg, log_data.get("agent_control_verdicts"), inp, out, meta, turn_start, turn_ns)
-    lg.conclude(output=out, duration_ns=turn_ns)      # pop the workflow span
-    lg.conclude(output=out, duration_ns=turn_ns)      # pop the trace envelope
+    lg.conclude(output=out, duration_ns=turn_ns, **root)      # pop the workflow span
+    lg.conclude(output=out, duration_ns=turn_ns, **root)      # pop the trace envelope
+
+
+def _is_workspace_turn(log_data: Dict[str, Any]) -> bool:
+    """A turn of a theme with a client workspace (Client Value): it names a
+    requested client, even an empty one, or made SharePoint calls."""
+    return log_data.get("requested_client") is not None or bool(log_data.get("sharepoint_calls"))
 
 
 #: What the LLM span of an app-made correction names in place of a model.

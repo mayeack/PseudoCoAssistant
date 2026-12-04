@@ -987,6 +987,12 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   writes one empty document there and the stream shows that in place of the
   excerpt, so context adherence has nothing to score against. The
   internal-docs retriever span of the other themes does not do this yet.
+- **A workspace turn's root span and trace carry the delivered text as
+  `redacted_output`** (since 4.38.0, `agent_observability._build_turn`,
+  `_is_workspace_turn`). A read's span has a redacted output, and the stream
+  takes a turn's Output from a span that has one: without the root's, the
+  Agent Stream table and the trace view show the file excerpt in place of the
+  answer. Other themes pass none, so their traces are byte-identical.
 - **"Latest" means the newest issue of a series** (since 4.38.0,
   `search_files`, docs/client-value-workspace.md). With "latest", "last",
   "newest", "recent" or "current" in the question, the newest issue of a
