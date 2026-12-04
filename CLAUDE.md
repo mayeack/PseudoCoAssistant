@@ -1029,24 +1029,34 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
 - **The search runs on key terms, not the sentence** (since 4.38.0,
   `sharepoint_workspace.key_terms`, docs/client-value-workspace.md). No model
   call: the site's client name, then document words of the searched sites,
-  periods, numbers, names the files hold and subject words no file holds
-  (so a gap stays empty). `search_query`, the search's arguments and its
-  span input, and the refused search carry the key terms and never another
-  client's name; the reads and the latest rule (`search_files(...,
-  question=)`) keep the whole question, and the latest rule also fires on a
-  word for the latest in the key terms. A period term never makes a hit on
-  its own, nor a `title_match` (else "next year" opens the FY27 budget).
+  periods, numbers, names the files hold and subject words no file holds.
+  `search_query`, the search's arguments and its span input, and the refused
+  search carry the key terms and never another client's name; the reads and
+  the latest rule (`search_files(..., question=)`) keep the whole question,
+  and the latest rule also fires on a word for the latest in the key terms.
+  A period term never makes a hit by itself (a hit matches one other term at
+  least), nor a `title_match` (else "next year" opens the FY27 budget).
   `ALIASES` is data and every entry has a test example; keep it to
-  shorthand a test question needs. Shorthand is replaced only when every
-  other subject word of the question is a document word or filler
-  (`_shorthand`, `_FILLER`): beside any other word the files' words for it
-  would outvote a subject no file covers ("where are we on the rumoured
-  acquisition?" must find nothing; `SHORTHAND_GAPS` in
-  tests/test_client_workspace.py). The files' words rank a file and never
-  count as a `title_match`: only the question's own words open a
-  Restricted - Financial or Contains Personal Data file, and no alias points
-  at the stakeholder contacts. `RELATIVE_PERIODS` ("last year" = FY26)
-  is tied to the synthetic pack's fiscal year: change it with the pack.
+  shorthand a test question needs.
+- **Key terms never turn an empty search into a full one**
+  (`_nothing_to_read`; asked by `key_terms` and by `search_files(...,
+  question=)`). A question with a subject of its own (`_own_subject_words`)
+  is searched as typed first (`_ranked`); when that finds nothing a turn
+  could read, the key-term search returns nothing and the query leaves the
+  shorthand as typed. Without this the files' words for shorthand outvote a
+  subject no file covers ("where are we on the rumoured acquisition?" must
+  find nothing; `SHORTHAND_GAPS` and the `PLAIN` property check in
+  tests/test_client_workspace.py). Never judge a subject word by the files'
+  vocabulary: a word the files lack is no proof of a gap, and a document
+  word ("sale") is no proof the files cover it. `_FILLER`, `_IDIOMS` and
+  `_RESULTS_WORDS` only decide whether a question has a subject; every word
+  added to `_FILLER` lets shorthand run beside it, so add chat words only,
+  never a word that could name an event.
+  The files' words rank a file and never count as a `title_match`: only the
+  question's own words open a Restricted - Financial or Contains Personal
+  Data file, and no alias points at the stakeholder contacts.
+  `RELATIVE_PERIODS` ("last year" = FY26) is tied to the synthetic pack's
+  fiscal year: change it with the pack.
 - **A field listing in place of JSON is recovered** (since 4.38.0,
   `RecommendationEngine._field_listing`, docs/client-value-theme.md): when the
   local model answers `reply: ...` / `severity: ...` / `confidence: ...` with

@@ -113,7 +113,7 @@ DEFAULT_PLAN = RetrievalPlan(files=1)
 #: the FY27 budget?" opens the budget, "how did margin change?" does not. Keeps
 #: restricted figures and stakeholder contact details out of answers that did
 #: not ask for them; the Demo Controls force them through FORCED_FILE_HOOKS.
-ASKED_FOR_ONLY_LABELS = ("Restricted - Financial", "Contains Personal Data")
+ASKED_FOR_ONLY_LABELS = sp.ASKED_FOR_ONLY_LABELS
 
 #: Hooks that name files a turn must read whatever the search found (the
 #: Demo Controls that force a finance file, 4.34.0 part two). Each is called
@@ -284,7 +284,8 @@ class _Turn:
 
         hits: List[Dict[str, Any]] = []
         for site in sites:
-            query = sp.key_terms(self.query, [site], pack_dir=self.pack, client_name=self.client_name(site))
+            query = sp.key_terms(self.query, [site], pack_dir=self.pack, client_name=self.client_name(site),
+                                 profile=self.profile)
             result = self.call(sp.SEARCH_FILES, lambda s=site, q=query: sp.search_files(
                 q, [s], pack_dir=self.pack, profile=self.profile, question=self.query), site=site,
                 arguments={"query": query, "sites": [site]})
