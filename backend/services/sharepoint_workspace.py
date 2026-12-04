@@ -189,7 +189,7 @@ theirs them then there these they this those through to too under until up upon 
 whats when where which while who whom whose why will with within without would yes yet you your yours
 tell show find look give let lets help want know see say says said make thing things something anyone
 client clients company group file files document documents doc docs sharepoint site sites folder workspace
-latest last recent new current today tomorrow yesterday week month year years please thanks thank
+latest last recent new newest current today tomorrow yesterday week month year years please thanks thank
 summarise summarize summary summaries brief briefing prepare preparing prep draft write update recap
 compare comparison versus vs analyse analyze analysis explain detail details info information
 take took taken did done happen happened happening rumour rumoured rumor rumored hear heard
@@ -308,9 +308,15 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     own names and stop words never count. A file scoring under
     ``profile.min_score``, or matching fewer than a third of the query's
     terms, is not a hit, so a question the files do not cover
-    returns nothing (``result_count`` 0). Ties go to the newer file. Metadata
-    only: a search returns no content. ``title_match`` says a query term is in
-    the file's title or name (the question asks for that file)."""
+    returns nothing (``result_count`` 0). Ties go to the newer file. One
+    exception to the floor: a question that asks for the latest of something
+    gets the newest issue of a series (``_series``) it asks for by name ahead
+    of an older one, unless it names any older issue. That newest issue takes
+    the older issue's score when its own is lower, and is a hit whenever the
+    older issue is, so its ``matched_terms`` can be fewer than a third of the
+    query's terms.
+    Metadata only: a search returns no content. ``title_match`` says a query
+    term is in the file's title or name (the question asks for that file)."""
     arguments = {"query": str(query or ""), "sites": list(allowed_sites(pack_dir, sites))}
     files = list(_files_of(pack_dir, sites).values())
     qterms = query_terms(query, pack_dir)
@@ -325,11 +331,52 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     # query's terms, so one common word cannot carry a question the files do
     # not cover.
     need = max(1, math.ceil(len(qterms) / 3))
-    scored = []
+    rows = []
     for f, d in docs:
         score, matched = _score(d, qterms, idf)
-        if score >= profile.min_score and len(matched) >= need:
-            scored.append((score, str(f.get("modified") or ""), f, matched, bool(set(matched) & d.title)))
+        rows.append({"score": score, "matched": matched, "file": f, "doc": d,
+                     "hit": score >= profile.min_score and len(matched) >= need})
+    # A question that asks for the latest of something gets the newest issue
+    # of a series first. Without this, a status report that an incidental word
+    # ranks above its successor gives a consultant last fortnight's status. So
+    # the newest issue scores at least what an older issue scores, and is a hit
+    # when the older one is; the older issue keeps its own score, and the tie
+    # rule puts the newest first. Only for a series the question asks for by
+    # name: a matched word, not a number, that only files of that name have in
+    # their titles ("status report"; not the programme's name, which other
+    # files carry too). And not when the question names an older issue of the series,
+    # whether or not that issue is a hit: by a matched title word, not a
+    # number, that the newest issue's title lacks, or by a number of the older
+    # issue's name or title that the newest's lack, said as an issue number
+    # (``_issue_numbers``). A date, a count or a percentage in the question
+    # names no issue. A question with no such word ranks as before.
+    words = _WORD_RE.findall(str(query or "").lower())
+    if _NEWEST_WORDS & set(words):
+        newest: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        owners: Dict[str, set] = {}
+        for row in rows:
+            key = _series(row["file"])
+            if key not in newest or _modified(row) > _modified(newest[key]):
+                newest[key] = row
+            for term in row["doc"].title:
+                owners.setdefault(term, set()).add(key[2])
+        names_older, lifts = set(), []
+        for row in rows:
+            key = _series(row["file"])
+            top = newest[key]
+            if row is top:
+                continue
+            in_title = set(row["matched"]) & row["doc"].title
+            if ({t for t in in_title if not t.isdigit()} - top["doc"].title
+                    or _issue_numbers(words, row) - _numbers(_names(top))):
+                names_older.add(key)
+            elif row["hit"] and any(owners[t] == {key[2]} for t in in_title if not t.isdigit()):
+                lifts.append((key, top, row["score"]))
+        for key, top, score in lifts:
+            if key not in names_older:
+                top["score"], top["hit"] = max(top["score"], score), True
+    scored = [(r["score"], _modified(r), r["file"], r["matched"], bool(set(r["matched"]) & r["doc"].title))
+              for r in rows if r["hit"]]
     scored.sort(key=lambda x: (-x[0], _neg(x[1]), x[2]["file_id"]))
     result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched, "title_match": title_match}
                    for score, _m, f, matched, title_match in scored[: max(0, profile.search_top_k)]]
@@ -340,6 +387,74 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
 def _neg(stamp: str) -> Tuple[int, ...]:
     """Sort key that puts a later ISO time first."""
     return tuple(-ord(c) for c in stamp)
+
+
+def _modified(row: Dict[str, Any]) -> str:
+    return str(row["file"].get("modified") or "")
+
+
+#: The words that ask for the newest issue of a series. Stop words all: none
+#: counts as a match.
+_NEWEST_WORDS = frozenset({"latest", "last", "newest", "recent", "current"})
+
+
+def _file_name(row: Dict[str, Any]) -> str:
+    return str(row["file"].get("file_name") or "").lower()
+
+
+#: A number that stands on its own in a file name: an issue number or a part of
+#: a date. A number written onto letters ("FY26", "Q3", "3Q26") is part of the
+#: name.
+_NUMBER_RE = re.compile(r"(?<![a-z0-9])\d+(?![a-z0-9])")
+
+
+def _numbers(names: str) -> frozenset:
+    """The numbers that stand on their own in lower-cased ``names``."""
+    return frozenset(int(n) for n in _NUMBER_RE.findall(names))
+
+
+def _names(row: Dict[str, Any]) -> str:
+    """A file's title and its file name, lower-cased, the title first."""
+    return f"{str(row['file'].get('title') or '').lower()}\n{_file_name(row)}"
+
+
+#: Words that may stand between a series' name and an issue number: "report
+#: no. 11", "report number 11", "flash, issue 11".
+_ISSUE_WORDS = frozenset({"no", "number", "numbered", "issue"})
+
+
+def _issue_numbers(words: Sequence[str], row: Dict[str, Any]) -> frozenset:
+    """The numbers of a file's name and title that a question's ``words`` say
+    as an issue number, the way the name and the title say them: after the
+    word that stands before a number there ("status report 11"), with nothing
+    between but "no", "number", "numbered" or "issue" ("report no. 11") or
+    another such number ("steering notes 2026-10-08"). A number anywhere else
+    is a date, a count, a percentage or another list's number ("on 11
+    December", "the top 11 risks", "an 11% margin", "risk number 11") and
+    names no issue."""
+    own = _numbers(_names(row))
+    lead = set()
+    for text in _names(row).split("\n"):
+        named = _WORD_RE.findall(text)
+        lead |= {_stem(a) for a, b in zip(named, named[1:]) if b.isdigit()}
+    said, open_ = set(), False
+    for word in words:
+        if not word.isdigit():
+            open_ = _stem(word) in lead or (open_ and word in _ISSUE_WORDS)
+        elif open_ and int(word) in own:
+            said.add(int(word))
+    return frozenset(said)
+
+
+def _series(f: Dict[str, Any]) -> Tuple[str, str, str]:
+    """The series a file is one issue of: its site, its library and its file
+    name with every number that stands on its own taken out. "Status Report
+    11.docx" and "Status Report 12.docx" are one series. "Accounts FY26.xlsx"
+    and "Accounts FY27.xlsx" are not: a question about last year's accounts
+    means the older file. A file whose name no other file shares this way is
+    a series of one."""
+    return (str(f.get("client") or ""), str(f.get("library") or ""),
+            _NUMBER_RE.sub("#", str(f.get("file_name") or "").lower()))
 
 
 def _passages(f: Dict[str, Any]) -> List[Dict[str, str]]:

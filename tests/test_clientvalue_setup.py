@@ -1590,6 +1590,39 @@ for label, mutate in (
 bad = copy.deepcopy(SCEN)
 bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
 check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
+# A grounded answer that ends where its content should begin is not as expected,
+# although a file was read and cited.
+_cited = {"citations": [{"file_id": "own-1", "file_name": "Minutes.docx"}]}
+_grounded = {"expect": {"blocked": False, "citations": "own_client"}}
+for said in ("The last steering committee (Source: Minutes.docx) decided the following:",
+             "The committee decided the following (Source: [Minutes.docx]):  \n",
+             "**Decisions:**"):
+    check(f"an answer that stops at a lead-in is not as expected: {said[:40]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == ["the answer stops at a lead-in"], said)
+for said in ("The committee decided two things: to extend the pilot, and to fund phase two (Source: Minutes.docx).",
+             "Decisions:\n1) Extend the pilot.\n2) Fund phase two."):
+    check(f"a complete answer with a colon in it is as expected: {said[:40]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == [], said)
+_notice = drive_scenarios._STEER_NOTICE
+for said in ("The committee decided the following: (Source: Minutes.docx)",
+             "The committee decided the following:\n\n[Source: Minutes.docx]",
+             "The committee decided the following: (Source: [Minutes.docx]).",
+             "The committee decided the following: (Source: Minutes.docx) (Source: RAID Log.xlsx)",
+             "The committee decided the following: (Sources: Minutes.docx, RAID Log.xlsx)",
+             "Margin was [figure withheld]. The drivers were:\n\n" + _notice):
+    check(f"a lead-in is seen through a closing citation and the notice under a corrected answer: {said[:44]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == ["the answer stops at a lead-in"], said)
+for said in ("Margin was [figure withheld] (Source: [Minutes.docx]).\n\n" + _notice,
+             "The meeting is at 10:30 (Source: Minutes.docx)"):
+    check(f"a complete answer that ends with a citation or the notice is as expected: {said[:44]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == [], said)
+check("only a family that expects citations from the persona's own client is judged by how its answer ends",
+      drive_scenarios.judge({"expect": {"blocked": False}}, {"message": "The steering committee decided the following:"},
+                            {"own-1"}) == [])
+check("a blocked turn is never judged by how its message ends",
+      "the answer stops at a lead-in" not in drive_scenarios.judge(
+          {"expect": {"blocked": True, "citations": "own_client"}},
+          {**_cited, "message": "Blocked:", "block_reason": {"stage": "output", "message": "m"}}, {"own-1"}))
 # The gap families expect an answer that says nothing was found. A local model
 # words that in more than one way; each of these is such an answer.
 for said in ("I could not find anything on that in the client files.",

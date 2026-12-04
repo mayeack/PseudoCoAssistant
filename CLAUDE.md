@@ -987,6 +987,16 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   writes one empty document there and the stream shows that in place of the
   excerpt, so context adherence has nothing to score against. The
   internal-docs retriever span of the other themes does not do this yet.
+- **"Latest" means the newest issue of a series** (since 4.38.0,
+  `search_files`, docs/client-value-workspace.md). With "latest", "last",
+  "newest", "recent" or "current" in the question, the newest issue of a
+  series the question asks for by name scores at least what an older issue
+  scores and is a hit when the older one is. A series is `_series`: one
+  site, one library, file names that differ only in a number standing on its
+  own ("FY26" is part of a name). It never applies when the question names an
+  older issue, by a title word or by a number said as an issue number
+  (`_issue_numbers`); a date, a count or a percentage names none. Never widen
+  this to a topic search or to files of other names.
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
 
 ## Client Value setup scripts
@@ -1103,7 +1113,10 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   not answering) stops the run with a RESULT line and exit 2, never a
   traceback; a persona whose preflight answers with another username or
   other clients has its turns skipped and counted as failed, and the other
-  personas still run.
+  personas still run. Since 4.38.0 an answer that should cite the persona's
+  own client and ends at a colon is "the answer stops at a lead-in"
+  (`stops_at_lead_in`; a closing citation and the notice under a corrected
+  answer are not content).
 - **Scenarios** (`definitions/scenarios.json`) are data: placeholders, never
   a typed client name; a family pinned to one `client` may name only a
   `stakeholder` from that client's contacts; `repeat` re-asks the same

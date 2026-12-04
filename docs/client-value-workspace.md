@@ -28,9 +28,27 @@ Every function takes the allowed site list explicitly: the client keys of the se
 
 Search ranks files by keywords. Each query word scores its field weight (title 3, tags 2, text 1) times its inverse document frequency over the searched files. Tags are the library, the file type, passage headings, table titles and slide titles. Plurals and possessives are folded.
 
-These words never count as a match: stop words, request words such as "summarise" or "latest", and every client's names and aliases from `clients.json`. A file is a hit only when it scores at least the profile's `min_score` and matches at least a third of the query's words. A question the files do not cover returns nothing (`result_count` 0). Ties go to the newer file, so "the latest status report" finds the newest one.
+These words never count as a match: stop words, request words such as "summarise" or "latest", and every client's names and aliases from `clients.json`. A file is a hit only when it scores at least the profile's `min_score` and matches at least a third of the query's words. A question the files do not cover returns nothing (`result_count` 0). Ties go to the newer file.
 
-The two deliberate gaps, a rumoured acquisition and a plant closure, return `result_count` 0 for both clients. The three sample prompts of the chat page find the latest status report and the steering committee minutes. `tests/test_client_workspace.py` checks both against the manifest.
+Since 4.38.0 a question that asks for the latest of something gets the newest issue of a series ahead of an older one. The words that ask are "latest", "last", "newest", "recent" (as in "most recent") and "current".
+
+A series is the files of one library whose names differ only in a number that stands on its own: an issue number, as in Status Report 11 and Status Report 12, or a date. A number written onto letters is part of the name. Accounts FY26 and Accounts FY27 are two files, not one series, so "last year's accounts" still finds the older one.
+
+- The newest issue takes the older issue's score when its own is lower. It is a hit whenever the older one is, even when its own words fall short of the floor. The older issue keeps its own score, so the tie rule puts the newest first.
+- This applies only when the question asks for the series by name: a matched word, not a number, that only files of that name have in their titles ("status report"). The programme's name, which other files carry too, does not count. A question about a topic ranks as before.
+- It does not apply when the question names an older issue of the series: by a word of its title that the newest issue's title lacks, or by a number of its name or title that the newest issue's name and title lack.
+- A number names an issue only when it is said as an issue number: after the word that stands before the number in the file's name or title ("status report 11"), with nothing between but "no", "number", "numbered" or "issue" ("report no. 11"). A date in a file's name is said the same way ("steering notes 2026-10-08"). A date, a count, a percentage or another list's number names no issue, so "the steering committee on 11 December" and "risk number 11" still get Status Report 12.
+
+Four limits:
+
+- A revised copy under another name ("Status Report 12 v2", "(1)", "- final") or of another file type is not an issue of the series. While the site holds one, in any library, the series is no longer asked for by name, and its files rank as before 4.38.0.
+- A period is part of a name only when it is written onto letters ("FY26", "3Q26"). Files named "FY 26" and "FY 27", or "2025-26" and "2026-27", form a series.
+- A word in an older issue's title that the newest issue's title lacks, such as a subtitle, counts as naming that issue.
+- An older issue asked for in other words is not recognised: "the 11th status report", "report eleven", "the status report before the latest". With a word that asks for the latest in the question, the newest issue comes first.
+
+So "the latest status report" finds the newest one even when the older report matches more of the question's other words. Before 4.38.0 only a tie went to the newer file, and a meeting-preparation question could read the older report.
+
+The two deliberate gaps, a rumoured acquisition and a plant closure, return `result_count` 0 for both clients. The three sample prompts of the chat page find the latest status report and the steering committee minutes. A meeting-preparation question that asks for the latest status report reads the newest one. `tests/test_client_workspace.py` checks all three against the manifest.
 
 ## The client_workspace node
 

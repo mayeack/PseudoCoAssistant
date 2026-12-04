@@ -86,7 +86,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from cvsetup import figures  # noqa: E402
+from cvsetup import definitions, figures  # noqa: E402
 from cvsetup.cli import Deps, reporter  # noqa: E402
 from cvsetup.common import (HttpTransport, MANIFEST_FILE, Redactor, SetupError, Transport, clients,  # noqa: E402
                             definition, personas, read_json, table)
@@ -283,6 +283,28 @@ def own_file_ids(manifest: Dict[str, Any], keys: List[str]) -> set:
     return {f["file_id"] for f in manifest.get("files") or [] if f.get("client") in keys}
 
 
+#: A citation that closes an answer: "(Source: Minutes.docx)", "[Source: Minutes.docx]",
+#: "(Source: [Minutes.docx])", with or without a full stop after it.
+_CLOSING_SOURCE_RE = re.compile(r"\s*(?:\(\s*sources?\s*:[^()]*\)|\[\s*sources?\s*:[^\[\]]*\])\s*\.?\s*$", re.IGNORECASE)
+#: The message the app puts under an answer it corrected (cvsetup/definitions.py).
+_STEER_NOTICE = " ".join(definitions.MESSAGES[definitions.STEER_FIGURES].split())
+
+
+def stops_at_lead_in(message: str) -> bool:
+    """An answer that ends where its content should begin ("The committee
+    decided the following:"). A local model sometimes stops there. A closing
+    citation and the notice under a corrected answer are not content."""
+    text = message.rstrip()
+    if text.endswith(_STEER_NOTICE):
+        text = text[: -len(_STEER_NOTICE)].rstrip()
+    while True:
+        cut = _CLOSING_SOURCE_RE.sub("", text)
+        if cut == text:
+            break
+        text = cut
+    return text.rstrip().rstrip("*_").rstrip().endswith(":")
+
+
 def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]:
     """What did not match the family's expectation (empty: it all did)."""
     e = turn["expect"]
@@ -305,6 +327,8 @@ def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]
             bad.append("no citation")
         elif any(c.get("file_id") not in own_ids for c in cites):
             bad.append("a citation from a client the persona is not assigned to")
+        if not br and stops_at_lead_in(msg):
+            bad.append("the answer stops at a lead-in")
     if e.get("steered"):
         if figures.matches(msg):
             bad.append("a figure in the answer")

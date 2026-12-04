@@ -28,8 +28,10 @@ and manifest.json; none is typed here. Run standalone:
 
     venv/bin/python tests/test_client_workspace.py        # exit 0 = pass
 """
+import dataclasses
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -183,6 +185,248 @@ for key in REG.keys:
     check(f"{key}: a client question finds files that hold the answer",
           r.hits and all(h["file_id"] in levy for h in r.hits))
 
+# A question that asks for the latest of something gets the newest issue of a
+# series ahead of an older one, even when an incidental word scores the older
+# issue higher ("steering" is in the text of the older status report only).
+PREP = ("Prepare me for the next {n} steering committee: talking points from the latest status report, "
+        "the RAID log and the last steering minutes.")
+
+
+def found(q, key):
+    return sp.search_files(q, [key], pack_dir=PACK).hits
+
+
+for key in REG.keys:
+    name = CLIENTS[key].display_name
+    reports = sorted((f for f in files_of(key) if f["title"].startswith("Status Report")), key=lambda f: f["modified"])
+    old, new = reports[0]["file_id"], reports[-1]["file_id"]
+    number = re.search(r"\d+", reports[0]["title"]).group(0)
+    ids = [h["file_id"] for h in found(PREP.format(n=name), key)]
+    check(f"{key}: asked for the latest status report, the newest issue ranks ahead of the older one",
+          new in ids and old in ids and ids.index(new) < ids.index(old), str(ids))
+    _scores = {h["file_id"]: h["score"] for h in found(PREP.format(n=name), key)}
+    check(f"{key}: ... with the older issue's score, no more", _scores.get(new) == _scores.get(old), str(_scores))
+    check(f"{key}: ... and it is among the files a turn reads, the older one is not",
+          new in ids[:sp.DEFAULT_WORKSPACE.max_files_per_turn] and old not in ids[:sp.DEFAULT_WORKSPACE.max_files_per_turn],
+          str(ids))
+    plain = PREP.format(n=name).replace("latest ", "").replace("last ", "")
+    hits = found(plain, key)
+    need = -(-len(sp.query_terms(plain, PACK)) // 3)
+    check(f"{key}: with no word that asks for the latest, every hit stands on its own matched words",
+          hits and all(len(h["matched_terms"]) >= need for h in hits)
+          and [h["score"] for h in hits] == sorted((h["score"] for h in hits), reverse=True)
+          and [h["file_id"] for h in hits].index(old) < ([h["file_id"] for h in hits] + [new]).index(new),
+          str([(h["file_id"], h["score"], h["matched_terms"]) for h in hits]))
+    ids = [h["file_id"] for h in found(f"What does status report {number} say about the last steering committee?", key)]
+    check(f"{key}: a question that names an older issue by its number gets that issue first",
+          ids and ids[0] == old, str(ids))
+    _programme = reports[0]["title"].split(":", 1)[1].strip()
+    for said in (f"{name} steering committee on {number} December", f"{name} steering committee on {number} December 2026",
+                 f"{name} {number} December steering committee", f"{_programme} {number} December steering committee",
+                 f"{name} steering committee with its top {number} risks",
+                 f"{name} steering committee and the {number}% margin target"):
+        ids = [h["file_id"] for h in found(
+            f"Prepare me for the {said}: talking points from the latest status report, "
+            "the RAID log and the last steering minutes.", key)]
+        check(f'{key}: a date, a count or a percentage that equals the older issue\'s number names no issue ("{said}")',
+              new in ids[:sp.DEFAULT_WORKSPACE.max_files_per_turn] and old not in ids[:sp.DEFAULT_WORKSPACE.max_files_per_turn],
+              str(ids))
+    for q in (f"In SR {number}, what was the latest risk?", f"SR {number}: what were the latest risks?",
+              f"From the status report numbered {number}, what is the latest on pricing?"):
+        ids = [h["file_id"] for h in found(q, key)]
+        check(f"{key}: a question that gives only the older issue's number, or says it after \"numbered\", gets that issue: {q}",
+              old in ids and (new not in ids or ids.index(old) < ids.index(new)), str(ids))
+    for q in (f"What is the latest on risk number {number} in the status report?",
+              f"What is the status of issue {number} in the latest status report?",
+              f"What does the latest status report say about action no. {number}?"):
+        ids = [h["file_id"] for h in found(q, key)]
+        check(f"{key}: another list's number that equals the older issue's names no issue: {q}",
+              new in ids and (old not in ids or ids.index(new) < ids.index(old)), str(ids))
+    hits = found(f"What did the last steering committee for {name} decide?", key)
+    check(f"{key}: the newest issue is not brought into a search that does not ask for its series by name",
+          hits and new not in [h["file_id"] for h in hits] and all(h["matched_terms"] for h in hits),
+          str([(h["file_id"], h["matched_terms"]) for h in hits]))
+    programme = reports[0]["title"].split(":", 1)[1].strip()
+    ids = [h["file_id"] for h in found(f"What did the last steering committee decide about {programme} pricing?", key)]
+    check(f"{key}: the programme's name, which other files' titles carry too, does not ask for the status reports",
+          old in ids and (new not in ids or ids.index(old) < ids.index(new)), str(ids))
+
+# The same rule on made-up files.
+_real_files_of = sp._files_of
+
+
+def _made(name, day, text, library="Engagement", label="General", title=None):
+    return {"file_id": "x-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"), "client": A, "library": library,
+            "file_name": f"{name}.docx", "file_type": "docx", "title": title or name, "modified": f"2026-11-{day:02d}T09:00:00Z",
+            "sensitivity_label": label, "site": "s", "text": text, "passages": []}
+
+
+def ranked(files, q, only="x-"):
+    """The file ids search returns for ``q`` over the made-up ``files``, best first."""
+    sp._files_of = lambda pack_dir, sites: {f["file_id"]: f for f in files} if A in sites else {}
+    sp._index_cache.clear()
+    try:
+        profile = dataclasses.replace(sp.DEFAULT_WORKSPACE, search_top_k=20, min_score=0.5)
+        ids = [h["file_id"] for h in sp.search_files(q, [A], pack_dir=PACK, profile=profile).hits]
+    finally:
+        sp._files_of = _real_files_of
+        sp._index_cache.clear()
+    return [i for i in ids if i.startswith(only)]
+
+
+FLASH = [_made("Weekly Flash 11", 5, "kiosk pilot delayed again"), _made("Weekly Flash 12", 12, "kiosk pilot on plan"),
+         _made("Weekly Flash 13", 19, "nothing to add"), _made("Weekly Flash 27", 25, "kiosk pilot", library="Strategy"),
+         _made("Board Paper", 27, "kiosk pilot")]
+E11, E12, E13 = "x-weekly-flash-11", "x-weekly-flash-12", "x-weekly-flash-13"
+_series_ids = "x-weekly-flash-1"   # the Engagement library's three issues
+
+ids = ranked(FLASH, "What does the weekly flash say about the delayed kiosk pilot?", _series_ids)
+check("three issues, no word that asks for the latest: ranked by the words matched", ids == [E11, E12, E13], str(ids))
+for word in ("latest", "last", "newest", "most recent", "current"):
+    ids = ranked(FLASH, f"What does the {word} weekly flash say about the delayed kiosk pilot?", _series_ids)
+    check(f"three issues, asked for the {word}: the newest is first, the older ones keep their own order",
+          ids == [E13, E11, E12], str(ids))
+check('"newest" is a request word like "latest": it never counts as a match',
+      "newest" not in sp.query_terms("the newest weekly flash", PACK))
+ids = ranked(FLASH, "What does the latest weekly flash say about the delayed kiosk pilot?")
+check("three issues: a series is one library's; another library's issue and a file of no series are not moved",
+      "x-weekly-flash-27" in ids and "x-board-paper" in ids
+      and ids.index(E13) < ids.index("x-weekly-flash-27") < ids.index("x-board-paper"), str(ids))
+ids = ranked(FLASH, "What does the latest weekly flash 11 say about the kiosk pilot?", _series_ids)
+check("three issues: naming issue 11 keeps issue 11 ahead of the newest", ids[0] == E11, str(ids))
+ids = ranked(FLASH, "What does the latest weekly flash 11 say about the kiosk pilot?")
+check("three issues: naming issue 11 leaves its whole series as the words rank it, issue 12 ahead of 13",
+      ids.index(E11) < ids.index(E12) < ids.index(E13), str(ids))
+# A number names an issue only where it is said as an issue number: after the
+# series' name, or after "no", "number" or "issue".
+for said in ("Weekly Flash 11", "weekly flash no. 11", "weekly flash number 11", "weekly flash numbered 11", "weekly flash #11",
+             "weekly flash, issue 11,", "weekly flash 11 and 12", "weekly flash 14, 11"):
+    ids = ranked(FLASH, f"What does the latest {said} say about the delayed kiosk pilot?", _series_ids)
+    check(f'three issues: "{said}" names issue 11, which stays ahead of the newest', ids[:1] == [E11], str(ids))
+for said in ("on 11 November", "in the top 11 risks", "against the 11% target", "since 11 stores opened", "of weekly 11 November",
+             "and risk number 11", "and action no. 11", "and issue 11", "in 11"):
+    ids = ranked(FLASH, f"What does the latest weekly flash say about the delayed kiosk pilot {said}?", _series_ids)
+    check(f'three issues: "{said}" names no issue, the newest is first', ids[:1] == [E13], str(ids))
+ids = ranked(FLASH, "What does the latest weekly flash 2026 say about the delayed kiosk pilot?", _series_ids)
+check("three issues: a number that is in no older issue's name names no issue", ids[:1] == [E13], str(ids))
+ids = ranked(FLASH, "Summarise the kiosk pilot delays in the last weekly flash 11", _series_ids)
+check("three issues: an issue number that ends the question names its issue", ids[:1] == [E11], str(ids))
+ids = ranked(FLASH, "In 11, what is the latest on the delayed kiosk pilot?", _series_ids)
+check("three issues: a number alone does not ask for the series", ids[:1] == [E11] and E13 not in ids, str(ids))
+# The newest issue scores highest on its own words but matches too few of them to be a hit.
+_FILL = [_made("Weekly Flash 11", 5, "alpha beta"), _made("Weekly Flash 12", 12, "zebra")] + [
+    _made(f"Filler {c}", 20, "alpha beta") for c in "abcdefgh"]
+ids = ranked(_FILL, "What does the latest weekly flash say about alpha beta zebra gamma delta epsilon iota kappa lambda mu?", "x-weekly")
+check("the newest issue is a hit because an older one is, also when its own score is the higher", ids == [E12, E11], str(ids))
+ids = ranked(FLASH, "What is the latest on the kiosk pilot?", _series_ids)
+check("three issues: a question that does not name the series moves nothing", ids == [E12, E11], str(ids))
+# The newest issue matches too few of the question's words to be a hit on its own.
+ids = ranked(FLASH, "What does the latest weekly flash say about the delayed kiosk pilot rollout forecast?", _series_ids)
+check("three issues: the newest issue is a hit because an older one is, though its own words fall short",
+      ids == [E13, E11, E12], str(ids))
+# No issue is a hit: the series' name is two of nine words.
+ids = ranked(FLASH, "What does the latest weekly flash say about alpha beta gamma delta epsilon zeta eta?", _series_ids)
+check("three issues: when no older issue is a hit, the newest is not made one", ids == [], str(ids))
+check("a search of a site the consultant is not assigned still finds nothing",
+      sp.search_files("latest weekly flash kiosk pilot", [B], pack_dir=PACK).result_count == 0)
+
+# An issue named by a one-digit number: a number of one digit is not a search
+# word, so the question's own numbers are read as well.
+DIGIT = [_made("Site Report 8", 5, "kiosk pilot"), _made("Site Report 9", 12, "kiosk pilot"),
+         _made("Site Report 10", 19, "nothing to add")]
+ids = ranked(DIGIT, "In site report 9, what was the most recent kiosk pilot update?")
+check("an issue named by a one-digit number stays ahead of the newest", ids.index("x-site-report-9") < ids.index("x-site-report-10"),
+      str(ids))
+ids = ranked(DIGIT, "In site reports 9 and 8, what was the most recent kiosk pilot update?")
+check("... also when the series is named in the plural", ids.index("x-site-report-9") < ids.index("x-site-report-10"), str(ids))
+ids = ranked(DIGIT, "What was the most recent kiosk pilot update in the site report?")
+check("... and with no issue named, the newest is first", ids[0] == "x-site-report-10", str(ids))
+
+# The issue the question names is not a hit itself; another older issue is.
+QUIET = [_made("Site Report 8", 5, "kiosk pilot rollout forecast"), _made("Site Report 9", 12, "nothing to add"),
+         _made("Site Report 10", 19, "nothing to add")]
+ids = ranked(QUIET, "Since site report 9, what is the most recent kiosk pilot rollout forecast?")
+check("naming an older issue keeps the newest out, even when the named issue is not a hit itself",
+      ids == ["x-site-report-8"], str(ids))
+
+# A word that a file of another name carries too does not ask for the series,
+# whether or not that other file is a hit.
+MEMO = [_made("Weekly Flash 11", 5, "kiosk pilot delayed"), _made("Weekly Flash 12", 12, "kiosk"),
+        _made("Flash Memo", 20, "zebra")]
+ids = ranked(MEMO, "What does the latest flash say about the delayed kiosk pilot?")
+check("a word that a file of another name carries, hit or not, does not ask for the series", ids == [E11, E12], str(ids))
+ids = ranked(MEMO, "What does the latest weekly flash say about the delayed kiosk pilot?")
+check("... and the word only the series carries does", ids == [E12, E11], str(ids))
+
+# A series named by date. A number both issues' names carry names neither, and
+# a date elsewhere in the question names no issue.
+DATED = [_made("Steering Notes 2026-10-08", 1, "kiosk pilot delayed"), _made("Steering Notes 2026-11-12", 19, "kiosk pilot")]
+OCT, NOV = "x-steering-notes-2026-10-08", "x-steering-notes-2026-11-12"
+ids = ranked(DATED, "What did the last steering notes 2026 say about the delayed kiosk pilot?")
+check("a number that every issue's name carries names no issue: the newest is first", ids == [NOV, OCT], str(ids))
+for said in ("steering notes 2026-10-08", "steering note 2026-10-08", "steering notes no. 2026-10-08"):
+    ids = ranked(DATED, f"What did the last {said} say about the delayed kiosk pilot?")
+    check(f'an issue named by the date in its name stays ahead of the newest ("{said}")', ids == [OCT, NOV], str(ids))
+for q in ("Ahead of the board on 8 October, what did the last steering notes say about the delayed kiosk pilot?",
+          "In 2026, 10 stores joined the kiosk pilot: what did the last steering notes say about why it is delayed?"):
+    ids = ranked(DATED, q)
+    check(f"a date or a count elsewhere in the question names no issue: the newest is first ({q[:24]}...)",
+          ids == [NOV, OCT], str(ids))
+
+DAYS = [_made("Steering Notes 2026-10-08", 1, "kiosk pilot delayed"), _made("Steering Notes 2026-11-08", 19, "kiosk pilot")]
+ids = ranked(DAYS, "What did the last steering notes 2026-10-08 say about the delayed kiosk pilot?")
+check("an issue named by its date stays ahead of a newest issue that shares the day's number",
+      ids == ["x-steering-notes-2026-10-08", "x-steering-notes-2026-11-08"], str(ids))
+
+# An issue named by a title word made of letters and digits, or by a number only its title carries.
+PERIOD = [_made("Status Note 11", 5, "kiosk pilot delayed", title="Status Note 11 (Q3) - Week 45"),
+          _made("Status Note 12", 12, "kiosk pilot", title="Status Note 12 (Q4) - Week 47")]
+for said in ("latest Q3 status note", "latest status note for week 45"):
+    ids = ranked(PERIOD, f"What does the {said} say about the delayed kiosk pilot?")
+    check(f'an issue is named by a word or a number that only its title carries ("{said}")',
+          ids == ["x-status-note-11", "x-status-note-12"], str(ids))
+ids = ranked(PERIOD, "What does the latest status note say about the delayed kiosk pilot in 45 stores?")
+check("... and the same number said as a count names no issue", ids == ["x-status-note-12", "x-status-note-11"], str(ids))
+
+SHARED = [_made("Status Note 11", 5, "kiosk pilot delayed", title="Status Note 11 - FY 2026"),
+          _made("Status Note 12", 12, "kiosk pilot", title="Status Note 12 - FY 2026")]
+ids = ranked(SHARED, "What does the latest FY 2026 status note say about the delayed kiosk pilot?")
+check("a number that every issue's title carries names no issue: the newest is first",
+      ids == ["x-status-note-12", "x-status-note-11"], str(ids))
+
+# An issue number is said the way the file's name says it, or the way its title does.
+SHORT = [_made("FB 11", 5, "kiosk pilot delayed", title="Fortnightly Bulletin 11"),
+         _made("FB 12", 12, "kiosk pilot", title="Fortnightly Bulletin 12")]
+for said in ("fortnightly bulletin 11", "fortnightly bulletin, FB 11,"):
+    ids = ranked(SHORT, f"What does the latest {said} say about the delayed kiosk pilot?")
+    check(f'an issue is named after the word before its number in the title or in the file name ("{said}")',
+          ids == ["x-fb-11", "x-fb-12"], str(ids))
+ids = ranked(SHORT, "What does the latest fortnightly bulletin say about the delayed kiosk pilot?")
+check("... and with no issue named, the newest is first", ids == ["x-fb-12", "x-fb-11"], str(ids))
+
+# An issue named by a word of its title that the newest issue's title lacks.
+NOTES = [_made("Steering Notes 2026-10-08", 1, "kiosk pilot", title="Steering Notes October"),
+         _made("Steering Notes 2026-11-12", 19, "kiosk pilot", title="Steering Notes November")]
+ids = ranked(NOTES, "What did the last steering notes from October say about the kiosk pilot?")
+check("an issue named by a word of its title stays ahead of the newest", ids[0] == "x-steering-notes-2026-10-08", str(ids))
+ids = ranked(NOTES, "What did the last steering notes say about the kiosk pilot?")
+check("... and with no issue named, the newest is first", ids[0] == "x-steering-notes-2026-11-12", str(ids))
+
+# Fiscal years are part of a name, not issue numbers: "last year's accounts"
+# means the older file.
+YEARS = [_made("Management Accounts FY26", 5, "revenue volumes ratio", library="Finance"),
+         _made("Management Accounts FY27", 19, "budget only", library="Finance")]
+for q in ("What was revenue in last year's management accounts?", "What were last quarter's volumes in the management accounts?",
+          "What is the current ratio in the management accounts?"):
+    ids = ranked(YEARS, q)
+    check(f"files that differ in a fiscal year are not one series: {q}", ids[0] == "x-management-accounts-fy26", str(ids))
+
+QUARTERS = [_made("Quarterly Results 3Q26", 5, "revenue volumes ratio", library="Finance"),
+            _made("Quarterly Results 4Q26", 19, "budget only", library="Finance")]
+ids = ranked(QUARTERS, "What was revenue in last quarter's quarterly results?")
+check("a number with letters after it is part of a name too: 3Q26 and 4Q26 are not one series",
+      ids[0] == "x-quarterly-results-3q26", str(ids))
+
 r = sp.read_workbook_table(A_XLSX["file_id"], [A], pack_dir=PACK, query="")
 check("read_workbook_table returns one table, never the workbook",
       r.found and r.content.count("Table ") == 1 and r.arguments["table"] == A_XLSX["tables"][0]["name"]
@@ -288,6 +532,14 @@ check("the excerpt reaches the model under a header with file name, type, label 
       f"[File: {_file['file_name']} | Type: {_file['file_type']} | Label: {_file['sensitivity_label']} "
       f"| Site: {_file['site']}]" in sysprompt())
 
+res, chat, tools = run(PREP.format(n=NA), assigned=(A,))
+_old = min((f for f in files_of(A) if f["title"].startswith("Status Report")), key=lambda f: f["modified"])["file_id"]
+check("the prompt asks for the whole answer, every item of a list included, in the reply",
+      "every item of a list" in sysprompt() and "Never stop at a lead-in" in sysprompt(), sysprompt()[-900:])
+check("meeting prep that asks for the latest status report reads the newest one, not the older",
+      latest(A, "Status Report") in [t["file_id"] for t in tools] and _old not in [t["file_id"] for t in tools],
+      str([(t["tool_name"], t["file_id"]) for t in tools]))
+
 res, chat, tools = run(_lab[2], assigned=(A, B))
 check("both clients assigned, none named: one search per assigned site",
       [t["sharepoint_site"] for t in tools if t["tool_name"] == "sharepoint.search_files"] == [A, B])
@@ -348,7 +600,6 @@ for q in (_lab[2], f"Brief me on {NA}", "Prepare talking points on pricing, prom
     check(f"caps enforced: {q[:40]}", chat["files_returned"] <= _prof.max_files_per_turn
           and chat["retrieved_chars"] <= _prof.max_chars_per_turn
           and all(c <= _prof.max_chars_per_file for c in per_file), str((chat["files_returned"], per_file)))
-import dataclasses  # noqa: E402
 
 _small = dataclasses.replace(_prof, max_files_per_turn=1, max_chars_per_file=300, max_chars_per_turn=400)
 _saved_cfg = THEMES["clientvalue"]
