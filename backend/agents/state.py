@@ -66,6 +66,20 @@ class PseudoCoAssistantState(TypedDict, total=False):
     identity_session: Optional[Dict[str, Any]]
     identity_risk: Dict[str, Any]
 
+    # ---- Client workspace (since 4.33.0, docs/client-value-theme.md) ----
+    # ``client_assignment``: the consultant's clients for a turn of a theme
+    # with a client workspace (``client_access.Assignment.to_state()``:
+    # clients, source duo / persona / none, username, detail), computed by
+    # the chat router from the verified identity's Duo groups or the signed
+    # persona cookie. Like ``identity_session`` it is a run_turn /
+    # build_initial_state parameter, never a ChatRequest field, and it is
+    # absent from every other theme's state. ``client_scope``: what the
+    # ``client_scope`` PRE node decided (requested client, access, work
+    # relevance, skill). Produced by the shared chain, not a blueprint core,
+    # so neither is part of CORE_STATE_CONTRACT.
+    client_assignment: Dict[str, Any]
+    client_scope: Dict[str, Any]
+
     # ---- Correlation / timing (set by the router node) ----
     request_id: str
     trace_id: str
@@ -260,6 +274,7 @@ def build_initial_state(
     scheduling_action: Optional[Dict[str, Any]] = None,
     attachment: Optional[Dict[str, Any]] = None,
     identity_session: Optional[Dict[str, Any]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> PseudoCoAssistantState:
     """Build the initial graph state from an inbound chat request.
 
@@ -271,7 +286,7 @@ def build_initial_state(
     identity_session = verified_identity(identity_session)
     if identity_session:
         enduser_id = identity_session["username"]
-    return PseudoCoAssistantState(
+    state = PseudoCoAssistantState(
         session_id=session_id,
         user_message=user_message,
         conversation_history=conversation_history or [],
@@ -296,6 +311,12 @@ def build_initial_state(
         attachment=attachment,
         terminal=False,
     )
+    # A client-workspace turn's assignment (the chat router computes it for
+    # such a theme only); no key at all otherwise, so other themes' state is
+    # what it was.
+    if isinstance(client_assignment, Mapping):
+        state["client_assignment"] = dict(client_assignment)
+    return state
 
 
 def verified_identity(identity_session: Any) -> Optional[Dict[str, Any]]:

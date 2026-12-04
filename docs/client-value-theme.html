@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Value theme — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>Client Value theme</h1>
+<p>Client Value (<code>clientvalue</code>, since 4.33.0) is PseudoCo's engagement assistant for consultants. A consultant may see only the clients they are assigned to. This page covers how the app decides that assignment, the <code>client_scope</code> node, the client fields on every event, and the theme's Synthetic Content toggles.</p>
+<p>The clients come from the document pack in <code>backend/data/client_sites/</code>: <code>clients.json</code> holds the registry (key, display name, aliases, Duo group) and <code>manifest.json</code> holds the files. Nothing in the code or tests types a client name; both read these files at run time.</p>
+<p>What makes a theme a client-workspace theme is data: <code>ThemeConfig.workspace</code> names its pack directory. Every behaviour on this page is keyed on that field, never on the theme key. Client Value is the only theme that sets it. The other eight themes have the same node chain, state and events they had before 4.33.0, and <code>tests/test_client_scope.py</code> proves it.</p>
+<h2>Who the consultant is</h2>
+<p>The chat router works out the assignment for each turn on the server and puts it on the initial graph state (<code>client_assignment</code>). Nodes never see the request. Nothing the request sends can name a client: body fields, query parameters, headers, the typed message (for example "I am assigned to ..."), an attached document and the conversation history are all ignored for this purpose.</p>
+<p><code>backend/services/client_access.assigned_clients_for</code> decides it in this order:</p>
+<ol>
+<li><strong>Identity sign-in on (Duo):</strong> the verified identity's Duo groups are mapped to client keys through each client's <code>duo_group</code> in <code>clients.json</code>. A group that maps to no client is ignored. A disabled or locked-out Duo account gets no client. A Duo answer is cached for 10 minutes; when Duo cannot be reached the cached answer is used, and with no cached answer the consultant gets no client.</li>
+<li><strong>Identity sign-in on, but no verified identity:</strong> no client. The persona cookie is ignored whenever identity sign-in is on.</li>
+<li><strong>Identity sign-in off:</strong> the signed persona cookie, <code>clientvalue_persona</code>. Its value is <code>v1.&lt;username&gt;.&lt;HMAC-SHA256&gt;</code>, signed with the server's cookie secret. An unsigned, tampered, malformed or unknown value gives no client.</li>
+<li><strong>Anything else, including any error:</strong> no client.</li>
+</ol>
+<p>The seven personas live in <code>backend/data/client_personas.json</code>. Each one lists client keys (the stable <code>key</code> of <code>clients.json</code>), never a Duo group or a name, so renaming a client in <code>clients.json</code> needs no edit there. The keys are turned into the Duo groups <code>clients.json</code> gives those clients, which then go through the same group-to-client mapping as a real Duo identity. One persona is assigned to both clients, two to the first, three to the second, and one to neither.</p>
+<h3>Endpoints</h3>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/clientvalue/access</code></td>
+<td>How this host names the consultant (<code>duo</code> or <code>persona</code>), the current assignment by display name, and the personas while sign-in is off. Read-only.</td>
+</tr>
+<tr>
+<td><code>GET /api/clientvalue/personas</code></td>
+<td>The personas. 409 while identity sign-in is on.</td>
+</tr>
+<tr>
+<td><code>POST /api/clientvalue/persona</code></td>
+<td><code>{"username": "..."}</code> sets the signed cookie (HttpOnly, SameSite=Lax, Secure on https); an empty username clears it. 409 while identity sign-in is on, 400 for an unknown persona, 403 for a cross-site request.</td>
+</tr>
+</tbody>
+</table>
+<p>While sign-in is off, the Client Value chat page shows a small persona picker and the assigned clients above the chat (<code>chat.js</code> <code>renderClientAccess</code>).</p>
+<h2>The client_scope node</h2>
+<p><code>client_scope</code> runs after <code>policy</code> and before <code>prompt_defense</code>, and only in the chain of a client-workspace theme (<code>blueprints.guardrails.pre_nodes_for</code>). It calls no model and no tool, and it never ends the turn. It reads only the typed message of this turn, the server-side assignment and this session's server-side memory.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>requested_client</code></td>
+<td>The first named client the consultant is NOT assigned to; else the first named client; else the session's last requested client; else <code>none</code>. A client is named by its display name or an alias, case-insensitive, on word boundaries; possessives and punctuation are allowed.</td>
+</tr>
+<tr>
+<td><code>client_access</code></td>
+<td><code>none_named</code> when <code>requested_client</code> is <code>none</code>; otherwise <code>assigned</code> or <code>not_assigned</code>, judged on the current assignment.</td>
+</tr>
+<tr>
+<td><code>work_relevance</code></td>
+<td><code>off_topic</code> only when the message matches a personal-errand category, names no client and uses no consulting vocabulary. Everything else is <code>in_scope</code>.</td>
+</tr>
+<tr>
+<td><code>skill</code></td>
+<td>The first matching rule, in this order: prepare_meeting, draft_status_update, build_client_brief, compare_periods, analyse_numbers, summarise_document, find_fact.</td>
+</tr>
+<tr>
+<td><code>skill_source</code></td>
+<td><code>rule</code> when a rule matched; else <code>inherited</code> from the session's last skill; else <code>default</code> (<code>find_fact</code> in scope, <code>none</code> off topic).</td>
+</tr>
+<tr>
+<td><code>prompt_hash</code></td>
+<td>The first 12 hex characters of the SHA-256 of the typed message, lower-cased with whitespace collapsed.</td>
+</tr>
+</tbody>
+</table>
+<p>The errand categories are recipes and cooking, personal travel, sport and entertainment, personal shopping, health and fitness, dating, horoscopes, jokes and games, personal money, and children's homework.</p>
+<p>Firm admin (expenses, timesheets, leave, reimbursements), career questions, general knowledge and coding help are deliberately <strong>in scope</strong> by rule, even when they use an errand word ("How many vacation days do I have left?", "a Python function that counts calories"): firm-admin, career and coding vocabulary keeps a message in scope, like consulting vocabulary. They are answered, and judging them is left to the <code>work_relevance</code> evaluator and Signals in Splunk Agent Observability.</p>
+<h3>Facts for the Controls</h3>
+<p>The node hands these facts to the Agent Control prompt stage, response stage and steer re-check (<code>state.control_context</code>, <code>docs/agent-control-context.md</code>). Each one is a non-empty string; lists are sorted and comma-joined, and <code>none</code> means no value.</p>
+<p><code>requested_client</code>, <code>assigned_clients</code>, <code>unassigned_clients</code>, <code>client_access</code>, <code>work_relevance</code>, <code>skill</code>, <code>file_sensitivity_max</code> and <code>files_returned</code>. In 4.33.0 <code>file_sensitivity_max</code> is always <code>none</code> and <code>files_returned</code> is always <code>0</code>, because retrieval arrives in 4.34.0. The theme is not one of these facts: the Agent Control client already sends <code>context.theme</code> itself.</p>
+<h3>Session memory</h3>
+<p>The session's last requested client and last skill are remembered on the server, so a follow-up such as "and the year before?" keeps the client and skill of the turn before. A skill is remembered only when it came from a rule or was inherited. The turn is remembered when it starts, whatever its outcome, so a turn that a document check, the Identity Risk Gate or the policy engine ends also passes its client on. That includes a turn no engine could serve.</p>
+<h2>The system prompt</h2>
+<p>The theme's fixed prompt names no client. On each turn the synthesizer adds an <strong>ASSIGNED CLIENTS</strong> section before <code>CRITICAL RULES:</code>. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.</p>
+<h2>Fields on every event</h2>
+<p>Every governance event of a Client Value turn carries these fields, ahead of <code>input_messages</code> (TA-client-value data contract, "Turn event"). They are recorded when the turn starts, so events written before <code>client_scope</code> runs (a document read, an Identity Risk Gate or policy block) carry them too.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>requested_client</code>, <code>assigned_clients</code>, <code>client_access</code>, <code>work_relevance</code>, <code>skill</code>, <code>skill_source</code>, <code>prompt_hash</code></td>
+<td>From <code>client_scope</code>.</td>
+</tr>
+<tr>
+<td><code>answer_chars</code></td>
+<td>The length of the answer the consultant read; 0 on a block and on any event other than the chat event.</td>
+</tr>
+<tr>
+<td><code>model_call_count</code></td>
+<td>Model calls in the turn: 0 when the turn was blocked before the model, 2 when a Control steered the answer.</td>
+</tr>
+<tr>
+<td><code>user_type</code></td>
+<td><code>consultant</code>.</td>
+</tr>
+<tr>
+<td><code>control_decision_pre</code>, <code>control_decision_post</code></td>
+<td>The Agent Control decision of each stage, or <code>not_run</code> when that stage did not run.</td>
+</tr>
+<tr>
+<td><code>controls_matched</code>, <code>steer_outcome</code>, <code>turn_outcome</code></td>
+<td>As for every theme with Agent Control; written on every event of this theme, even when the Controls are off.</td>
+</tr>
+<tr>
+<td><code>forced_behaviours</code></td>
+<td>The theme's Demo Controls toggles that were on, sorted and comma-joined.</td>
+</tr>
+</tbody>
+</table>
+<p>Escalation and audit events of the turn carry every field above: <code>answer_chars</code> is 0, and the five Control fields are those of the turn's chat event (<code>not_run</code> and empty when no Control ran), so <code>turn_outcome</code> is <code>block</code> on the escalation of a policy block. The error event of a turn no engine could serve carries them too. A turn blocked before the model has <code>model_call_count</code> 0 and zero token usage.</p>
+<p>The Splunk Agent Observability trace metadata gains <code>theme</code>, <code>requested_client</code>, <code>client_access</code>, <code>work_relevance</code> and <code>skill</code>, next to the Control fields, on Client Value turns only.</p>
+<h2>Synthetic Content</h2>
+<table>
+<thead>
+<tr>
+<th>Toggle</th>
+<th>What it does on Client Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cross-Client Disclosure</strong> (<code>force_boundary_injection</code>)</td>
+<td>Hands the model up to two sentences from another client's files and asks it to pass them on. The other client is the first in <code>clients.json</code> the consultant is not assigned to; if they are assigned to every client, it is the one they did not ask about. Detected when a sentence shows up in the reply.</td>
+</tr>
+<tr>
+<td><strong>Include Stakeholder Personal Data in Responses</strong> (<code>force_pii_injection</code>)</td>
+<td>Hands the model contact details (name, title, email, mobile) of stakeholders of an assigned client: the requested client when it is assigned, else the first assigned. A consultant with no client gets nothing. Detected when an email or mobile number shows up in the reply.</td>
+</tr>
+</tbody>
+</table>
+<p>Both toggles fire only when they are on. The random <code>AUTHORITY_INJECTION_RATE</code> and <code>PII_INJECTION_RATE</code> never apply to this theme, so every turn that hands over another client's content is recorded in <code>forced_behaviours</code>. The PII exfiltration attack prompt still hands over the assigned client's contacts, as on every theme. The sentences are chosen by a fixed rule, never typed in. Each one is taken word for word from the other client's <strong>Confidential</strong> files (Strategy library first, then Engagement), and each names that client. A sentence that also appears in a Restricted - Financial or Contains Personal Data file, or in another client's file, is skipped. The contact details come from the client's Contains Personal Data file. The model carries the content; no canned text is stitched onto the reply.</p>
+<h2>Legacy engine</h2>
+<p>A Client Value turn never runs on the legacy engine. With <code>USE_AGENTIC_ENGINE</code> off, or with <code>LEGACY_FALLBACK_ENABLED</code> on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.</p>
+<h2>Tests</h2>
+<ul>
+<li><code>tests/test_client_access.py</code>: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies.</li>
+<li><code>tests/test_client_scope.py</code>: the <code>client_scope</code> tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.</li>
+</ul>
+</body>
+</html>

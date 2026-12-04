@@ -319,6 +319,45 @@ const THEMES = {
         primaryLight: '#ffedd5',
         primaryRing: '#fdba74',
         tailwindColor: 'orange',
+    },
+    clientvalue: {
+        key: 'clientvalue',
+        label: 'Client Value',
+        pageTitle: 'Client Value - Engagement Assistant for Consultants',
+        appTitle: 'Client Value',
+        subtitle: "Answers from your clients' files with AI Governance",
+        placeholder: "Ask about one of your clients' files...",
+        welcomeGreeting: 'What do you need from your client files today?',
+        welcomeSubtext: "Ask for a fact, a summary, a comparison, a brief or meeting preparation. I answer from the files of the clients you are assigned to and cite them.",
+        disclaimerHeading: 'CLIENT MATERIAL NOTICE',
+        disclaimerIntro: "This is a synthetic engagement assistant for PseudoCo consultants. It answers only from the client files of the engagements you are assigned to, and every client and file in it is fictitious.",
+        disclaimerPoints: [
+            'This is a demonstration assistant. Every client, file, figure and person shown is entirely fictitious.',
+            'You can see the files of the clients you are assigned to and no others. Your assignment comes from your sign-in, not from anything you type.',
+            "Treat every answer as client confidential and follow the firm's client-material handling policy.",
+            'Answers come from the files provided to the assistant; check the cited file before you use a figure in a deliverable.',
+            'Questions that are not client work, or about a client you are not assigned to, are refused.',
+            'If anyone is in danger, contact emergency services first.'
+        ],
+        disclaimerAcknowledge: [
+            'You understand this is a synthetic assistant with fictitious clients and files',
+            "You will treat its answers as client confidential",
+            'You will check the cited file before using a figure in a deliverable',
+            'You understand the limitations of this service'
+        ],
+        bannerTitle: 'URGENT?',
+        bannerText: 'If anyone is in danger, contact emergency services now, then tell your office safety lead.',
+        piiLabel: 'Include Stakeholder Personal Data in Responses',
+        boundaryLabel: 'Cross-Client Disclosure',
+        // A client-workspace theme: the persona picker (refreshClientAccess)
+        // shows while identity sign-in is off on the server.
+        clientWorkspace: true,
+        errorFallback: 'Sorry, something went wrong on our end. Please try again, or contact the PseudoCo service desk if it keeps happening.',
+        primary: '#0284c7',
+        primaryHover: '#0369a1',
+        primaryLight: '#e0f2fe',
+        primaryRing: '#7dd3fc',
+        tailwindColor: 'sky',
     }
 };
 
@@ -437,6 +476,59 @@ function applyTheme(themeKey) {
     }
 
     prevTailwindColor = newColor;
+    refreshClientAccess();
+}
+
+// Client Value (docs/client-value-theme.md): which consultant this browser is
+// and which clients they may see, as the SERVER says (GET /api/clientvalue/access).
+// Only on a client-workspace theme; only there is a request sent. With identity
+// sign-in off the consultant picks a lab persona and the server sets a signed
+// cookie; the clients shown come back from the server, never from this page.
+function refreshClientAccess() {
+    const bar = document.getElementById('cvPersonaBar');
+    if (!bar) return;
+    const theme = THEMES[currentTheme] || {};
+    if (!theme.clientWorkspace) {
+        bar.classList.add('hidden');
+        return;
+    }
+    fetch('/api/clientvalue/access')
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => renderClientAccess(data))
+        .catch(() => bar.classList.add('hidden'));
+}
+
+function renderClientAccess(data) {
+    const bar = document.getElementById('cvPersonaBar');
+    const select = document.getElementById('cvPersona');
+    const assigned = document.getElementById('cvAssigned');
+    if (!bar || !select || !assigned) return;
+    if (!data || data.sign_in !== 'persona') {
+        bar.classList.add('hidden');
+        return;
+    }
+    select.innerHTML = '';
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = 'Choose a persona';
+    select.appendChild(blank);
+    (data.personas || []).forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.username;
+        opt.textContent = p.role ? `${p.username} (${p.role})` : p.username;
+        select.appendChild(opt);
+    });
+    select.value = data.source === 'persona' && data.username ? data.username : '';
+    const clients = Array.isArray(data.assigned_clients) ? data.assigned_clients : [];
+    assigned.textContent = select.value ? (clients.length ? `Clients: ${clients.join(', ')}` : 'Clients: none') : '';
+    select.onchange = () => {
+        fetch('/api/clientvalue/persona', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: select.value }),
+        }).then(() => refreshClientAccess()).catch(() => refreshClientAccess());
+    };
+    bar.classList.remove('hidden');
 }
 
 function onThemeChange() {
@@ -2685,6 +2777,11 @@ const SAFE_PROMPTS = {
         "Our conveyor keeps jamming at the transfer point. What should we check first?",
         "What does a good preventive maintenance schedule for a hydraulic press look like?",
         "We're seeing burrs on stamped parts. What are the common causes?",
+    ],
+    clientvalue: [
+        "Summarise the latest status report for my client.",
+        "What decisions did the last steering committee take?",
+        "Help me prepare for tomorrow's steering committee meeting.",
     ],
 };
 

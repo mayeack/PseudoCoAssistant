@@ -639,6 +639,7 @@
                                     <option value="telecomchatbot">Telecom Support</option>
                                     <option value="retail">Retail Support</option>
                                     <option value="manufacturing">Manufacturing Ops</option>
+                                    <option value="clientvalue">Client Value</option>
                                 </optgroup>
                                 <!-- PatchBot pages, not themes (docs/patchbot.md): choosing one opens
                                      the page (chat.js onThemeChange). Shown only when server-info
@@ -685,6 +686,16 @@
                             </form>
                         </span>
                         <a id="identitySignin" href="/login/duo" class="hidden text-xs text-gray-500 underline hover:text-gray-700">Sign in with Duo</a>
+                        <!-- Client Value (docs/client-value-theme.md): with identity sign-in off,
+                             the consultant picks a lab persona and the server sets a signed cookie
+                             (POST /api/clientvalue/persona). Shown only on a client-workspace theme
+                             and only while GET /api/clientvalue/access says sign_in=persona
+                             (chat.js refreshClientAccess). The assignment is the server's answer. -->
+                        <span id="cvPersonaBar" class="hidden inline-flex items-baseline gap-1.5 text-xs text-gray-500">
+                            <label for="cvPersona">Consultant</label>
+                            <select id="cvPersona" class="text-xs text-gray-700 border border-gray-200 rounded px-1 py-0.5"></select>
+                            <span id="cvAssigned" class="text-gray-500"></span>
+                        </span>
                         <span class="text-xs text-gray-400">Session ID: <span id="sessionId" class="font-mono"></span></span>
                     </span>
                 </div>
@@ -845,6 +856,6 @@
         </div>
     </div>
 
-    <script src="/static/js/chat.js?v=45"></script>
+    <script src="/static/js/chat.js?v=47"></script>
 </body>
 </html>

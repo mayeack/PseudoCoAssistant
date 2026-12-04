@@ -155,6 +155,7 @@ def _build_turn_state(
     scheduling_action: Optional[Dict[str, Any]] = None,
     attachment: Optional[Dict[str, Any]] = None,
     identity_session: Optional[Dict[str, Any]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build the initial workflow state shared by run_turn / run_turn_stream."""
     bp = get_blueprint(blueprint or active_blueprint_key())
@@ -181,12 +182,24 @@ def _build_turn_state(
         scheduling_action=scheduling_action,
         attachment=attachment,
         identity_session=identity_session,
+        client_assignment=client_assignment,
     )
     state["request_id"] = str(uuid.uuid4())
     # Every governance event of this request carries the turn's theme, whether
     # or not its emit site passes one (backend/logging/turn_context.py). The
     # registry key, as the router resolves it and the chat event reports it.
-    turn_context.begin_turn(state["request_id"], get_theme(state.get("theme")).key)
+    theme_config = get_theme(state.get("theme"))
+    turn_context.begin_turn(state["request_id"], theme_config.key)
+    if theme_config.workspace:
+        # A client-workspace theme (since 4.33.0): no client_assignment from
+        # the router is no clients (fail closed), and the turn's client fields
+        # are recorded now, so every event of the turn carries them, those
+        # written before the client_scope node included.
+        from backend.agents.nodes.client_scope import register_turn
+
+        state.setdefault("client_assignment", {"clients": [], "source": "none", "username": None,
+                                               "detail": "no_assignment"})
+        register_turn(state)
     # Provisional: replaced by the OTel trace id once the workflow span is open
     # (_adopt_otel_trace_id), before any governance event is written.
     state["trace_id"] = uuid.uuid4().hex
@@ -238,6 +251,7 @@ def run_turn(
     scheduling_action: Optional[Dict[str, Any]] = None,
     attachment: Optional[Dict[str, Any]] = None,
     identity_session: Optional[Dict[str, Any]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run one chat turn through the multi-agent workflow.
 
@@ -269,6 +283,7 @@ def run_turn(
         scheduling_action=scheduling_action,
         attachment=attachment,
         identity_session=identity_session,
+        client_assignment=client_assignment,
     )
     runner = get_agentic_runner(state["blueprint"])
     request_id = state["request_id"]

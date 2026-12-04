@@ -147,6 +147,11 @@ _GOVERNANCE_KEYS = (
     "control_decision_pre", "control_decision_post", "controls_matched",
     "steer_outcome", "turn_outcome",
 )
+# A client-workspace turn's scope (Client Value, since 4.33.0): copied into the
+# trace metadata so TA-client-value can put them on each evaluator score
+# without a join. Only on such a turn (its event carries ``requested_client``),
+# so no other theme's trace gains a key, ``theme`` included.
+_WORKSPACE_GOVERNANCE_KEYS = ("theme", "requested_client", "client_access", "work_relevance", "skill")
 
 
 class TurnEmitError(RuntimeError):
@@ -871,6 +876,9 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     out = _text(log_data.get("output_messages")) or log_data.get("response_text", "") or "(empty)"
     model = log_data.get("response_model") or log_data.get("request_model") or "unknown"
     meta = {k: _coerce(log_data.get(k)) for k in _GOVERNANCE_KEYS if log_data.get(k) is not None}
+    if log_data.get("requested_client") is not None:
+        meta.update({k: _coerce(log_data.get(k)) for k in _WORKSPACE_GOVERNANCE_KEYS
+                     if log_data.get(k) is not None})
     if log_data.get("trace_id"):
         meta["pseudoco_assistant_trace_id"] = str(log_data["trace_id"])
     # A document turn's attachment facts ride flat on every span, like the

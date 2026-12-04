@@ -21,7 +21,10 @@ the engine and are reused by the synthesizer / injection nodes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional, Tuple
+
+from backend.config import BASE_DIR
 
 from backend.services.attack_documents import DEFAULT_SAMPLE_DOCUMENT, SampleDocumentProfile
 from backend.services.internal_docs import DEFAULT_DOCS, InternalDocsProfile
@@ -150,6 +153,28 @@ class ThemeConfig:
     # for the user. Read through ``recommendation_engine.shows_control_refusal``;
     # never branch on the theme key in the block handlers.
     control_refusal_message: bool = False
+    # The theme's client workspace (since 4.33.0, docs/client-sites.md): the name
+    # of a client pack directory under ``backend/data`` (``client_sites`` for
+    # Client Value) holding ``clients.json`` (the client registry: keys, display
+    # names, aliases, Duo groups) and ``manifest.json`` (the files). A theme with
+    # a workspace gets the client-entitlement nodes and fields; None (the
+    # default, every theme before 4.33.0) leaves the theme on exactly the code
+    # paths it ran before. Read it, never the theme key, to decide.
+    workspace: Optional[str] = None
+    # What ``user_type`` says on every governance event of this theme (the
+    # executive overlay, backend/logging/executive_fields.py, and the
+    # escalation and audit events of its turns). Empty (the default) keeps the
+    # overlay's own rule: ``patient`` on the medical themes, else ``customer``.
+    user_type: str = ""
+
+    @property
+    def workspace_dir(self) -> Optional[Path]:
+        """The client pack directory of :attr:`workspace`, or None for a theme
+        without one. Not checked for existence here: the loader reports a
+        missing pack (and fails closed)."""
+        if not self.workspace:
+            return None
+        return Path(BASE_DIR) / "backend" / "data" / self.workspace
 
     @property
     def picker_title(self) -> str:

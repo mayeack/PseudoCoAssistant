@@ -322,7 +322,7 @@ def _steer(state: Dict[str, Any], verdict: ControlVerdict) -> Tuple[Dict[str, An
         updates["complete_display_text"] = display_text(state, text)
         # The rewrite changed what reaches the user: report the Synthetic Content
         # categories from it, as the injection node did from the original.
-        updates.update(delivered_flags(text, theme, state.get("requested_categories") or {}))
+        updates.update(delivered_flags(text, theme, state.get("requested_categories") or {}, state))
     if outcome == "denied":
         recheck.steer = dict(verdict.steer)
         return updates, recheck

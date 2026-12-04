@@ -371,11 +371,17 @@ def test_turn_events_follow_the_theme() -> None:
     minted = ("request_id", "timestamp", "escalation_id", "audit_id")   # differ from call to call
     check("no map: the escalation and the audit event stay in the destination's index",
           indexes(plain, side) == ["gen_ai_log"] * 2, str(indexes(plain, side)))
-    check("the theme is the only key the turn adds to them, and no value changes",
-          all({k: v for k, v in a.items() if k not in ("theme", *minted)}
-              == {k: v for k, v in b.items() if k not in minted} and set(a) - set(b) == {"theme"}
+    # The turn here is Client Value's, whose ThemeConfig sets user_type
+    # (consultant, since 4.33.0): its escalation and audit events also say who
+    # the user is. A theme that sets none adds the theme only (side_named below).
+    check("the theme (and the theme's user_type) are the only keys the turn adds to them, and no value changes",
+          all({k: v for k, v in a.items() if k not in ("theme", "user_type", *minted)}
+              == {k: v for k, v in b.items() if k not in minted} and set(a) - set(b) == {"theme", "user_type"}
+              and a["user_type"] == "consultant"
               for (_, a), (_, b) in zip(side, side_no_turn)),
           str([sorted(set(a) ^ set(b)) for (_, a), (_, b) in zip(side, side_no_turn)]))
+    check("a theme whose ThemeConfig sets no user_type adds no user_type to its escalation and audit events",
+          all("user_type" not in body for _, body in side_named))
     check("an escalation or an audit event no chat turn recorded: no theme key, the destination's index",
           all("theme" not in body for _, body in side_no_turn)
           and indexes(mapped, side_no_turn) == ["gen_ai_log"] * 2, str(indexes(mapped, side_no_turn)))
@@ -583,6 +589,46 @@ def test_turn_events_follow_the_theme() -> None:
     check("the doc lists the escalation event and session_started among the events that carry the theme",
           "| `escalation` |" in carried and "`session_started`" in carried and "| `escalation` |" not in not_carried,
           routed[:300])
+
+
+def test_block_handlers_report_the_served_theme() -> None:
+    """4.33.0: the legacy engine's four block handlers used to put the theme on
+    the event as it was sent; they now pass ``served_theme_key``, like every
+    other event of a turn, so a null or unknown key is filed as the theme that
+    serves the turn (medadvice) and a mapped theme still reaches its index."""
+    print("the legacy engine's block handlers report the theme that serves the turn")
+    from backend.routers.chat import recommendation_engine as engine
+    from backend.services.agent_control import ControlVerdict
+    from backend.services.ai_defense import InspectionResult
+
+    mapped = HECForwarder(_cfg(theme_index_map={"financeadvice": "finance_idx"}), "tok")
+    bad = InspectionResult(is_safe=False, severity="HIGH", rule_names=["PII"], event_id="evt-hec-routing")
+    deny = ControlVerdict(is_safe=False, decisions=["deny"], matched_controls=["c"], stage="pre")
+    deny_post = ControlVerdict(is_safe=False, decisions=["deny"], matched_controls=["c"], stage="post")
+    common = dict(session_id="s", request_id=f"blk-{uuid.uuid4()}", trace_id="t", start_time=time.time(),
+                  client_address=None, enduser_id=None)
+    msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    handlers = {
+        "_handle_ai_defense_block": lambda theme: engine._handle_ai_defense_block(
+            user_message="q", conversation_history=[], inspection=bad, theme=theme, **common),
+        "_handle_ai_defense_response_block": lambda theme: engine._handle_ai_defense_response_block(
+            conversation_messages=msgs, inspection=bad, theme=theme, **common),
+        "_handle_agent_control_prompt_block": lambda theme: engine._handle_agent_control_prompt_block(
+            user_message="q", conversation_history=[], verdict=deny, theme=theme, **common),
+        "_handle_agent_control_block": lambda theme: engine._handle_agent_control_block(
+            conversation_messages=msgs, verdict=deny_post, theme=theme, **common),
+    }
+    for name, call in handlers.items():
+        for sent, served in ((None, "medadvice"), ("Retail", "medadvice"), ("not-a-theme", "medadvice"),
+                             ("financeadvice", "financeadvice")):
+            with _captured_events() as events:
+                call(sent)
+            chats = [body for _, body in events if body.get("operation_name") == "chat"]
+            want = "finance_idx" if served == "financeadvice" else "gen_ai_log"
+            check(f"{name} sent theme={sent!r}: its chat event reports {served}",
+                  len(chats) == 1 and chats[0].get("theme") == served
+                  and mapped._build_event("governance", chats[0])["index"] == want,
+                  str([b.get("theme") for b in chats]))
 
 
 def _with(triples, call):
@@ -829,15 +875,157 @@ def test_api_and_settings_form() -> None:
           doc.exists() and doc.with_suffix(".html").exists())
 
 
+def test_skip_value() -> None:
+    """4.33.0: a theme mapped to ``-`` in a destination's own map is not sent
+    to that destination at all; every other destination, theme and event is
+    unchanged."""
+    print("a theme mapped to - is not sent to that destination")
+    skip = hec_config.SKIP_INDEX
+    check("the skip value is '-' and is not a Splunk index name",
+          skip == "-" and not hec_config._INDEX_NAME_RE.fullmatch(skip))
+    check("parser: theme=- is accepted, text and object form, spaces trimmed",
+          parse_theme_index_map("clientvalue = - , retail=retail_idx") == {"clientvalue": "-", "retail": "retail_idx"}
+          and parse_theme_index_map({"ClientValue": " - "}) == {"clientvalue": "-"})
+    for name, raw in (("two dashes", "clientvalue=--"), ("a dash and a name", "clientvalue=-x")):
+        try:
+            parse_theme_index_map(raw)
+            check(f"refused: {name}", False, "accepted")
+        except ValueError:
+            check(f"refused: {name}", True)
+    check("index_for: a skipped theme reads as the skip value; other themes and no theme are unchanged",
+          index_for("d", {"clientvalue": skip}, {"theme": "clientvalue"}) == skip
+          and index_for("d", {"clientvalue": skip}, {"theme": "ClientValue"}) == skip
+          and index_for("d", {"clientvalue": skip}, {"theme": "retail"}) == "d"
+          and index_for("d", {"clientvalue": skip}, {"action": "session_started"}) == "d")
+
+    async def run(cfg, events, expect_sent):
+        fwd = HECForwarder(cfg, "tok")
+        fake = FakeClient()
+        fwd._client = fake
+        await fwd.start()
+        for log_type, body in events:
+            fwd.submit(log_type, body)
+        deadline = time.monotonic() + 5.0
+        while fwd._stats.events_sent + fwd._stats.events_failed < expect_sent and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.3)   # one more flush interval: nothing else may arrive
+        await fwd.stop()
+        return fake, fwd.snapshot_stats()
+
+    events = [("governance", {"theme": "medadvice", "n": 0}), ("governance", {"theme": "clientvalue", "n": 1}),
+              ("error", {"theme": "clientvalue", "n": 2}), ("audit", {"action": "session_started", "n": 3}),
+              ("escalation", {"theme": "clientvalue", "n": 4}), ("governance", {"theme": "retail", "n": 5})]
+    fake, stats = asyncio.run(run(_cfg(theme_index_map={"clientvalue": skip}), events, 3))
+    sent = [e["event"]["n"] for b in fake.batches for e in b]
+    check("the skipped theme's events (every log type) are never sent; the rest go out as one batch, in order",
+          sent == [0, 3, 5] and len(fake.batches) == 1 and {e["index"] for b in fake.batches for e in b} == {"gen_ai_log"},
+          str([[e["event"] for e in b] for b in fake.batches]))
+    check("counters: skipped events are counted apart, never as sent, failed or dropped",
+          stats.events_skipped == 3 and stats.events_sent == 3 and stats.events_failed == 0
+          and stats.events_dropped == 0 and stats.batches_sent == 1 and stats.queue_depth == 0,
+          f"skipped {stats.events_skipped} sent {stats.events_sent} failed {stats.events_failed}")
+    fake, stats = asyncio.run(run(_cfg(theme_index_map={"clientvalue": skip, "retail": "retail_idx"}), events, 3))
+    check("a skip beside a real mapping: the batch is still split by index for what is sent",
+          [[e["event"]["n"] for e in b] for b in fake.batches] == [[0, 3], [5]] and stats.events_skipped == 3
+          and stats.batches_sent == 2, str([[e["event"]["n"] for e in b] for b in fake.batches]))
+    fake, stats = asyncio.run(run(_cfg(), events, 6))
+    check("no map: every event is sent as before and nothing is counted as skipped",
+          [e["event"]["n"] for b in fake.batches for e in b] == [0, 1, 2, 3, 4, 5] and stats.events_skipped == 0)
+    check("HECStats.events_skipped starts at 0 and is in the stats the API returns (vars)",
+          "events_skipped" in vars(HECForwarder(_cfg(), "tok").snapshot_stats())
+          and HECForwarder(_cfg(), "tok").snapshot_stats().events_skipped == 0)
+
+    async def started(cfgs):
+        rt = HECRuntime()
+        rt.configure(cfgs)
+        await rt.start()
+        try:
+            return {dest_id: tuple(fwd._build_event("governance", {"theme": t})["index"]
+                                   for t in ("clientvalue", "retail"))
+                    for dest_id, fwd in rt._forwarders.items()}
+        finally:
+            await rt.stop()
+
+    a = _cfg(id="a", theme_index_map={"clientvalue": skip})
+    b = _cfg(id="b", theme_index_map={"clientvalue": "client_value"})
+    c = _cfg(id="c")
+    cap = _Capture()
+    logging.getLogger("backend.hec.config").addHandler(cap)
+    try:
+        got = asyncio.run(started([a, b, c]))
+        check("per destination: only the destination that maps the theme to - skips it",
+              got == {"a": (skip, "gen_ai_log"), "b": ("client_value", "gen_ai_log"), "c": ("gen_ai_log", "gen_ai_log")},
+              str(got))
+        settings.hec_theme_index_map = "clientvalue=client_value"
+        got = asyncio.run(started([a, c]))
+        check("a destination's - wins over HEC_THEME_INDEX_MAP for its theme; the others still route by it",
+              got == {"a": (skip, "gen_ai_log"), "c": ("client_value", "gen_ai_log")}, str(got))
+        settings.hec_theme_index_map = "clientvalue=-,retail=retail_idx"
+        got = asyncio.run(started([c]))
+        check("HEC_THEME_INDEX_MAP: a - entry is ignored with a warning (per destination only); the rest routes",
+              got == {"c": ("gen_ai_log", "retail_idx")} and "HEC_THEME_INDEX_MAP" in cap.text()
+              and "destination's own map only" in cap.text(), f"{got} {cap.text()}")
+    finally:
+        settings.hec_theme_index_map = ""
+        logging.getLogger("backend.hec.config").removeHandler(cap)
+
+    made = []
+
+    class _FakeHEC(FakeClient):
+        def __init__(self, cfg, token):
+            super().__init__()
+            made.append(self)
+
+    real = hec_runtime_mod.HECClient
+    hec_runtime_mod.HECClient = _FakeHEC
+    try:
+        r = asyncio.run(HECRuntime().test_send(_cfg(token="tok", theme_index_map={"clientvalue": skip,
+                                                                                   "retail": "retail_idx"})))
+        check("Test connection: a skipped theme has no index to test; the others are tested as before",
+              r.ok and [[e["index"] for e in b] for b in made[-1].batches] == [["gen_ai_log"], ["retail_idx"]],
+              str([[e["index"] for e in b] for b in made[-1].batches]))
+    finally:
+        hec_runtime_mod.HECClient = real
+
+    from fastapi.testclient import TestClient
+
+    from backend.database.db import init_db
+    from backend.main import app
+
+    init_db()
+    client = TestClient(app)
+    r = client.post("/api/hec/destinations", headers=H, json={"name": "skip-test"})
+    did = r.json().get("id", "") if r.status_code == 200 else ""
+    url = f"/api/hec/destinations/{did}"
+    try:
+        r = client.put(url, headers=H, json={"theme_index_map": "clientvalue=-, retail=retail_idx"})
+        check("Settings save: clientvalue=- is accepted and stored",
+              r.status_code == 200 and r.json().get("theme_index_map") == {"clientvalue": "-", "retail": "retail_idx"},
+              f"{r.status_code} {r.text[:200]}")
+        r = client.put(url, headers=H, json={"theme_index_map": "clientvalue=-x"})
+        check("Settings save: a malformed skip is refused with 422", r.status_code == 422, str(r.status_code))
+    finally:
+        client.delete(url, headers=H)
+    js = (ROOT / "frontend" / "js" / "settings.js").read_text()
+    check("settings.js: the field's label explains theme=-, and the stats line shows the skipped count",
+          "theme=- sends that theme nowhere here" in js and "function skippedText(" in js
+          and js.count("${skippedText(s)}") == 2)
+    doc = (ROOT / "docs" / "hec-routing.md").read_text()
+    check("docs/hec-routing.md documents the - value", "## Not sending a theme to a destination" in doc
+          and "events_skipped" in doc)
+
+
 def main() -> int:
     test_parser()
     test_empty_map_changes_nothing()
     test_routing()
     test_turn_events_follow_the_theme()
+    test_block_handlers_report_the_served_theme()
     test_batches_split_by_index()
     test_environment_map()
     test_connection_test()
     test_api_and_settings_form()
+    test_skip_value()
     refused = identity_isolation.requests_refused()
     check("no request reached Duo or Identity Intelligence", not refused, str(refused))
     print(f"\n{'OK' if not _fails else 'FAILED'}: {_fails} failure(s)")
