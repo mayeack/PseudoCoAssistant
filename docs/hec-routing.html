@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HEC index routing — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>HEC index routing by Application Theme</h1>
+<p>A Splunk HEC destination sends every governance event to one index in Splunk Core. Since 4.31.0 a destination can also hold a map from Application Theme to index. An event whose <code>theme</code> is in the map goes to the mapped index; every other event goes to the destination's own index, as before. An empty map changes nothing.</p>
+<p>The first use is the Client Value theme: <code>clientvalue=client_value</code> puts its events in the <code>client_value</code> index while the other themes stay where they are.</p>
+<h2>Setting the map</h2>
+<p>There are three places to set it. All three take the same <code>theme=index</code> pairs.</p>
+<table>
+<thead>
+<tr>
+<th>Where</th>
+<th>How</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Settings page</td>
+<td>The <strong>Index by theme</strong> field on a HEC destination card: <code>clientvalue=client_value</code>, more pairs separated by commas</td>
+<td>That destination</td>
+</tr>
+<tr>
+<td>HEC API</td>
+<td><code>theme_index_map</code> on <code>POST /api/hec/destinations</code> and <code>PUT /api/hec/destinations/{id}</code>: an object, or the same text</td>
+<td>That destination</td>
+</tr>
+<tr>
+<td>Environment</td>
+<td><code>HEC_THEME_INDEX_MAP=clientvalue=client_value</code> in <code>.env</code></td>
+<td>Every governance destination</td>
+</tr>
+</tbody>
+</table>
+<p>An API example:</p>
+<pre><code>PUT /api/hec/destinations/{id}
+{&quot;theme_index_map&quot;: {&quot;clientvalue&quot;: &quot;client_value&quot;}}
+</code></pre>
+<p>On a <code>PUT</code>, leaving <code>theme_index_map</code> out keeps the stored map. Sending <code>null</code>, <code>""</code> or <code>{}</code> clears it. The HEC routes need Settings access on a host with a Settings code (<code>docs/settings-code.md</code>).</p>
+<h3>Which map wins</h3>
+<p><code>HEC_THEME_INDEX_MAP</code> applies to every governance destination. A destination's own entry for a theme wins over the environment's entry for the same theme, because the destination is the more specific setting: a second Splunk stack may name the index differently.</p>
+<p>The environment map is read when a forwarder starts, so a change to <code>.env</code> needs a restart. A change saved in Settings or through the API restarts the forwarders at once.</p>
+<h3>What is accepted</h3>
+<ul>
+<li>A theme key is the Application Theme key (<code>clientvalue</code>, <code>medadvice</code>, <code>financeadvice</code>): lowercase letters, digits, <code>_</code> and <code>-</code>. Keys are lower-cased when saved.</li>
+<li>An index is a Splunk index name: lowercase letters, digits, <code>_</code> and <code>-</code>, starting with a letter or a digit.</li>
+<li>A map holds at most 32 themes.</li>
+</ul>
+<p>A bad entry saved through Settings or the API is refused with 422 and nothing is written, so a typo never becomes events Splunk rejects. A bad entry in <code>.env</code> or in a hand-edited settings file is skipped with one <code>hec_theme_index_map_invalid</code> warning in the log; the valid entries still apply, and events never stop flowing to the destination's own index.</p>
+<p>The app does not create indexes. The index must exist in Splunk Core, and the HEC token must be allowed to write to it.</p>
+<h2>Which events are routed</h2>
+<p>Routing reads the event's top-level <code>theme</code> field and nothing else.</p>
+<p>Every governance event a chat request writes carries the theme that serves its turn, on the agentic engine and on the legacy engine. The first five are named by <code>operation_name</code>; the last two have their own event shapes:</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>A chat request writes it for</th>
+<th>Carries <code>theme</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>chat</code></td>
+<td>The answer, and every blocked turn: the internal policy, Cisco AI Defense, the Agent Observability Controls, the NeMo rails, the Identity Risk Gate</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>tool_call</code></td>
+<td>An internal document search, an attachment read, a synthetic record lookup, a booking change</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>decision</code></td>
+<td>A clarifying question</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>A generation error, a workflow that failed, a turn the agentic engine could not serve</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>prompt</code></td>
+<td>Nothing today. The logger can write it, and it would carry the theme too</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>escalation</code></td>
+<td>A turn sent for human review: an internal policy block, or an answer the escalation rules escalate. It holds the conversation history, so it must land in the same index as the turn's chat event</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><code>audit</code>, action <code>session_started</code></td>
+<td>The first request of a chat session, and every <code>/api/chat/completions</code> call</td>
+<td>Yes</td>
+</tr>
+</tbody>
+</table>
+<p>These events carry no <code>theme</code>, so they stay in the destination's own index whatever the map holds:</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Why it has no theme</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Every other <code>audit</code> event</td>
+<td>Identity sign-in, session revocation, Unblock me and appointment changes. No chat request writes them.</td>
+</tr>
+<tr>
+<td>A <code>tool_call</code> from the OpenClaw tool guard</td>
+<td>It is not a chat turn and has no Application Theme.</td>
+</tr>
+</tbody>
+</table>
+<h3>How an event gets its theme</h3>
+<p>No emit site inside a turn has to pass the theme. A turn records its theme once, against its request id, when it starts (<code>backend/logging/turn_context.py</code>, called by <code>graph._build_turn_state</code> and by the legacy engine's <code>process_message</code>). The event builders (<code>create_governance_log</code>, <code>create_escalation_log</code> and <code>create_audit_log</code>) then fill in the theme on any event of that request that was given none. A theme an emit site does pass wins.</p>
+<p>So a new event that a chat turn writes follows its theme without further work, as long as it carries the turn's request id. An event whose request id no chat turn recorded is what it was before.</p>
+<p>Two events are written by the chat router outside a turn's request id, so their emit sites pass the theme themselves: <code>session_started</code>, written before the turn starts, and the <code>error</code> event of a turn the agentic engine could not serve.</p>
+<h3>Which theme it is</h3>
+<p>The theme on an event is the registry key of the Application Theme that serves the turn, not the value the request sent. A request with no theme, or with a key the registry does not hold (<code>Retail</code> for <code>retail</code>), is served by the default theme, <code>medadvice</code>, and every event it writes is filed under <code>medadvice</code>. Both engines, <code>session_started</code> and the router's <code>error</code> event resolve it the same way (<code>get_theme</code>, through <code>served_theme_key</code> outside the graph).</p>
+<p>The <code>theme</code> field is on these events with or without a map. It is new in 4.31.0 on <code>tool_call</code>, <code>decision</code>, <code>error</code>, <code>escalation</code> and <code>session_started</code> events and on the legacy engine's <code>chat</code> events. The executive overlay reads it on the events named by <code>operation_name</code>, so <code>user_type</code> on those events now matches the turn's chat event (<code>patient</code> on the two medical themes).</p>
+<p>A theme that is not in the map, or an event with no theme, uses the destination's index. Only the index changes: source, sourcetype (and the per-event-type sourcetype map), host and the event body are the same as without a map.</p>
+<h2>Batches</h2>
+<p>Splunk HEC stops reading a request at the first event it refuses. If one batch held events for two indexes and the token could not write to one of them, the events behind the refused one would be lost with it. So the forwarder splits each batch by index before it sends, one request per index. A refused index then costs only its own events, and the destination's sent and failed counts stay accurate.</p>
+<p>With no map every event has the same index, so a batch is one request, as before.</p>
+<h2>Test connection</h2>
+<p><strong>Test connection</strong> (<code>POST /api/hec/destinations/{id}/test</code>) sends one test event to the destination's index, then one to each other index its map can route to, the environment map included. Each goes in its own request. The first refusal ends the test and its error names the index, for example <code>index client_value: HTTP 400: Incorrect index</code>. The reported latency is the total.</p>
+<p>With no map the test is the single event it always was, and its error text is unchanged.</p>
+<h2>PatchBot is not routed</h2>
+<p>PatchBot sends its own events through its own forwarder, built from its own settings (<code>PATCHBOT_HEC_INDEX</code>). That forwarder never reads <code>HEC_THEME_INDEX_MAP</code> and has no destination map, so PatchBot events stay in the PatchBot index.</p>
+<h2>Where the code lives</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>What it holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>backend/hec/config.py</code></td>
+<td><code>HECConfig.theme_index_map</code>, the parser (<code>parse_theme_index_map</code>), the environment map and <code>index_for</code>, which picks one event's index</td>
+</tr>
+<tr>
+<td><code>backend/logging/turn_context.py</code></td>
+<td>The theme of each chat turn, by request id</td>
+</tr>
+<tr>
+<td><code>backend/logging/log_schemas.py</code></td>
+<td><code>create_governance_log</code>, <code>create_escalation_log</code> and <code>create_audit_log</code> put the turn's theme on an event that was given none</td>
+</tr>
+<tr>
+<td><code>backend/services/recommendation_engine.py</code></td>
+<td><code>served_theme_key</code>, the registry key that serves a request's theme</td>
+</tr>
+<tr>
+<td><code>backend/routers/chat.py</code></td>
+<td><code>session_started</code> and the router's <code>error</code> event pass that key</td>
+</tr>
+<tr>
+<td><code>backend/hec/forwarder.py</code></td>
+<td><code>_build_event</code> sets the index; <code>_split_by_index</code> splits a batch</td>
+</tr>
+<tr>
+<td><code>backend/hec/runtime.py</code></td>
+<td>Folds the environment map into each governance destination at start; <code>test_send</code> checks every index</td>
+</tr>
+<tr>
+<td><code>backend/routers/settings.py</code></td>
+<td><code>HECDestinationWrite.theme_index_map</code> and its validation</td>
+</tr>
+<tr>
+<td><code>backend/settings_store.py</code></td>
+<td>The stored default, an empty map</td>
+</tr>
+<tr>
+<td><code>frontend/js/settings.js</code></td>
+<td>The <strong>Index by theme</strong> field</td>
+</tr>
+<tr>
+<td><code>backend/config.py</code>, <code>.env.example</code></td>
+<td><code>HEC_THEME_INDEX_MAP</code></td>
+</tr>
+<tr>
+<td><code>tests/test_hec_routing.py</code></td>
+<td>The checks</td>
+</tr>
+</tbody>
+</table>
+</body>
+</html>

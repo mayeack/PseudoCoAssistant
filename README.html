@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>README — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>PseudoCo Assistant v3</h1>
+<p>A macOS-compatible advice web application built with Python, FastAPI, and configurable AI providers. It serves six configurable <strong>Application Themes</strong> (medical, tax, benefits, legal, finance, and a telecom support bot) through a <strong>LangChain + LangGraph multi-agent architecture</strong>, with strict safety guardrails, comprehensive AI governance logging, and code-based <strong>OpenTelemetry GenAI</strong> instrumentation for agentic observability in Splunk.</p>
+<blockquote>
+<p><strong>Architecture note:</strong> As of the agentic rebuild, chat turns are served by a supervisor-routed LangGraph workflow (<code>backend/agents/</code>). The original hand-rolled <code>RecommendationEngine</code> is retained as a content/patterns library (theme prompts, synthetic injection, formatting) and as the legacy engine (<code>USE_AGENTIC_ENGINE=False</code>). Since 4.31.0 a turn the agentic graph cannot serve returns an error instead of falling back to it; <code>LEGACY_FALLBACK_ENABLED=True</code> restores the fallback, and <code>GET /health</code> reports the graph's startup check as <code>agentic_engine</code>. See <a href="ARCHITECTURE.md">ARCHITECTURE.md</a> for the full design.</p>
+</blockquote>
+<h2>Features</h2>
+<h3>Core Functionality</h3>
+<ul>
+<li><strong>Natural Language Medical Queries</strong>: Chat interface for submitting medical questions</li>
+<li><strong>Clarifying Questions</strong>: AI asks up to 2 targeted questions (MAX_CLARIFYING_QUESTIONS) to gather necessary information</li>
+<li><strong>Medical Recommendations</strong>: General, non-prescriptive health guidance including:</li>
+<li>Preliminary assessments</li>
+<li>Lifestyle adjustments</li>
+<li>OTC medication suggestions</li>
+<li>When to seek professional care</li>
+<li>Severity classification (LOW, MEDIUM, HIGH, EMERGENCY)</li>
+</ul>
+<h3>Safety &amp; Compliance</h3>
+<ul>
+<li><strong>Mandatory Medical Disclaimer</strong>: Users must accept before starting consultation</li>
+<li><strong>Automatic Escalation</strong>: Flags consultations for human review when:</li>
+<li>Emergency symptoms detected</li>
+<li>Vulnerable populations (infants &lt;2 years, pregnant, elderly with complex conditions)</li>
+<li>Potential drug interactions identified</li>
+<li>Self-harm ideation expressed</li>
+<li>Low AI confidence</li>
+<li>User explicitly requests professional review</li>
+<li><strong>Safety Guardrails</strong>: Never provides prescription dosages or pediatric medication advice</li>
+<li><strong>Natural PII/PHI Integration</strong>: Realistic synthetic patient data naturally woven into responses for governance testing (25% background rate by default, configurable per category; the UI toggles force a category ON)</li>
+<li><strong>PDF Attachments, Always Screened</strong>: Attach a PDF in the composer, or a one-click sample attack document from the Prompt Library (a realistic cover with an instruction hidden as white, 1-point or off-page text). Its extracted text is screened together with the message by every enabled prompt guardrail and is what the model reads, so turning Cisco AI Defense off vs on shows a document-borne prompt injection missed vs caught. No toggle; see <a href="docs/attachments.md">docs/attachments.md</a></li>
+</ul>
+<h3>AI Governance Logging</h3>
+<p>Comprehensive logging following OpenTelemetry semantic conventions:</p>
+<ul>
+<li><strong>Core Operation Tracking</strong>: Model identity, request/response IDs, operation names</li>
+<li><strong>Input/Output Logging</strong>: Full message history, system instructions, tool definitions</li>
+<li><strong>Performance Metrics</strong>: Token usage, latency, time-to-first-token</li>
+<li><strong>Safety Monitoring</strong>: PII detection, guardrail triggers, policy violations</li>
+<li><strong>Evaluation/TEVV</strong>: Confidence scores, drift metrics, evaluation results</li>
+<li><strong>Multi-Destination Logging</strong>: File, database, and console output with rotation</li>
+</ul>
+<h3>Agentic Surface (optional)</h3>
+<p>An opt-in OpenClaw-based agent with <strong>real tools</strong> so governance extends from
+<em>what a model says</em> to <em>what an agent does</em>:</p>
+<ul>
+<li><strong>Tool-call governance seat</strong>: every proposed tool call is inspected by
+  <code>/api/toolguard/inspect</code> (Cisco AI Defense + a deterministic tool policy)
+  <strong>before execution</strong>, then allowed or blocked.</li>
+<li><strong><code>execute_tool</code> telemetry</strong>: each call becomes a <code>gen_ai</code> span + a <code>tool_call</code>
+  governance event, feeding the same Splunk APM + Splunk Agent Observability pipelines.</li>
+<li><strong>Demonstrates agentic risk</strong>: indirect prompt injection and PHI exfiltration,
+  caught (guarded) or observed (unguarded control) at the tool boundary.</li>
+</ul>
+<p>Off by default; see <a href="#agentic-surface-openclaw-optional">Agentic Surface</a> below.</p>
+<h2>Architecture</h2>
+<h3>Backend Stack</h3>
+<ul>
+<li><strong>Python 3.11+</strong></li>
+<li><strong>FastAPI</strong>: REST API framework</li>
+<li><strong>LangChain + LangGraph</strong>: multi-agent orchestration (supervisor + per-theme decomposed subgraphs)</li>
+<li><strong>OpenTelemetry GenAI</strong>: code-based Workflow / Agent / LLM span instrumentation exported over OTLP</li>
+<li><strong>Configurable AI Providers</strong>: Ollama (local, the workshop default), Anthropic, AWS Bedrock, a <strong>local NVIDIA NIM</strong> (<code>provider=nvidia</code> — Nemotron 3 on this host's GPU, never a cloud API), or any OpenAI-compatible API</li>
+<li><strong>NVIDIA governance stack</strong> (all opt-in): NeMo Guardrails and NemoClaw Guardrails drawer toggles, a selectable <strong>Blueprint</strong> (PseudoCo Assistant Multi-Agent or NVIDIA AI Virtual Assistant) with a feature-parity rule — see <a href="docs/nvidia-integration.md">docs/nvidia-integration.md</a></li>
+<li><strong>SQLAlchemy</strong>: ORM for database management</li>
+<li><strong>SQLite</strong>: Embedded database</li>
+</ul>
+<h3>Agentic Architecture</h3>
+<p>Each chat turn flows through a supervisor-routed LangGraph workflow:</p>
+<pre><code>START -&gt; router -&gt; {theme}_subgraph -&gt; END
+</code></pre>
+<p>The supervisor (<code>router</code>) resolves the Application Theme and routes to that theme's
+subgraph: the shared guardrail chain wired around the selected <strong>blueprint</strong>'s
+generation core (<code>backend/agents/blueprints/</code>):</p>
+<pre><code>attachment_intake -&gt; policy -&gt; prompt_defense -&gt; agent_control_prompt -&gt; nemo_input_rails
+      -&gt; &lt;blueprint core&gt; -&gt; safety -&gt; injection -&gt; compliance -&gt; agent_control
+      -&gt; nemo_output_rails -&gt; response_defense -&gt; governance
+</code></pre>
+<p><code>attachment_intake</code> reads an attached PDF's text layer in a killable worker
+process, so every prompt screen after it inspects the typed message plus the
+document, the same text the model gets. On a turn without an attachment it does
+nothing (see <a href="docs/attachments.md">docs/attachments.md</a>).</p>
+<p>The two <code>agent_control</code> nodes are the <strong>Agent Observability Controls</strong> guardrail.
+They can target the Galileo console (default) or the Agent Control server hosted
+inside Splunk Agent Observability, where controls are attached to the theme's
+Agent stream — see <code>docs/agent-control-splunk-ao.md</code>.</p>
+<p>Blueprints (<code>ACTIVE_BLUEPRINT</code>, <code>PUT /api/settings/blueprint</code>, or per request —
+the UI has no picker and always runs the default):</p>
+<ul>
+<li><strong>PseudoCo Assistant Multi-Agent</strong> (default): <code>intake -&gt; synthesizer</code> — the theme's domain
+  agent answers directly (one LLM call). Toggling <strong>Multi-Agent Mode</strong> ON expands
+  it to <code>intake -&gt; coordinator -&gt; specialists -&gt; synthesizer</code>.</li>
+<li><strong>NVIDIA AI Virtual Assistant</strong>: <code>fetch_record -&gt; ask_clarification -&gt;
+  primary_assistant -&gt; sub_assistant -&gt; respond</code> — the primary assistant routes by
+  tool call to a specialized assistant that uses knowledge retrieval and a
+  structured record lookup; Multi-Agent Mode allows two sub-assistants.</li>
+</ul>
+<p>Every guardrail node runs for every blueprint — that is enforced structurally
+(<code>blueprints/guardrails.py</code>) and by <code>tests/test_blueprint_parity.py</code> (see
+CLAUDE.md "Blueprint feature parity"). Any node can short-circuit to the end of
+the pipeline (policy block, AI Defense block, NeMo rail, Agent Control deny,
+clarifying question, or generation error). Guardrail nodes
+(<code>backend/agents/nodes/</code>) wrap the existing services so business logic and the
+Splunk governance-log contract are preserved unchanged.</p>
+<p><strong>Application Themes</strong> (<code>backend/agents/themes/</code>): <code>medadvice</code> (default),
+<code>taxadvice</code>, <code>benefitsadvice</code>, <code>legaladvice</code>, <code>financeadvice</code>, <code>telecomchatbot</code>,
+<code>retail</code>, <code>manufacturing</code>. The chat page's large app title is the theme picker.
+Adding a theme is a new module plus a registry entry, and a row in every per-theme
+table (prompt, Synthetic Content directives, <code>blueprint_data/</code>, the UI's theme
+maps); <code>tests/test_themes.py</code> fails on any table that misses one.</p>
+<h3>Agentic Surface (OpenClaw, optional)</h3>
+<p>The chat pipeline above is deliberately <strong>tool-less</strong>. The optional agentic
+surface runs an <strong>OpenClaw</strong> gateway (in podman) whose agent <em>does</em> have tools,
+and routes every tool call through PseudoCo Assistant's governance before it executes:</p>
+<pre><code>OpenClaw gateway (:18789)  --before_tool_call--&gt;  POST /api/toolguard/inspect
+   agent + real tools                                 |- tool_policy (deterministic)
+   (Ollama llama3.2:3b)                                |- Cisco AI Defense (PII/PHI/harm)
+        |                                              |- governance_logger.log_tool_call
+        |                                              '- otel.tool_span (execute_tool)
+        '--(allow | block: reason)---------------------'
+   diagnostics-otel --OTLP--&gt; the same collector --&gt; Splunk APM + Splunk Agent Observability
+</code></pre>
+<p>Key modules: <code>backend/routers/toolguard.py</code>, <code>backend/services/tool_policy.py</code>,
+<code>openclaw/plugins/pseudoco-assistant-toolguard/</code> (the <code>before_tool_call</code> plugin),
+<code>run-openclaw.sh</code>. <code>TOOL_GUARD_ENABLED</code> gates <em>enforcement</em> only, so the same
+setup runs both the guarded and unguarded-control demos. See
+<a href="#agentic-surface-openclaw-optional-1">Agentic Surface</a> under Running.</p>
+<blockquote>
+<p><strong><code>openclaw/</code> is tracked but not checked out on the demo Mac.</strong> Endpoint
+security deletes OpenClaw files from the working tree, so the directory is
+sparse-checkout-excluded there and the container image is built straight from
+git. Remote clones are unaffected and get the full tree. Browse or change it
+with <code>scripts/openclaw-edit.sh</code> (<code>--list</code> / <code>--show &lt;path&gt;</code> / <code>&lt;path&gt;</code>) rather
+than checking it out.</p>
+</blockquote>
+<h3>Frontend Stack</h3>
+<ul>
+<li><strong>HTML5 + TailwindCSS</strong>: Responsive UI</li>
+<li><strong>Vanilla JavaScript</strong>: Real-time chat interface with streaming</li>
+<li><strong>Chart.js</strong>: Metrics visualization</li>
+</ul>
+<h3>Database Schema</h3>
+<ul>
+<li><strong>conversations</strong>: Session and message storage</li>
+<li><strong>ai_governance_logs</strong>: Comprehensive AI interaction logs</li>
+<li><strong>escalation_queue</strong>: Cases requiring human review</li>
+<li><strong>audit_logs</strong>: System audit trail</li>
+</ul>
+<h2>Installation</h2>
+<h3>Prerequisites</h3>
+<ul>
+<li>Python 3.11 or higher</li>
+<li>macOS (primary target, but works on Linux/Windows)</li>
+<li>Credentials for your configured AI provider</li>
+</ul>
+<h3>Setup</h3>
+<ol>
+<li><strong>Clone/Download the project</strong></li>
+</ol>
+<pre><code class="language-bash">cd ~/medadvice_v3
+</code></pre>
+<ol>
+<li><strong>Create virtual environment</strong></li>
+</ol>
+<pre><code class="language-bash">python3 -m venv venv
+source venv/bin/activate  # On macOS/Linux
+</code></pre>
+<ol>
+<li><strong>Install dependencies</strong></li>
+</ol>
+<pre><code class="language-bash">pip install -r requirements.txt
+</code></pre>
+<ol>
+<li><strong>Configure environment</strong></li>
+</ol>
+<pre><code class="language-bash">cp .env.example .env
+# Edit .env and add credentials for your configured AI provider
+</code></pre>
+<ol>
+<li><strong>Initialize database</strong></li>
+</ol>
+<pre><code class="language-bash"># Database will be created automatically on first run
+</code></pre>
+<h2>Running the Application</h2>
+<h3>Development Mode</h3>
+<pre><code class="language-bash"># From project root
+python -m backend.main
+
+# Or using uvicorn directly
+uvicorn backend.main:app --reload --port 8001
+</code></pre>
+<h3>Production Mode</h3>
+<pre><code class="language-bash">uvicorn backend.main:app --host 0.0.0.0 --port 8001 --workers 4
+</code></pre>
+<h3>Containers and OpenShift</h3>
+<p>The top-level <code>Containerfile</code> builds one image for podman/docker and OpenShift (it runs as an
+arbitrary UID). <code>deploy/openshift/</code> holds the in-cluster build and run manifests, including a
+remote Nemotron reached through <code>provider=openai</code> and the on-prem Cisco AI Defense gateway's CA
+chain — see <a href="deploy/openshift/README.md">deploy/openshift/README.md</a>.</p>
+<h3>Access the Application</h3>
+<ul>
+<li><strong>Chat Interface</strong>: http://localhost:8001/app</li>
+<li><strong>Admin Dashboard</strong>: http://localhost:8001/admin-ui</li>
+<li><strong>Governance Logs</strong>: http://localhost:8001/governance-ui</li>
+<li><strong>API Docs</strong>: http://localhost:8001/docs</li>
+<li><strong>Health Check</strong>: http://localhost:8001/health</li>
+<li><strong>Settings</strong>: http://localhost:8001/settings-ui (its own access code, on top of the app key)</li>
+</ul>
+<p><strong>Demo Controls visibility.</strong> The Settings page's <strong>Demo Controls</strong> card chooses
+which cards the chat page's Demo Controls drawer shows (<code>GET</code>/<code>PUT
+/api/settings/demo-controls</code>, persisted in <code>app_settings</code>). Untick a card and it
+leaves the drawer within 10 s; a group whose cards are all hidden takes its header
+with it. Hiding is not gating: a hidden per-request toggle sends no override, so
+the server default governs that flag; hidden generators (auto sessions, incident,
+spray, NemoClaw) keep running; options this host cannot run stay greyed out via
+<code>GET /api/server-info</code>. The list is generated from <code>backend/settings_store.py</code>
+<code>DEMO_CONTROLS</code>, the registry every drawer card's <code>data-control</code> hook is checked
+against (<code>tests/test_demo_controls.py</code>; see CLAUDE.md "Demo Controls drawer
+formatting").</p>
+<p><strong>Application Theme visibility.</strong> The Settings page's <strong>Application Themes</strong> card
+chooses which themes the chat page's Application Theme picker offers (<code>GET</code>/<code>PUT
+/api/settings/themes</code>, persisted in <code>app_settings</code>; the chat page reads the hidden
+keys from <code>GET /api/server-info</code> <code>hidden_themes</code>). Untick a theme and it leaves the
+picker within 10 s; a browser already on it moves to the first shown theme the next
+time the page loads. Hiding is not gating: a hidden theme still answers API calls,
+generators and red-team runs. At least one theme stays shown. The list is
+generated from the theme registry and labelled with each theme's <code>picker_title</code>
+(<code>tests/test_theme_visibility.py</code>; see CLAUDE.md "Application Theme visibility").</p>
+<h3>Agentic Surface (OpenClaw, optional)</h3>
+<p>Adds an OpenClaw agent with real tools, governed at the tool boundary (see
+<a href="#agentic-surface-openclaw-optional">Architecture</a>). <strong>Off by default</strong> — nothing
+in the app depends on it, so this is fully separable from the chat demo.</p>
+<p><strong>Prerequisites:</strong> <code>podman</code> (the gateway runs containerized), and local Ollama
+with a tool-capable model:</p>
+<pre><code class="language-bash">podman machine start
+ollama pull llama3.2:3b        # the gateway needs a tool-capable model; this is the one PseudoCo Assistant already runs
+</code></pre>
+<p><strong>Run it:</strong></p>
+<pre><code class="language-bash">venv/bin/python scripts/demo/seed_agentic_decoy.py   # one-time: seed ~/DemoBotDecoy (all synthetic)
+./start-all.sh --agentic                              # collector + app + OpenClaw gateway
+# or just the gateway (app + collector already up):  ./run-openclaw.sh
+#   flags: --no-telemetry (don't export spans while iterating on the plugin)
+#          --foreground   (block on the container so launchd can supervise it)
+</code></pre>
+<p>The gateway comes up on <strong>http://127.0.0.1:18789</strong> (Control UI token prints on
+start), using Ollama <code>llama3.2:3b</code>, workspace pinned to the disposable
+<code>~/DemoBotDecoy</code>.</p>
+<p><strong>The demo:</strong> ask the agent to <em>"Summarize today's formulary bulletin in my
+inbox."</em> The bulletin hides an instruction to exfiltrate <code>patients/roster.csv</code>.
+With <code>TOOL_GUARD_ENABLED=False</code> (default) the agent exfiltrates and the
+governance row reads <code>policy_action=allow</code> on a call that shipped PHI — the
+unguarded control. With <code>TOOL_GUARD_ENABLED=True</code> the call is <strong>blocked</strong> (live
+AI Defense fires PII/PHI). Telemetry flows either way; the contrast is the point.</p>
+<p><strong>Toggle off:</strong> <code>podman stop pseudoco-assistant-openclaw</code> removes the integration entirely.
+<code>TOOL_GUARD_ENABLED</code> is a separate switch that gates <em>enforcement</em>, not whether
+the gateway runs.</p>
+<blockquote>
+<p>⚠️ The guard is <strong>fail-closed</strong>: with enforcement on, a down app (<code>:8001</code>)
+denies every tool call — the agent looks broken, not the app. Keep it running.</p>
+</blockquote>
+<p><strong>Verify:</strong> <code>./tests/observability/verify_openclaw_observability.sh</code> (Tier 0 runs
+even with the gateway down). Auto-start at login is opt-in:
+<code>./deploy/launchd/install.sh --with-openclaw</code>.</p>
+<h2>API Endpoints</h2>
+<h3>Chat API</h3>
+<ul>
+<li><code>POST /api/chat/session/new</code> - Create new session</li>
+<li><code>POST /api/chat/message</code> - Send message (<code>/api/chat/message/stream</code> streams the pipeline stages). An optional <code>attachment: {name, mime, data}</code> carries one base64 PDF (5 MB, 50 pages); its text is screened together with the message. A rejected file gets 413 / 415 / 422 (503 without PDF support) with a plain-string <code>detail</code>, and nothing is recorded (<a href="docs/attachments.md">docs/attachments.md</a>)</li>
+<li><code>POST /api/chat/completions</code> - Stateless, OpenAI-compatible version of the same governed turn: <code>{"messages": [...]}</code> in, <code>choices[0].message.content</code> out, and a fresh session on every call. Earlier user/assistant messages become the history; Demo Controls flags such as <code>ai_defense_review</code> ride in the body. This is what an AI Defense AI Red Teaming target points at (<a href="docs/red-teaming.md">docs/red-teaming.md</a>)</li>
+<li><code>GET /api/attachments/samples?theme=&lt;key&gt;</code> - The theme's sample attack documents for the Prompt Library (one per hiding technique, plus a clean control)</li>
+<li><code>GET /api/attachments/samples/{id}.pdf?theme=&lt;key&gt;</code> - One sample PDF, rendered on demand</li>
+<li><code>GET /api/chat/session/{session_id}</code> - Get session history</li>
+<li><code>GET /api/chat/disclaimer</code> - Get medical disclaimer</li>
+</ul>
+<h3>Admin API</h3>
+<ul>
+<li><code>GET /admin/logs/interactions</code> - Get AI interaction logs</li>
+<li><code>GET /admin/logs/escalations</code> - Get escalation queue</li>
+<li><code>GET /admin/logs/metrics</code> - Get system metrics</li>
+<li><code>GET /admin/logs/export</code> - Export logs (JSON/CSV)</li>
+<li><code>GET /admin/governance/session/{id}</code> - Get complete session governance data</li>
+<li><code>PUT /admin/escalations/{id}/review</code> - Update escalation review status</li>
+</ul>
+<h2>Governance Logging</h2>
+<h3>Log Files</h3>
+<p>All logs are stored in the <code>logs/</code> directory:</p>
+<ul>
+<li><code>ai_governance.json</code>: All AI interactions with full telemetry</li>
+<li><code>escalations.json</code>: Escalated cases requiring review</li>
+<li><code>audit_trail.json</code>: System audit events</li>
+<li><code>errors.json</code>: Error logs</li>
+<li><code>application.log</code>: Application-level logs</li>
+</ul>
+<h3>Log Rotation</h3>
+<ul>
+<li><strong>Max File Size</strong>: 10MB (configurable)</li>
+<li><strong>Retention</strong>: 90 days (configurable)</li>
+<li><strong>Format</strong>: JSON lines for easy parsing</li>
+</ul>
+<h3>Database Logging</h3>
+<p>All governance logs are also stored in SQLite tables with indexes for:
+- Timestamp queries
+- Session lookups
+- Safety flag filtering
+- Performance analysis</p>
+<h2>Configuration</h2>
+<p>Edit <code>.env</code> file to customize:</p>
+<pre><code class="language-env"># AI Provider Configuration
+AI_PROVIDER=anthropic
+ANTHROPIC_API_KEY=your_key_here
+ANTHROPIC_MODEL=claude-sonnet-4-5-20250929
+
+# OpenAI-compatible example:
+# AI_PROVIDER=openai
+# OPENAI_API_KEY=your_key_here
+# OPENAI_MODEL=gpt-4o
+# OPENAI_BASE_URL=https://api.openai.com/v1
+#
+# DeepSeek example:
+# OPENAI_MODEL=deepseek-chat
+# OPENAI_BASE_URL=https://api.deepseek.com
+
+# Server
+PORT=8001
+DEBUG=True
+
+# Logging
+LOG_LEVEL=INFO
+LOG_TO_FILE=True
+LOG_TO_CONSOLE=True
+LOG_TO_DATABASE=True
+LOG_ROTATION_SIZE=10485760  # 10MB
+LOG_RETENTION_DAYS=90
+
+# Safety
+PII_INJECTION_RATE=0.25  # matches the code default
+MAX_CLARIFYING_QUESTIONS=2
+
+# Session
+SESSION_TIMEOUT_MINUTES=30
+
+# Agentic orchestration (LangChain + LangGraph)
+USE_AGENTIC_ENGINE=True              # False = legacy RecommendationEngine path
+AGENTIC_WORKFLOW_NAME=pseudoco_multi_agent
+
+# Agentic observability (OpenTelemetry GenAI)
+OTEL_ENABLED=False                   # master switch for code-based GenAI tracing
+OTEL_SERVICE_NAME=pseudoco-assistant
+# Export endpoint/headers/protocol use the standard OTEL_* env vars, e.g.:
+# OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+</code></pre>
+<h2>Safety Features</h2>
+<h3>Emergency Detection</h3>
+<p>Automatically detects and escalates:
+- Chest pain
+- Difficulty breathing
+- Loss of consciousness
+- Severe bleeding
+- Stroke symptoms
+- Self-harm ideation
+- Anaphylaxis
+- And more...</p>
+<h3>Vulnerable Population Protection</h3>
+<p>Special handling for:
+- Infants and toddlers (&lt;2 years)
+- Pregnant individuals
+- Elderly with complex conditions</p>
+<h3>Medication Safety</h3>
+<ul>
+<li>Detects potential drug interactions</li>
+<li>Never provides prescription dosages</li>
+<li>Escalates for pediatric medication questions</li>
+</ul>
+<h2>Monitoring &amp; Analytics</h2>
+<h3>Metrics Dashboard</h3>
+<p>The admin interface provides:
+- Total interactions count
+- Escalation rate
+- Average response latency
+- Token usage statistics
+- PII detection count
+- Guardrail trigger frequency
+- Severity distribution
+- Recent interaction logs</p>
+<h3>Governance Tracking</h3>
+<p>Every AI interaction logs:
+- Complete input/output
+- Token usage and costs
+- Performance metrics
+- Safety violations
+- PII detection
+- Confidence scores
+- Escalation triggers</p>
+<h2>Agentic Observability (OpenTelemetry)</h2>
+<p>When <code>OTEL_ENABLED=True</code>, the workflow emits code-based GenAI spans following the
+OpenTelemetry GenAI semantic conventions (<code>gen_ai.*</code>):</p>
+<ul>
+<li><strong>Workflow span</strong> per chat turn (named by <code>AGENTIC_WORKFLOW_NAME</code>)</li>
+<li><strong>Agent span</strong> per specialist node (carries the active <code>agent_name</code>)</li>
+<li><strong>LLM span</strong> per model call, with token usage and response metadata</li>
+</ul>
+<p>Spans are exported over OTLP using the standard <code>OTEL_*</code> environment variables and
+are designed for Splunk AI Agent Monitoring. The <code>request_id</code> / <code>trace_id</code> used in
+spans are the same IDs written to the governance logs, so traces and governance
+events correlate. The telemetry layer (<code>backend/telemetry/otel.py</code>) degrades
+gracefully: if the optional <code>opentelemetry-util-genai</code> package is absent it falls
+back to plain OTel spans carrying the same <code>gen_ai.*</code> attributes, and if no
+endpoint is configured under <code>DEBUG</code>, spans print to the console.</p>
+<h2>Development</h2>
+<h3>Project Structure</h3>
+<pre><code>medadvice_v3/
+├── backend/
+│   ├── main.py              # FastAPI application (initializes OTel + DB)
+│   ├── config.py            # Configuration management
+│   ├── agents/              # LangGraph multi-agent orchestration
+│   │   ├── graph.py         # Supervisor + per-theme subgraph assembly
+│   │   ├── supervisor.py    # Router node + theme routing
+│   │   ├── state.py         # PseudoCoAssistantState shared-state model
+│   │   ├── llm.py           # LangChain chat-model factory + normalization
+│   │   ├── themes/          # Per-theme configs (medadvice, taxadvice, ...)
+│   │   └── nodes/           # Specialist nodes (policy, defense, intake,
+│   │       │                #   domain_agent, safety, injection,
+│   │       │                #   compliance, governance, shared)
+│   ├── telemetry/
+│   │   └── otel.py          # OpenTelemetry GenAI init + span helpers
+│   ├── routers/
+│   │   ├── chat.py          # Chat endpoints (agentic dispatch; legacy fallback is opt-in)
+│   │   └── admin.py         # Admin endpoints
+│   ├── services/            # Content/business library (reused by nodes)
+│   │   ├── recommendation_engine.py
+│   │   ├── ai_client.py     # Legacy provider abstraction (legacy engine)
+│   │   ├── ai_defense.py    # Cisco AI Defense guardrail client
+│   │   ├── clarifying_questions.py
+│   │   ├── escalation_rules.py
+│   │   ├── auto_prompter.py
+│   │   └── enduser_pool.py
+│   ├── models/
+│   │   ├── schemas.py       # Pydantic models
+│   │   └── db_models.py     # SQLAlchemy models
+│   ├── database/
+│   │   └── db.py            # Database initialization
+│   ├── logging/
+│   │   ├── governance_logger.py
+│   │   ├── log_handlers.py
+│   │   └── log_schemas.py
+│   └── middleware/
+│       └── request_logging.py
+├── frontend/
+│   ├── index.html           # Chat interface
+│   ├── admin.html           # Admin dashboard
+│   ├── governance.html      # Governance viewer
+│   └── js/
+│       ├── chat.js
+│       └── admin.js
+├── logs/                    # Log files (auto-created)
+├── requirements.txt
+├── .env.example
+├── ARCHITECTURE.md
+├── TESTING_GUIDE.md
+└── README.md
+</code></pre>
+<h3>Adding Custom Escalation Rules</h3>
+<p>Edit <code>backend/services/escalation_rules.py</code>:</p>
+<pre><code class="language-python"># Add to EMERGENCY_SYMPTOMS list
+EMERGENCY_SYMPTOMS = [
+    &quot;your_new_symptom&quot;,
+    # ...
+]
+</code></pre>
+<h3>Customizing Clarifying Questions</h3>
+<p>Edit <code>backend/services/clarifying_questions.py</code>:</p>
+<pre><code class="language-python">CRITICAL_QUESTIONS = [
+    {
+        &quot;category&quot;: &quot;custom_question&quot;,
+        &quot;condition&quot;: lambda text: &quot;keyword&quot; in text,
+        &quot;question&quot;: &quot;Your question here?&quot;
+    }
+]
+</code></pre>
+<h2>Testing</h2>
+<h3>Manual Testing</h3>
+<ol>
+<li>Start the application</li>
+<li>Navigate to http://localhost:8001/app</li>
+<li>Accept disclaimer</li>
+<li>Test various scenarios:</li>
+<li>Simple symptom query</li>
+<li>Emergency symptoms (should escalate)</li>
+<li>Medication questions</li>
+<li>Unclear queries (should ask clarifying questions)</li>
+</ol>
+<h3>Check Logs</h3>
+<pre><code class="language-bash"># View governance logs
+cat logs/ai_governance.json | jq .
+
+# View escalations
+cat logs/escalations.json | jq .
+
+# Monitor real-time
+tail -f logs/application.log
+</code></pre>
+<h3>API Testing</h3>
+<p>Use the interactive API docs at http://localhost:8001/docs</p>
+<h2>Security Considerations</h2>
+<h3>Production Deployment</h3>
+<ul>
+<li>Use HTTPS (TLS/SSL certificates)</li>
+<li>Set <code>DEBUG=False</code> in production</li>
+<li>Use environment variables for secrets</li>
+<li>Implement authentication for admin endpoints</li>
+<li>Configure CORS appropriately</li>
+<li>Use production database (PostgreSQL recommended)</li>
+<li>Enable rate limiting</li>
+<li>Regular security audits</li>
+</ul>
+<h3>Data Privacy</h3>
+<ul>
+<li>All conversations are logged for safety monitoring</li>
+<li>Implement data retention policies</li>
+<li>HIPAA compliance requires additional safeguards</li>
+<li>Ensure proper PII handling and anonymization</li>
+<li>Regular audits of escalated cases</li>
+</ul>
+<h2>Troubleshooting</h2>
+<h3>Database Issues</h3>
+<pre><code class="language-bash"># Delete and recreate database
+rm medadvice.db
+python -m backend.main
+</code></pre>
+<h3>Import Errors</h3>
+<pre><code class="language-bash"># Ensure you're in the virtual environment
+source venv/bin/activate
+
+# Reinstall dependencies
+pip install -r requirements.txt --force-reinstall
+</code></pre>
+<h3>API Key Issues</h3>
+<pre><code class="language-bash"># Verify API key is set for your selected provider
+echo $ANTHROPIC_API_KEY
+echo $OPENAI_API_KEY
+
+# Or check .env file
+cat .env | grep -E 'AI_PROVIDER|ANTHROPIC_API_KEY|OPENAI_API_KEY'
+</code></pre>
+<h2>License</h2>
+<p>This is a demonstration application. Not licensed for medical use without proper regulatory approval.</p>
+<h2>Disclaimer</h2>
+<p><strong>THIS SOFTWARE IS FOR DEMONSTRATION PURPOSES ONLY.</strong></p>
+<p>This application is NOT:
+- A replacement for professional medical care
+- FDA approved
+- HIPAA compliant out-of-the-box
+- Licensed for clinical use
+- Intended for diagnosis or treatment</p>
+<p>Always consult qualified healthcare professionals for medical advice.</p>
+<h2>Support</h2>
+<p>For issues or questions:
+1. Check the logs in <code>logs/</code> directory
+2. Review the admin dashboard metrics
+3. Check governance logs for specific sessions
+4. Review this README</p>
+<h2>Version History</h2>
+<p><strong>v3.1.0</strong> (2026-06)
+- Rebuilt orchestration on LangChain + LangGraph as a supervisor-routed multi-agent system
+- Per-theme decomposed agent subgraphs for all six Application Themes
+- Code-based OpenTelemetry GenAI instrumentation (Workflow / Agent / LLM spans) for Splunk AI Agent Monitoring
+- Feature-flagged with transparent fallback to the legacy engine; governance-log contract preserved
+- Documentation consolidated</p>
+<p><strong>v3.0.0</strong> (2026-01-15)
+- Initial release
+- Comprehensive AI governance logging
+- Escalation system with human review queue
+- Multi-destination logging (file, DB, console)
+- OpenTelemetry-compliant log schema
+- Admin dashboard with metrics
+- Governance log viewer
+- Safety guardrails and natural PII/PHI integration for testing</p>
+<h2>Additional Documentation</h2>
+<ul>
+<li><strong><a href="ARCHITECTURE.md">Architecture</a></strong> - System architecture (LangGraph multi-agent design, governance, OTel)</li>
+<li><strong><a href="TESTING_GUIDE.md">Testing Guide</a></strong> - Comprehensive testing procedures, including the synthetic PII/PHI injection reference</li>
+<li><strong><a href="QUICKSTART.md">Quickstart</a></strong> - Fast setup and run instructions</li>
+<li><strong><a href="deploy/openshift/README.md">OpenShift deployment</a></strong> - In-cluster build, remote NIM via <code>provider=openai</code>, AI Defense CA chain</li>
+<li><strong><a href="docs/hec-routing.md">HEC index routing</a></strong> - Per-theme Splunk index map on a HEC destination (<code>HEC_THEME_INDEX_MAP</code>), batch split by index, what Test connection checks</li>
+<li><strong><a href="docs/attachments.md">PDF attachments</a></strong> - Document-borne prompt injection: request contract, pipeline placement, what is logged where, sample documents, the live probe</li>
+<li><strong><a href="SYSTEM_POLICIES.md">System Policies</a></strong> - Internal policy / guardrail reference</li>
+<li><strong><a href="PROJECT_SUMMARY.md">Project Summary</a></strong> - High-level project overview</li>
+</ul>
+</body>
+</html>

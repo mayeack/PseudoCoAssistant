@@ -1292,6 +1292,7 @@ def _default_destination() -> Dict[str, Any]:
         "id": "", "name": "New destination", "enabled": False, "url": "",
         "token": "", "verify_tls": True, "index": c.index, "source": c.source,
         "sourcetype": c.sourcetype, "host": c.host, "sourcetype_map": {},
+        "theme_index_map": {},
         "batch_size": c.batch_size, "flush_interval_s": c.flush_interval_s,
         "queue_max": c.queue_max, "request_timeout_s": c.request_timeout_s,
         "max_retries": c.max_retries,

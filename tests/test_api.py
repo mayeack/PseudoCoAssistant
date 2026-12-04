@@ -518,7 +518,13 @@ def _credential_gate_body(c, code, settings_store, settings_gate) -> None:
 def main() -> int:
     with TestClient(app) as c:
         # ---- public (no key) ----
-        check("GET /health -> 200 (public)", c.get("/health").status_code == 200)
+        health = c.get("/health")
+        check("GET /health -> 200 (public)", health.status_code == 200)
+        # 4.31.0: the startup hook builds the workflow graph once and reports it
+        # here (backend/agents/startup_check.py); "healthy" itself is unchanged.
+        check("GET /health reports the agentic engine startup check: agentic_engine is ok",
+              health.json().get("agentic_engine") == "ok" and health.json().get("status") == "healthy",
+              health.text[:200])
         check("GET /login -> 200 (public)", c.get("/login").status_code == 200)
 
         # ---- auth gating: gated endpoints reject without the key (401 JSON) ----
@@ -1251,7 +1257,7 @@ def main() -> int:
               'id="hostCaps"' in s_html)
         check("Settings: a Duo sign-in chip rendered from gated.duo_signin",
               "g.duo_signin" in _js and "Duo sign-in:" in _js)
-        check("Settings: settings.js cache-buster bumped to v=14", "/static/js/settings.js?v=14" in s_html)
+        check("Settings: settings.js cache-buster bumped to v=15", "/static/js/settings.js?v=15" in s_html)
         # Accordion a11y: each toggle is a <button> nested INSIDE its <h2> (heading role preserved),
         # never an <h2> nested inside a <button> (which screen readers flatten away).
         check("Settings: headers use accordion <h2><button> (heading not nested in button)",

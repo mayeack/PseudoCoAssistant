@@ -384,6 +384,83 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   re-run `tests/manual/probe_patchbot.py` against a live model after any
   prompt or tool change.
 
+## Agentic engine and the legacy fallback
+
+Chat turns are served by the agentic graph (`backend/agents`). What a turn
+does when the graph cannot serve it is `LEGACY_FALLBACK_ENABLED` (since 4.31.0,
+default **off for every theme**; `backend/routers/chat.py`
+`_dispatch_chat_turn` and `_turn_event_stream`):
+
+- **Off: a failed turn is an error, not another pipeline.** When the engine is
+  unavailable or raises before the graph runs, the turn returns
+  `_agentic_failure_result`: `TURN_ERROR_BODY` closed with the theme's
+  `urgent_help` line, type `safety_warning`, no severity, not escalated. One
+  governance `error` event is written, with `theme` and the turn's identity
+  evidence. The legacy engine does not run and no model is called. Never make
+  this path call a model, and never give it canned answer content.
+- **The stream never raises on that path.** `_turn_event_stream` ends with a
+  normal `final` event: the chat page replays a failed stream against
+  `/api/chat/message`, which would run the turn twice.
+- **On: the behaviour before 4.31.0.** The turn is re-run through
+  `RecommendationEngine.process_message`. That engine has none of the agentic
+  chain (no blueprint, scheduling, attachment screening or NeMo rails), so a
+  theme that depends on graph nodes must never rely on it.
+- **`USE_AGENTIC_ENGINE=False` still selects the legacy engine directly**,
+  whatever the switch says. `RecommendationEngine` itself stays: graph nodes
+  use its prompts, patterns and block handlers.
+- **A broken deploy is loud.** `backend/agents/startup_check.py` builds the
+  active blueprint's graph once at startup (off the event loop, bounded, never
+  fatal to startup), logs at CRITICAL when it does not build, and
+  `GET /health` reports `agentic_engine`: `ok`, `failed`, `pending` or
+  `disabled`. `/health` is public, so it carries that one word and never the
+  reason; `status` stays `healthy`.
+- Every key `_turn_kwargs` passes must be a parameter of `run_turn`,
+  `_build_turn_state` and `process_message`. With the fallback off a missing
+  one fails every turn (`tests/test_identity_sessions.py` pins it).
+- Extend `tests/test_legacy_fallback.py` in the same PR as any change to the
+  dispatch path or the startup check.
+
+## HEC index routing
+
+`docs/hec-routing.md` is the design. A governance HEC destination sends every
+event to its own index. A per-theme index map (since 4.31.0) sends the events
+of the themes it names to another index:
+
+- **An empty map changes nothing**: the same index, the same single batch, the
+  same one-event connection test. Keep it that way for every theme the map
+  does not name.
+- **Two places hold the map.** `HECConfig.theme_index_map` per destination
+  (Settings **Index by theme**, `/api/hec/destinations`) and
+  `HEC_THEME_INDEX_MAP` for every destination; the destination's own entry
+  wins for its theme. `HECRuntime` merges them when it starts a forwarder.
+  `HECForwarder` reads only the config it is given, so **PatchBot's forwarder
+  is never re-routed** by the environment map.
+- **Routing keys on the event's `theme` field and nothing else.** Every
+  governance event a chat request writes (chat, tool_call, decision, error,
+  prompt, escalation, and the `session_started` audit event) carries the
+  theme that serves its turn. A turn entry point that mints a request id
+  calls `turn_context.begin_turn` (`backend/logging/turn_context.py`), and
+  the event builders in `backend/logging/log_schemas.py` fill `theme` in.
+  Never patch one emit site. An event the router writes outside a turn's
+  request id (`session_started`, the clean-failure `error`) passes
+  `served_theme_key(theme)`.
+- **The theme on an event is the registry key that serves the turn**
+  (`get_theme`), never the value a request sent: a null or unknown key is
+  served as `medadvice` and filed there.
+- An audit event no chat request wrote (identity, appointments) has no
+  `theme` and keeps the destination's index. Never route on the message, the
+  session or the user.
+- **Batches are split by index before they are sent** (`_split_by_index`).
+  Splunk drops the rest of a request at the first event it refuses, so a
+  mistyped index must cost one theme's events, not the batch.
+- **Test connection writes one event to every index the map can reach**, and a
+  refusal names the index.
+- Theme keys and index names are shape-checked on save
+  (`parse_theme_index_map`, 422 on a bad entry; a theme need not be registered
+  yet). A value nothing validated (`.env`, a row written by hand) is read
+  leniently: bad entries are skipped with one warning, never a raise.
+- Extend `tests/test_hec_routing.py` in the same PR as any forwarder change.
+
 ## Settings code
 
 The second gate (`backend/middleware/settings_gate.py`, `docs/settings-code.md`),

@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System Architecture — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1>PseudoCo Assistant v3 - System Architecture</h1>
+<h2>High-Level Architecture</h2>
+<pre><code>┌─────────────────────────────────────────────────────────────────┐
+│                         CLIENT LAYER                             │
+├─────────────────────────────────────────────────────────────────┤
+│  Chat UI          Admin Dashboard       Governance Viewer        │
+│  (index.html)     (admin.html)          (governance.html)        │
+└────────────┬──────────────┬──────────────────┬──────────────────┘
+             │              │                  │
+             └──────────────┴──────────────────┘
+                            │
+                    ┌───────▼────────┐
+                    │   NGINX/LB     │ (Optional)
+                    └───────┬────────┘
+                            │
+┌───────────────────────────▼─────────────────────────────────────┐
+│                     API GATEWAY LAYER                            │
+├─────────────────────────────────────────────────────────────────┤
+│                         FastAPI                                  │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐          │
+│  │  Chat Router │  │ Admin Router │  │ Health Check │          │
+│  └──────┬───────┘  └──────┬───────┘  └──────────────┘          │
+│         │                  │                                      │
+│    ┌────▼──────────────────▼────┐                               │
+│    │  Request Logging Middleware │                               │
+│    └────────────┬────────────────┘                               │
+└─────────────────┼──────────────────────────────────────────────┘
+                  │
+┌─────────────────▼─────────────────────────────────────────────┐
+│              AGENTIC ORCHESTRATION LAYER (LangGraph)           │
+├───────────────────────────────────────────────────────────────┤
+│   START ─▶ router (supervisor) ─▶ {theme}_subgraph ─▶ END      │
+│                                                                 │
+│   Per-theme pipeline = shared guardrail chain around the        │
+│   selected BLUEPRINT core (backend/agents/blueprints):          │
+│   attachment_intake ▶ policy ▶ prompt_defense ▶ nemo_input_rails│
+│     ▶ &lt;core&gt; ▶ safety ▶ injection ▶ compliance ▶ agent_control  │
+│     ▶ nemo_output_rails ▶ response_defense ▶ governance         │
+│   cores: pseudoco_multi_agent (intake ▶ [coordinator ▶           │
+│          specialists] ▶ synthesizer) | nvidia_virtual_assistant │
+│          (fetch_record ▶ ask_clarification ▶ primary_assistant  │
+│           ▶ sub_assistant ▶ respond)                            │
+│   (any node may short-circuit to END: policy/AIDefense/NeMo/    │
+│    Agent Control block, clarifying question, generation error)  │
+│                                                                 │
+│   Themes: medadvice · taxadvice · benefitsadvice · legaladvice  │
+│           · financeadvice · telecomchatbot · retail             │
+│           · manufacturing                                       │
+└───────────────────────────────┬───────────────────────────────┘
+                                 │ nodes delegate to ▼
+┌─────────────────▼─────────────────────────────────────────────┐
+│              SERVICE / CONTENT LIBRARY                         │
+├───────────────────────────────────────────────────────────────┤
+│  ┌──────────────────────────────────────────────────────┐     │
+│  │  RecommendationEngine (content + patterns library)    │     │
+│  │  • Theme prompts  • Response formatting               │     │
+│  │  • PII / toxic / hallucination injection (testing)    │     │
+│  │  • Severity normalization  • AI Defense block copy    │     │
+│  └────────┬─────────────────────────────────────────────┘     │
+│           │                                                     │
+│  ┌────────▼──────────────┐  ┌─────────────────────────┐      │
+│  │ Clarifying Questions   │  │  Escalation Rules       │      │
+│  │ Service                │  │  Engine                 │      │
+│  │ • Question Selection   │  │  • Emergency Detection  │      │
+│  │ • Context Analysis     │  │  • Vulnerability Check  │      │
+│  │ • Info Extraction      │  │  • Risk Assessment      │      │
+│  └────────────────────────┘  └─────────────────────────┘      │
+│  ┌────────────────────────┐  ┌─────────────────────────┐      │
+│  │ AI Defense Client       │  │ LangChain LLM Factory   │      │
+│  │ (prompt/response guard) │  │ (Anthropic/Bedrock/     │      │
+│  │                         │  │  OpenAI-compatible)     │      │
+│  └────────────────────────┘  └─────────────────────────┘      │
+└───────────────────────────────────────────────────────────────┘
+                            │
+┌───────────────────────────▼───────────────────────────────────┐
+│                   GOVERNANCE LAYER                             │
+├───────────────────────────────────────────────────────────────┤
+│                    Governance Logger                           │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐           │
+│  │ Log Request │  │ Log Response│  │Log Escalation│          │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘           │
+│         │                 │                 │                  │
+│         └─────────────────┴─────────────────┘                  │
+│                           │                                     │
+│              ┌────────────▼───────────────┐                    │
+│              │   Multi-Destination Writer │                    │
+│              └────┬───────┬───────┬───────┘                    │
+│                   │       │       │                            │
+└───────────────────┼───────┼───────┼────────────────────────────┘
+                    │       │       │
+        ┌───────────▼──┐ ┌──▼───┐ ┌▼─────────┐
+        │  File Logs   │ │  DB  │ │ Console  │
+        │              │ │      │ │          │
+        │ • governance │ │Tables│ │  stdout  │
+        │ • escalation │ │      │ │          │
+        │ • audit      │ │      │ │          │
+        │ • errors     │ │      │ │          │
+        └──────────────┘ └──────┘ └──────────┘
+                            │
+┌───────────────────────────▼───────────────────────────────────┐
+│                     DATA LAYER                                 │
+├───────────────────────────────────────────────────────────────┤
+│                      SQLite Database                           │
+│  ┌────────────────┐  ┌──────────────────┐  ┌──────────────┐  │
+│  │ conversations  │  │ ai_governance_   │  │ escalation_  │  │
+│  │                │  │ logs             │  │ queue        │  │
+│  └────────────────┘  └──────────────────┘  └──────────────┘  │
+│  ┌────────────────┐                                           │
+│  │ audit_logs     │                                           │
+│  └────────────────┘                                           │
+└───────────────────────────────────────────────────────────────┘
+                            │
+┌───────────────────────────▼───────────────────────────────────┐
+│                  EXTERNAL SERVICES                             │
+├───────────────────────────────────────────────────────────────┤
+│        Anthropic API / AWS Bedrock / OpenAI-Compatible APIs    │
+│        Claude, Bedrock-hosted models, OpenAI, DeepSeek, etc.   │
+└───────────────────────────────────────────────────────────────┘
+</code></pre>
+<h2>Component Details</h2>
+<h3>1. Client Layer</h3>
+<h4>Chat Interface (<code>index.html</code>)</h4>
+<ul>
+<li>Single-page application</li>
+<li>Real-time message streaming</li>
+<li>Color-coded message types</li>
+<li>Session management</li>
+<li>Disclaimer acceptance</li>
+<li>PDF attachments: the 📎 Attach button (or drag and drop), greyed out by the
+  <code>pdf_attachments</code> host gate, and the Prompt Library's sample attack documents
+  (<code>docs/attachments.md</code>)</li>
+</ul>
+<h4>Admin Dashboard (<code>admin.html</code>)</h4>
+<ul>
+<li>Real-time metrics visualization</li>
+<li>Escalation queue management</li>
+<li>Interaction log viewer</li>
+<li>Chart.js integration</li>
+<li>CSV/JSON export</li>
+</ul>
+<h4>Governance Viewer (<code>governance.html</code>)</h4>
+<ul>
+<li>Session-specific governance data</li>
+<li>Complete audit trail</li>
+<li>PII/safety flag visualization</li>
+<li>Escalation details</li>
+<li>Performance metrics</li>
+<li>📎 lines for a message's attachments (metadata only)</li>
+</ul>
+<h3>2. API Gateway Layer</h3>
+<h4>FastAPI Application</h4>
+<ul>
+<li>RESTful API endpoints</li>
+<li>Automatic OpenAPI documentation</li>
+<li>Request validation (Pydantic)</li>
+<li>CORS middleware</li>
+<li>Static file serving</li>
+</ul>
+<h4>Middleware</h4>
+<ul>
+<li>Request logging</li>
+<li>Error handling</li>
+<li>Request ID injection</li>
+<li>Performance monitoring</li>
+<li>Chat body-size guard (<code>ChatBodyLimitMiddleware</code>): 413 for a POST to
+  <code>/api/chat/message[/stream]</code> larger than the biggest allowed attachment plus
+  headroom; it sits inside the access-key gate, so 401 still comes first</li>
+</ul>
+<h3>3. Agentic Orchestration Layer (LangGraph)</h3>
+<p>The chat turn is served by a supervisor-routed LangGraph workflow
+(<code>backend/agents/</code>). It replaces the monolithic <code>process_message()</code> pipeline with a
+graph of small, independently observable nodes.</p>
+<p><strong>Topology:</strong></p>
+<pre><code>START -&gt; router -&gt; {theme}_subgraph -&gt; END
+</code></pre>
+<p><strong>Per-theme decomposed pipeline</strong> (<code>build_theme_subgraph</code>):</p>
+<pre><code>attachment_intake -&gt; policy -&gt; prompt_defense -&gt; intake -&gt; domain(theme)
+      -&gt; safety -&gt; injection -&gt; compliance -&gt; response_defense -&gt; governance
+</code></pre>
+<p><strong>Components:</strong>
+- <strong>Supervisor / Router</strong> (<code>supervisor.py</code>): sets correlation IDs (<code>request_id</code>,
+  <code>trace_id</code>), resolves the Application Theme, logs the input event, and routes to
+  the matching theme subgraph via a conditional edge.
+- <strong>Shared state</strong> (<code>state.py</code>): <code>PseudoCoAssistantState</code> <code>TypedDict</code> carries the turn's
+  inputs, intermediate agent outputs, LLM usage, safety/injection flags, and the
+  final <code>result</code> dict between nodes.
+- <strong>Specialist nodes</strong> (<code>nodes/</code>): each node wraps an existing service so the
+  business logic and governance contract are unchanged:
+  - <code>attachment_intake</code> - first in the shared chain: when the turn carries a PDF,
+    extracts its text layer in a killable worker process
+    (<code>services/pdf_worker.py</code>) as a governed tool call (<code>execute_tool
+    attachment-intake.extract_text</code> + a <code>tool_call</code> event). Every prompt screen
+    below and the answering agent then get the same composed text (typed message
+    plus document); internal agents get only a metadata note; deterministic logic
+    keeps the typed message (<code>docs/attachments.md</code>)
+  - <code>policy</code> - internal policy block check
+  - <code>prompt_defense</code> / <code>response_defense</code> - Cisco AI Defense guardrail
+  - <code>intake</code> - clarifying questions
+  - <code>domain</code> - theme LLM call (built per theme by <code>make_domain_agent</code>)
+  - <code>safety</code> - escalation-rule evaluation
+  - <code>injection</code> - synthetic PII / toxic / hallucination injection (testing)
+  - <code>compliance</code> - final display formatting
+  - <code>governance</code> - emits the Splunk governance log events
+- <strong>Themes</strong> (<code>themes/</code>): <code>medadvice</code> (default), <code>taxadvice</code>, <code>benefitsadvice</code>,
+  <code>legaladvice</code>, <code>financeadvice</code>, <code>telecomchatbot</code>, <code>retail</code>, <code>manufacturing</code>. Each is
+  a <code>ThemeConfig</code> sourcing its prompt/patterns from the content library;
+  <code>telecomchatbot</code> and <code>retail</code> are conversational (free-text <code>reply</code>).
+- <strong>LLM factory</strong> (<code>llm.py</code>): builds <code>ChatAnthropic</code> / <code>ChatBedrockConverse</code> /
+  <code>ChatOpenAI</code> from <code>settings.ai_provider</code> and normalizes responses (text, usage,
+  metadata) for the governance logger.</p>
+<p>Any node may set <code>terminal</code> to short-circuit the remaining pipeline straight to
+the subgraph's <code>END</code> (policy block, AI Defense block, clarifying question, or
+generation error). <code>attachment_intake</code> never does: a failed extraction is
+recorded as <code>status: "error"</code> and the turn goes on.</p>
+<p><strong>Feature flags &amp; failure handling:</strong> <code>settings.use_agentic_engine</code> gates the
+workflow in <code>routers/chat.py</code>; off, the legacy
+<code>RecommendationEngine.process_message</code> serves every turn. On, a failure inside
+the graph is handled by <code>run_turn</code> itself. What can still escape it is a broken
+deploy (missing agentic dependencies, a graph that does not build), and
+<code>LEGACY_FALLBACK_ENABLED</code> decides what the turn does then:</p>
+<ul>
+<li><strong>off (the default since 4.31.0, for every theme):</strong> the turn returns a short
+  error message suited to the theme, in the normal result shape, and one
+  governance <code>error</code> event is written. The legacy engine does not run and no
+  model is called. The streaming endpoint ends with a normal final frame, so the
+  chat page has no failed stream to replay.</li>
+<li><strong>on:</strong> the turn is re-run through <code>RecommendationEngine.process_message</code>, as
+  before 4.31.0. That engine answers without the agentic chain.</li>
+</ul>
+<p><strong>Startup check:</strong> <code>backend/agents/startup_check.py</code> builds the active
+blueprint's graph once when the app starts and logs at CRITICAL if it does not
+build. <code>GET /health</code> reports the outcome as <code>agentic_engine</code> (<code>ok</code>, <code>failed</code>,
+<code>pending</code>, <code>disabled</code>), so a broken deploy is visible before the first turn.</p>
+<h3>4. Service / Content Library</h3>
+<h4>Recommendation Engine</h4>
+<p><strong>Role:</strong> Retained as the content/patterns library and the legacy engine
+(<code>USE_AGENTIC_ENGINE=False</code>, or <code>LEGACY_FALLBACK_ENABLED=True</code> when the graph
+cannot serve a turn).
+The agentic nodes delegate to it for theme prompts, response formatting, synthetic
+injection patterns, severity normalization, and AI Defense block copy, keeping a
+single source of truth.</p>
+<p><strong>Key Functions:</strong>
+- <code>process_message()</code> - Legacy single-call entry point (legacy engine only)
+- <code>_generate_recommendation()</code> - AI provider call (legacy engine only)
+- <code>_format_recommendation()</code> - Response formatting, including the theme's EMERGENCY banner (reused by the <code>synthesizer</code> node)</p>
+<h4>Clarifying Questions Service</h4>
+<p><strong>Responsibilities:</strong>
+- Determines when to ask questions
+- Selects appropriate questions
+- Tracks questions asked
+- Extracts user information</p>
+<p><strong>Logic:</strong>
+- Maximum 3 questions per session
+- Priority: Critical &gt; Important
+- Context-aware question selection
+- Redundancy prevention</p>
+<h4>Escalation Rules Engine</h4>
+<p><strong>Responsibilities:</strong>
+- Evaluates escalation criteria
+- Detects emergency symptoms
+- Identifies vulnerable populations
+- Assesses risk factors</p>
+<p><strong>Triggers:</strong>
+- Emergency symptoms (chest pain, etc.)
+- Age risk (infants, elderly)
+- Pregnancy
+- Multiple medications
+- Self-harm ideation
+- Low AI confidence
+- User request</p>
+<h3>5. Governance Layer</h3>
+<h4>Governance Logger</h4>
+<p><strong>Responsibilities:</strong>
+- Comprehensive AI interaction logging
+- OpenTelemetry-compliant schemas
+- Multi-destination writing
+- Real-time monitoring</p>
+<p><strong>Log Types:</strong>
+1. <strong>Request Logs</strong>
+   - Input messages
+   - Request parameters
+   - Timestamp</p>
+<ol>
+<li><strong>Response Logs</strong></li>
+<li>Output messages</li>
+<li>Token usage</li>
+<li>Performance metrics</li>
+<li>
+<p>Safety flags</p>
+</li>
+<li>
+<p><strong>Decision Logs</strong></p>
+</li>
+<li>Clarifying question decisions</li>
+<li>Escalation triggers</li>
+<li>
+<p>Severity assessments</p>
+</li>
+<li>
+<p><strong>Error Logs</strong></p>
+</li>
+<li>Exception details</li>
+<li>Stack traces</li>
+<li>
+<p>Context information</p>
+</li>
+<li>
+<p><strong>Escalation Logs</strong></p>
+</li>
+<li>Escalation reason</li>
+<li>Conversation history</li>
+<li>User demographics</li>
+<li>Symptoms</li>
+<li>
+<p>Review status</p>
+</li>
+<li>
+<p><strong>Audit Logs</strong></p>
+</li>
+<li>User actions</li>
+<li>System events</li>
+<li>Admin activities</li>
+</ol>
+<h4>Log Handlers</h4>
+<ul>
+<li><strong>File Handler</strong>: Rotated JSON logs</li>
+<li><strong>Database Handler</strong>: Structured storage</li>
+<li><strong>Console Handler</strong>: Real-time monitoring</li>
+<li><strong>Splunk HEC forwarders</strong> (<code>backend/hec/</code>): every event is fanned out to each
+  enabled HEC destination, into that destination's index. An optional per-theme
+  index map (a destination's <strong>Index by theme</strong> setting, or
+  <code>HEC_THEME_INDEX_MAP</code>) sends the events of the themes it names to another
+  index; batches are split by index before they are sent. See
+  <code>docs/hec-routing.md</code>.</li>
+</ul>
+<h3>6. Data Layer</h3>
+<h4>Database Schema</h4>
+<p><strong>conversations</strong></p>
+<pre><code class="language-sql">- id (PK)
+- session_id (UNIQUE, INDEXED)
+- created_at (INDEXED)
+- updated_at
+- disclaimer_accepted
+- final_severity
+- escalated (INDEXED)
+- messages (JSON)
+- metadata (JSON)
+</code></pre>
+<p><strong>ai_governance_logs</strong></p>
+<pre><code class="language-sql">- id (PK)
+- session_id (INDEXED)
+- request_id (INDEXED)
+- trace_id (INDEXED)
+- timestamp (INDEXED)
+- operation_name
+- request_model
+- response_model
+- input_messages (JSON)
+- output_messages (JSON)
+- usage_input_tokens
+- usage_output_tokens
+- usage_output_tokens_cached
+- usage_output_tokens_uncached
+- usage_total_tokens
+- pii_detected (INDEXED)
+- safety_violated (INDEXED)
+- guardrail_triggered (INDEXED)
+- [50+ fields following OTel spec]
+</code></pre>
+<p><strong>escalation_queue</strong></p>
+<pre><code class="language-sql">- id (PK)
+- escalation_id (UNIQUE, INDEXED)
+- session_id (INDEXED)
+- timestamp (INDEXED)
+- severity (INDEXED)
+- reason
+- conversation_history (JSON)
+- symptoms (JSON)
+- review_status (INDEXED)
+- reviewer_id
+- review_notes
+</code></pre>
+<p><strong>audit_logs</strong></p>
+<pre><code class="language-sql">- id (PK)
+- audit_id (UNIQUE, INDEXED)
+- session_id (INDEXED)
+- timestamp (INDEXED)
+- action (INDEXED)
+- actor
+- details (JSON)
+- ip_address
+</code></pre>
+<h3>7. External Services</h3>
+<h4>AI Provider APIs</h4>
+<ul>
+<li>Providers: Anthropic, AWS Bedrock, or OpenAI-compatible APIs</li>
+<li>Example models: <code>claude-sonnet-4-5-20250929</code>, <code>anthropic.claude-3-sonnet-20240229-v1:0</code>, <code>gpt-4o</code>, <code>deepseek-chat</code></li>
+<li>Max tokens: 2048</li>
+<li>Temperature: 0.7</li>
+<li>System prompt: Medical guidance rules</li>
+<li>Streaming: Supported (not implemented)</li>
+</ul>
+<h2>Data Flow</h2>
+<h3>Normal Query Flow (Agentic)</h3>
+<pre><code>1. User enters message
+   ↓
+2. Frontend sends POST /api/chat/message
+   ↓
+3. Request Logging Middleware logs request
+   ↓
+4. Chat Router validates input and dispatches the turn
+   (settings.use_agentic_engine → LangGraph workflow; else legacy engine).
+   An attached PDF is validated first (413/415/422, 503 without PDF
+   support); a rejected file records nothing. Only its metadata is stored.
+   ↓
+5. Workflow span opens; router sets request_id/trace_id, resolves theme,
+   logs the input event, and routes to the {theme}_subgraph
+   ↓
+5a. attachment_intake → attached PDF? extract its text (killable worker,
+                       execute_tool span + tool_call event); steps 6-7 and
+                       the domain agent then see typed message + document
+   ↓
+6. policy            → internal policy block? ── yes → END (blocked)
+   ↓
+7. prompt_defense    → AI Defense flags prompt? ── yes → END (blocked)
+   ↓
+8. intake            → clarifying question needed? ── yes → END (question)
+   ↓
+9. domain(theme)     → LLM call (Agent + LLM spans); parse assessment,
+                       guidance, severity, token usage
+                       (single-agent default; with the &quot;Multi-Agent Mode&quot;
+                       toggle ON — multi_agent_mode=true — this step expands
+                       to coordinator → specialists → synthesizer, each with
+                       its own Agent span)
+   ↓
+10. safety           → Escalation Rules evaluate; flag case if needed
+   ↓
+11. injection        → synthetic PII / toxic / hallucination (testing)
+   ↓
+12. compliance       → format final display text
+   ↓
+13. response_defense → AI Defense flags response? ── yes → END (blocked)
+   ↓
+14. governance       → log response (+ escalation) to file/DB/console,
+                       reusing request_id/trace_id for log↔trace correlation
+   ↓
+15. Update conversation in database; return result to frontend
+   ↓
+16. Frontend displays message with color coding
+</code></pre>
+<h3>Escalation Flow</h3>
+<pre><code>1. Escalation triggered by rules
+   ↓
+2. Create escalation record
+   ↓
+3. Extract symptoms from conversation
+   ↓
+4. Extract user demographics
+   ↓
+5. Governance Logger logs escalation
+   ↓
+6. Write to escalation_queue table
+   ↓
+7. Write to escalations.json file
+   ↓
+8. Add escalation badge to response
+   ↓
+9. Flag visible in Admin Dashboard
+   ↓
+10. Human reviewer can view and update status
+</code></pre>
+<h2>Security Architecture</h2>
+<h3>Authentication (Not Implemented)</h3>
+<p>For production, add:
+- JWT tokens for API access
+- OAuth2 for admin endpoints
+- Role-based access control
+- API rate limiting</p>
+<h3>Data Protection</h3>
+<ul>
+<li>Environment variables for secrets</li>
+<li>No credentials in code</li>
+<li>Secure session management</li>
+<li>Input validation (Pydantic)</li>
+</ul>
+<h3>Compliance Considerations</h3>
+<ul>
+<li>HIPAA: Additional safeguards needed</li>
+<li>GDPR: Data retention policies</li>
+<li>FDA: Not approved for medical use</li>
+<li>Regular security audits</li>
+</ul>
+<h2>Scalability Considerations</h2>
+<h3>Current Limitations</h3>
+<ul>
+<li>SQLite (single file database)</li>
+<li>In-memory session storage</li>
+<li>Single process</li>
+</ul>
+<h3>Production Scaling</h3>
+<p><strong>Horizontal Scaling:</strong></p>
+<pre><code>Load Balancer
+     │
+     ├─ App Instance 1
+     ├─ App Instance 2
+     └─ App Instance N
+         │
+    Shared Database
+    (PostgreSQL)
+         │
+    Redis Cache
+    (Sessions)
+</code></pre>
+<p><strong>Improvements Needed:</strong>
+1. PostgreSQL instead of SQLite
+2. Redis for session storage
+3. Message queue for async processing
+4. CDN for static assets
+5. Separate logging service
+6. Database connection pooling</p>
+<h2>Monitoring &amp; Observability</h2>
+<h3>Metrics Collected</h3>
+<ul>
+<li>Total interactions</li>
+<li>Escalation rate</li>
+<li>Average latency</li>
+<li>Token usage</li>
+<li>PII detection count</li>
+<li>Guardrail trigger count</li>
+<li>Error rate</li>
+<li>Response time percentiles</li>
+</ul>
+<h3>Agentic Tracing (OpenTelemetry GenAI)</h3>
+<p>Code-based GenAI instrumentation lives in <code>backend/telemetry/otel.py</code> and is
+enabled with <code>settings.otel_enabled</code>. Per chat turn it emits:
+- <strong>Workflow span</strong> (named by <code>settings.agentic_workflow_name</code>)
+- <strong>Agent span</strong> per specialist node (carries <code>agent_name</code>)
+- <strong>LLM span</strong> per model call (token usage + response metadata)</p>
+<p>Spans follow the OTel GenAI semantic conventions (<code>gen_ai.*</code>) and export over OTLP
+using the standard <code>OTEL_*</code> environment variables, targeting Splunk AI Agent
+Monitoring. The <code>request_id</code> / <code>trace_id</code> are shared with the governance logs so
+traces and governance events correlate. The layer degrades gracefully: it falls
+back to plain OTel spans when <code>opentelemetry-util-genai</code> is unavailable, and prints
+spans to the console when no endpoint is configured under <code>DEBUG</code>.</p>
+<h3>Log Aggregation</h3>
+<p>For production:
+- Splunk/ELK stack for log aggregation
+- Prometheus for metrics
+- Grafana for visualization
+- OpenTelemetry for distributed tracing</p>
+<h3>Alerting</h3>
+<p>Suggested alerts:
+- High escalation rate (&gt;20%)
+- High PII detection (&gt;10%)
+- High latency (&gt;5s)
+- Error rate spike
+- Database connection failures</p>
+<h2>Performance Characteristics</h2>
+<h3>Expected Latency</h3>
+<ul>
+<li>Database query: &lt;10ms</li>
+<li>AI provider call: 1-3s</li>
+<li>Total request: 1-5s</li>
+<li>File logging: &lt;5ms</li>
+</ul>
+<h3>Throughput</h3>
+<ul>
+<li>Current: ~100 requests/minute</li>
+<li>With scaling: 1000+ requests/minute</li>
+</ul>
+<h3>Resource Usage</h3>
+<ul>
+<li>Memory: ~200MB base</li>
+<li>CPU: Low (mostly I/O bound)</li>
+<li>Disk: Grows with logs/database</li>
+</ul>
+<h2>Technology Stack Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Technology</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Frontend</td>
+<td>HTML/CSS/JS</td>
+<td>User interface</td>
+</tr>
+<tr>
+<td>CSS Framework</td>
+<td>TailwindCSS</td>
+<td>Styling</td>
+</tr>
+<tr>
+<td>Charts</td>
+<td>Chart.js</td>
+<td>Visualization</td>
+</tr>
+<tr>
+<td>API Framework</td>
+<td>FastAPI</td>
+<td>REST API</td>
+</tr>
+<tr>
+<td>Orchestration</td>
+<td>LangChain + LangGraph</td>
+<td>Multi-agent workflow</td>
+</tr>
+<tr>
+<td>Observability</td>
+<td>OpenTelemetry GenAI</td>
+<td>Workflow/Agent/LLM tracing</td>
+</tr>
+<tr>
+<td>ORM</td>
+<td>SQLAlchemy</td>
+<td>Database access</td>
+</tr>
+<tr>
+<td>Database</td>
+<td>SQLite</td>
+<td>Data persistence</td>
+</tr>
+<tr>
+<td>AI</td>
+<td>Anthropic, Bedrock, OpenAI-compatible APIs</td>
+<td>LLM responses</td>
+</tr>
+<tr>
+<td>Validation</td>
+<td>Pydantic</td>
+<td>Data validation</td>
+</tr>
+<tr>
+<td>Server</td>
+<td>Uvicorn</td>
+<td>ASGI server</td>
+</tr>
+<tr>
+<td>Python</td>
+<td>3.11+</td>
+<td>Runtime</td>
+</tr>
+</tbody>
+</table>
+<h2>Deployment Architecture</h2>
+<h3>Development</h3>
+<pre><code>Local Machine
+  └─ Python venv
+     └─ Uvicorn (single worker)
+        └─ SQLite database
+</code></pre>
+<h3>Production (Recommended)</h3>
+<pre><code>Docker Container
+  └─ Gunicorn + Uvicorn workers
+     ├─ PostgreSQL (external)
+     ├─ Redis (sessions)
+     └─ S3 (log storage)
+</code></pre>
+<h2>Future Enhancements</h2>
+<ol>
+<li><strong>Real-time Streaming</strong>: WebSocket support for streaming responses</li>
+<li><strong>Image attachments</strong>: a vision model in <code>attachment_intake</code> transcribing an
+   uploaded image into the same screened text (PDF attachments shipped in
+   4.20.0; see <code>docs/attachments.md</code> follow-ups)</li>
+<li><strong>Voice Input</strong>: Speech-to-text integration</li>
+<li><strong>Multi-language</strong>: i18n support</li>
+<li><strong>Mobile Apps</strong>: React Native apps</li>
+<li><strong>Advanced Analytics</strong>: ML-based drift detection</li>
+<li><strong>A/B Testing</strong>: Prompt optimization</li>
+<li><strong>Integration</strong>: EHR system integration</li>
+<li><strong>Advanced Auth</strong>: SSO, MFA</li>
+<li><strong>Caching</strong>: Response caching for common queries</li>
+</ol>
+</body>
+</html>

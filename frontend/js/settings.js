@@ -17,7 +17,9 @@ async function api(method, url, body) {
   let data = null;
   try { data = await r.json(); } catch (_) {}
   if (!r.ok) {
-    const detail = data && (data.detail || JSON.stringify(data));
+    let detail = data && (data.detail || JSON.stringify(data));
+    // A validation error (422) lists field errors: show what each one says.
+    if (Array.isArray(detail)) detail = detail.map(d => (d && d.msg) || JSON.stringify(d)).join('; ');
     throw new Error(detail || ('HTTP ' + r.status));
   }
   return data;
@@ -475,6 +477,12 @@ function num(label, f, value) {
     <input data-field="${f}" type="number" value="${attr(value)}"
       class="w-full p-2 border border-gray-300 rounded text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"></div>`;
 }
+// A destination's per-theme index map as the text its field edits. The server
+// stores an object; an unsaved edit kept across a tab switch is still text.
+function themeIndexText(m) {
+  if (typeof m === 'string') return m;
+  return Object.entries(m || {}).map(([theme, index]) => `${theme}=${index}`).join(', ');
+}
 function cardHTML(d) {
   const id = d.id;
   const tokenPh = d.token_present
@@ -497,6 +505,7 @@ function cardHTML(d) {
       ${field('Sourcetype', 'sourcetype', d.sourcetype || '')}
       ${field('Source', 'source', d.source || '')}
       ${field('Host', 'host', d.host || '')}
+      ${field('Index by theme (optional: theme=index, comma-separated; e.g. clientvalue=client_value)', 'theme_index_map', themeIndexText(d.theme_index_map))}
     </div>
     <label class="flex items-center gap-2 text-sm text-gray-700 mb-3">
       <input data-field="verify_tls" type="checkbox" ${d.verify_tls ? 'checked' : ''}> Verify TLS certificate</label>
@@ -532,6 +541,7 @@ function collectDest(card) {
     source: get('source').value.trim(),
     sourcetype: get('sourcetype').value.trim(),
     host: get('host').value.trim(),
+    theme_index_map: get('theme_index_map').value.trim(),   // the server parses and validates it
   };
   const tok = get('token').value.trim();
   if (tok) patch.token = tok;

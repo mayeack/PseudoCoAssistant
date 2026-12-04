@@ -45,8 +45,9 @@ from backend.agents.blueprints import DEFAULT_BLUEPRINT, get_blueprint
 from backend.agents.blueprints.guardrails import wire_guardrails
 from backend.agents.state import PseudoCoAssistantState, build_initial_state, identity_turn_fields
 from backend.agents.supervisor import route_to_theme, router_node
-from backend.agents.themes import THEMES
+from backend.agents.themes import THEMES, get_theme
 from backend.config import settings
+from backend.logging import turn_context
 from backend.logging.governance_logger import governance_logger
 from backend.models.schemas import MessageType, SeverityLevel
 from backend.telemetry import otel
@@ -182,6 +183,10 @@ def _build_turn_state(
         identity_session=identity_session,
     )
     state["request_id"] = str(uuid.uuid4())
+    # Every governance event of this request carries the turn's theme, whether
+    # or not its emit site passes one (backend/logging/turn_context.py). The
+    # registry key, as the router resolves it and the chat event reports it.
+    turn_context.begin_turn(state["request_id"], get_theme(state.get("theme")).key)
     # Provisional: replaced by the OTel trace id once the workflow span is open
     # (_adopt_otel_trace_id), before any governance event is written.
     state["trace_id"] = uuid.uuid4().hex

@@ -7,8 +7,14 @@ the forwarded "event" is a governance/audit log dict keyed by ``log_type``
 """
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from functools import lru_cache
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Tuple
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_INDEX = "main"
 DEFAULT_SOURCE = "medadvice"
@@ -33,6 +39,136 @@ def effective_host(destination_host: str = "") -> str:
     return stamp or str(destination_host or "").strip() or DEFAULT_HOST
 
 
+# ---------------------------------------------------------------------------
+# Per-theme index map (docs/hec-routing.md)
+# ---------------------------------------------------------------------------
+# A theme key as the registry spells it (``medadvice``, ``clientvalue``). The
+# map may name a theme this build does not register yet, so only the shape is
+# checked, never the registry.
+_THEME_KEY_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+# Splunk's rule for an index name: lowercase letters, digits, underscores and
+# hyphens, not starting with an underscore or a hyphen (so no internal index).
+_INDEX_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
+MAX_THEME_INDEX_ENTRIES = 32
+_NO_MAP: Mapping[str, str] = MappingProxyType({})
+
+
+def _map_entries(raw: Any) -> List[Tuple[Any, Any]]:
+    """The (theme, index) pairs of a map given as a dict or as
+    ``theme=index,theme=index`` text (commas or new lines between entries)."""
+    if raw is None:
+        return []
+    if isinstance(raw, Mapping):
+        return list(raw.items())
+    if not isinstance(raw, str):
+        raise ValueError("the theme index map must be an object or theme=index text")
+    pairs: List[Tuple[Any, Any]] = []
+    for part in raw.replace("\n", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        theme, sep, index = part.partition("=")
+        # No "=": kept with no index, so the entry is refused by name below.
+        pairs.append((theme, index if sep else None))
+    return pairs
+
+
+def _map_entry(theme: Any, index: Any) -> Tuple[str, str]:
+    """One validated (theme, index) pair; ``ValueError`` says what is wrong."""
+    if not isinstance(theme, str) or not isinstance(index, str):
+        raise ValueError(f"{theme!r} is not theme=index (for example clientvalue=client_value)")
+    theme, index = theme.strip().lower(), index.strip()
+    if not _THEME_KEY_RE.fullmatch(theme):
+        raise ValueError(f"{theme!r} is not a theme key (lowercase letters, digits, _ and -)")
+    if not _INDEX_NAME_RE.fullmatch(index):
+        raise ValueError(f"{index!r} (theme {theme}) is not a Splunk index name: lowercase letters, "
+                         "digits, _ and -, starting with a letter or a digit")
+    return theme, index
+
+
+def parse_theme_index_map(raw: Any) -> Dict[str, str]:
+    """A ``{theme: index}`` map from a dict or from ``theme=index,theme=index``
+    text (the Settings field and ``HEC_THEME_INDEX_MAP``). Theme keys are
+    lower-cased. ``ValueError`` on a malformed entry, so a typo is refused
+    when it is saved instead of becoming events Splunk rejects."""
+    out = dict(_map_entry(theme, index) for theme, index in _map_entries(raw))
+    if len(out) > MAX_THEME_INDEX_ENTRIES:
+        raise ValueError(f"the theme index map holds at most {MAX_THEME_INDEX_ENTRIES} themes")
+    return out
+
+
+def lenient_theme_index_map(raw: Any, where: str) -> Dict[str, str]:
+    """``parse_theme_index_map`` for a value nothing validated on the way in
+    (``.env``, a destination row written by hand): the entries that parse are
+    kept and the rest are named in one warning. Never raises -- a bad map must
+    not stop events from reaching the destination's own index."""
+    out: Dict[str, str] = {}
+    bad: List[str] = []
+    try:
+        entries = _map_entries(raw)
+    except ValueError as exc:
+        entries, bad = [], [str(exc)]
+    for theme, index in entries:
+        try:
+            key, value = _map_entry(theme, index)
+        except ValueError as exc:
+            bad.append(str(exc))
+            continue
+        if key in out or len(out) < MAX_THEME_INDEX_ENTRIES:
+            out[key] = value
+        else:
+            bad.append(f"{key}: more than {MAX_THEME_INDEX_ENTRIES} themes")
+    if bad:
+        logger.warning("hec_theme_index_map_invalid where=%s ignored=%s", where, "; ".join(bad))
+    return out
+
+
+@lru_cache(maxsize=8)
+def _env_theme_index_map(raw: str) -> Mapping[str, str]:
+    # Cached on the raw text, so the parse (and any warning about it) happens
+    # once per distinct value.
+    return MappingProxyType(lenient_theme_index_map(raw, "HEC_THEME_INDEX_MAP"))
+
+
+def env_theme_index_map() -> Mapping[str, str]:
+    """``HEC_THEME_INDEX_MAP`` (settings.hec_theme_index_map) as a read-only
+    map, empty when unset."""
+    from backend.config import settings
+
+    raw = str(getattr(settings, "hec_theme_index_map", "") or "").strip()
+    return _env_theme_index_map(raw) if raw else _NO_MAP
+
+
+def effective_theme_index_map(destination_map: Any = None) -> Dict[str, str]:
+    """The map in effect for one governance destination: ``HEC_THEME_INDEX_MAP``
+    applies to every destination, and the destination's own entries win per
+    theme (the more specific setting: a second Splunk stack may name the index
+    differently).
+
+    Only ``HECRuntime`` calls this, for the governance destinations. PatchBot's
+    forwarder is built from its own config and never sees the environment map,
+    so its events stay in its own index whatever this holds."""
+    merged = dict(env_theme_index_map())
+    if destination_map:
+        merged.update(lenient_theme_index_map(destination_map, "destination"))
+    return merged
+
+
+def index_for(default_index: str, mapping: Mapping[str, str], log_data: Any) -> str:
+    """The index one event is sent to: the index ``mapping`` (normalized
+    ``{theme: index}``) gives the event's ``theme``, else the destination's
+    own. An event with no ``theme`` (one no chat request wrote: an identity
+    or appointment audit event, the OpenClaw tool guard) and a theme the map
+    does not name are sent exactly as before."""
+    default = default_index or DEFAULT_INDEX
+    if not mapping or not isinstance(log_data, Mapping):
+        return default
+    theme = log_data.get("theme")
+    if not isinstance(theme, str) or not theme:
+        return default
+    return mapping.get(theme.strip().lower()) or default
+
+
 @dataclass
 class HECConfig:
     id: str = ""
@@ -47,6 +183,10 @@ class HECConfig:
     host: str = DEFAULT_HOST
     # Optional per-log-type sourcetype override, e.g. {"escalation": "medadvice:escalation"}
     sourcetype_map: Dict[str, str] = field(default_factory=dict)
+    # Optional per-theme index override, e.g. {"clientvalue": "client_value"}:
+    # an event whose ``theme`` is a key here is sent to that index instead of
+    # ``index``. Empty (the default) changes nothing. docs/hec-routing.md.
+    theme_index_map: Dict[str, str] = field(default_factory=dict)
     batch_size: int = 100
     flush_interval_s: float = 2.0
     queue_max: int = 10000

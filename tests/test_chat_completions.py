@@ -9,7 +9,13 @@ earlier turns, the validation errors, and that every ChatRequest flag carries
 over unchanged.
 
 Side-effect-safe like tests/test_api.py: the LLM boundary is stubbed, so no
-model call is made. pytest isn't installed; run standalone:
+model call is made. Like that suite it runs against the app's own database,
+governance logger and HEC destinations, so it drives ordinary turns only. What
+/completions answers when the agentic engine cannot serve a turn
+(LEGACY_FALLBACK_ENABLED) is pinned in tests/test_legacy_fallback.py, which
+has a temp database and captures every governance event: a made-up engine
+failure must never be written where a real one would be read. pytest isn't
+installed; run standalone:
 
     venv/bin/python tests/test_chat_completions.py        # exit 0 = pass
 """

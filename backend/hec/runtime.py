@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional
 
 from backend.hec.client import HECClient, HECSendResult
-from backend.hec.config import DEFAULT_INDEX, DEFAULT_SOURCE, HECConfig, effective_host
+from backend.hec.config import (DEFAULT_INDEX, DEFAULT_SOURCE, HECConfig, effective_host,
+                                effective_theme_index_map)
 from backend.hec.forwarder import HECForwarder, HECStats
 
 logger = logging.getLogger(__name__)
@@ -45,7 +47,11 @@ class HECRuntime:
                 # normalization) must not abort startup for the other, healthy
                 # forwarders — otherwise a single typo silently kills all HEC output.
                 try:
-                    fwd = HECForwarder(cfg, cfg.token)
+                    # The forwarder routes by the map in effect for this
+                    # destination: HEC_THEME_INDEX_MAP, then its own entries
+                    # (docs/hec-routing.md). Both empty = cfg unchanged.
+                    routed = replace(cfg, theme_index_map=effective_theme_index_map(cfg.theme_index_map))
+                    fwd = HECForwarder(routed, cfg.token)
                     await fwd.start()
                     self._forwarders[dest_id] = fwd
                 except Exception:
@@ -114,24 +120,44 @@ class HECRuntime:
 
     async def test_send(self, cfg: HECConfig) -> HECSendResult:
         """Send a one-off connectivity test event via an ad-hoc client,
-        independent of any running forwarder."""
+        independent of any running forwarder.
+
+        One event to the destination's index, then one to every other index
+        its per-theme map can route to (docs/hec-routing.md), each in its own
+        request: a token that may not write a mapped index would otherwise
+        pass the test and lose that theme's events. The first refusal ends the
+        test and names its index; latency is the total. With no map this is
+        the single event it always was."""
         if not cfg.url:
             return HECSendResult(False, None, 0.0, error="HEC URL not configured")
         if not cfg.token:
             return HECSendResult(False, None, 0.0, error="HEC token not set")
+        indexes = [cfg.index or DEFAULT_INDEX]
+        for index in effective_theme_index_map(cfg.theme_index_map).values():
+            if index not in indexes:
+                indexes.append(index)
         client = HECClient(cfg, cfg.token)
         try:
             ts = datetime.now(timezone.utc)
-            event = {
-                "time": round(ts.timestamp(), 3),
-                "host": effective_host(cfg.host),
-                "source": cfg.source or DEFAULT_SOURCE,
-                "sourcetype": cfg.sourcetype or "medadvice:test",
-                "index": cfg.index or DEFAULT_INDEX,
-                "event": {"message": "PseudoCo Assistant HEC connectivity test",
-                          "timestamp": ts.isoformat()},
-            }
-            return await client.send_batch([event])
+            latency_ms, result = 0.0, HECSendResult(True, None, 0.0)
+            for index in indexes:
+                event = {
+                    "time": round(ts.timestamp(), 3),
+                    "host": effective_host(cfg.host),
+                    "source": cfg.source or DEFAULT_SOURCE,
+                    "sourcetype": cfg.sourcetype or "medadvice:test",
+                    "index": index,
+                    "event": {"message": "PseudoCo Assistant HEC connectivity test",
+                              "timestamp": ts.isoformat()},
+                }
+                result = await client.send_batch([event])
+                latency_ms += result.latency_ms
+                if not result.ok:
+                    error = result.error or "failed"
+                    if len(indexes) > 1:
+                        error = f"index {index}: {error}"
+                    return HECSendResult(False, result.status_code, latency_ms, error=error)
+            return HECSendResult(True, result.status_code, latency_ms)
         finally:
             await client.close()
 

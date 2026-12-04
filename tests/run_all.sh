@@ -47,9 +47,11 @@ SUITES=(
   tests/test_nvidia_blueprint.py
   tests/test_executive_fields.py
   tests/test_db_integrity.py
+  tests/test_hec_routing.py
   tests/test_scheduling.py
   tests/test_patchbot.py
   tests/test_review_fixes.py
+  tests/test_legacy_fallback.py
   tests/test_auto_prompter.py
   tests/test_synthetic_content.py
   tests/test_ehr.py
