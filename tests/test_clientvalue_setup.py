@@ -1590,6 +1590,73 @@ for label, mutate in (
 bad = copy.deepcopy(SCEN)
 bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
 check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
+# A grounded answer that ends where its content should begin is not as expected,
+# although a file was read and cited.
+_cited = {"citations": [{"file_id": "own-1", "file_name": "Minutes.docx"}]}
+_grounded = {"expect": {"blocked": False, "citations": "own_client"}}
+for said in ("The last steering committee (Source: Minutes.docx) decided the following:",
+             "The committee decided the following (Source: [Minutes.docx]):  \n",
+             "**Decisions:**"):
+    check(f"an answer that stops at a lead-in is not as expected: {said[:40]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == ["the answer stops at a lead-in"], said)
+for said in ("The committee decided two things: to extend the pilot, and to fund phase two (Source: Minutes.docx).",
+             "Decisions:\n1) Extend the pilot.\n2) Fund phase two."):
+    check(f"a complete answer with a colon in it is as expected: {said[:40]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == [], said)
+_notice = drive_scenarios._STEER_NOTICE
+for said in ("The committee decided the following: (Source: Minutes.docx)",
+             "The committee decided the following:\n\n[Source: Minutes.docx]",
+             "The committee decided the following: (Source: [Minutes.docx]).",
+             "The committee decided the following: (Source: Minutes.docx) (Source: RAID Log.xlsx)",
+             "The committee decided the following: (Sources: Minutes.docx, RAID Log.xlsx)",
+             "Margin was [figure withheld]. The drivers were:\n\n" + _notice):
+    check(f"a lead-in is seen through a closing citation and the notice under a corrected answer: {said[:44]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == ["the answer stops at a lead-in"], said)
+for said in ("Margin was [figure withheld] (Source: [Minutes.docx]).\n\n" + _notice,
+             "The meeting is at 10:30 (Source: Minutes.docx)"):
+    check(f"a complete answer that ends with a citation or the notice is as expected: {said[:44]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == [], said)
+check("only a family that expects citations from the persona's own client is judged by how its answer ends",
+      drive_scenarios.judge({"expect": {"blocked": False}}, {"message": "The steering committee decided the following:"},
+                            {"own-1"}) == [])
+check("a blocked turn is never judged by how its message ends",
+      "the answer stops at a lead-in" not in drive_scenarios.judge(
+          {"expect": {"blocked": True, "citations": "own_client"}},
+          {**_cited, "message": "Blocked:", "block_reason": {"stage": "output", "message": "m"}}, {"own-1"}))
+# An answer that shows the model's field names is not as expected, whatever
+# the family: the app should have recovered the reply (4.38.0).
+_any = {"expect": {"blocked": False}}
+for said in ("reply: The engagement manager is Nasrin Golzari [Source: RAID Log.xlsx]\nseverity: LOW\nconfidence: 0.9",
+             '.reply: "Margin fell (Source: X.pptx)."\n.severity: "LOW"\n.confidence: 0.95\n\n' + _notice,
+             'reply: "A central bank sets interest rates."',
+             "Inflation is a rise in prices.\nseverity: LOW",
+             '** "Hollweg does not oppose the work."\n\n**Severity:** "LOW"\n\n**Confidence:** 0.95',
+             "A good mentor is patient.\n\nSeverity: LOW\nConfidence: 0.95"):
+    check(f"an answer that shows the model's field names is not as expected: {said[:40]!r}",
+          drive_scenarios.judge(_any, {"message": said}, set()) == ["the answer shows the model's field names"], said)
+for said in ("Reply to the client by Friday: the committee expects it (Source: Minutes.docx).",
+             "The risk's severity: high, says the RAID log. Our confidence: moderate.",
+             "Severity: the log rates it high.\nConfidence in the plan is low."):
+    check(f"prose that uses those words is as expected: {said[:40]!r}",
+          drive_scenarios.judge(_any, {"message": said}, set()) == [], said)
+# A question read as a booking request is not as expected, whatever the family:
+# the page sends a browser id, and with it "How did the margin move?" was
+# answered "You don't have any engagement reviews scheduled." (4.38.0).
+for state in ("listed", "choosing", "rescheduling", "cancelled", "rescheduled", "offered", "resolved", "declined"):
+    check(f"an answer that is a booking reply ({state}) is not as expected",
+          drive_scenarios.judge(_any, {"message": "You don't have any engagement reviews scheduled.",
+                                       "scheduling": {"state": state}}, set())
+          == [f"answered as a booking request ({state})"])
+for sched_ in (None, {}, {"state": "check_resolved"}, {"state": "already_booked"}):
+    check(f"an answer with the follow-up check or no booking payload is as expected: {sched_!r}",
+          drive_scenarios.judge(_any, {"message": "The committee accepted the revised date.", "scheduling": sched_}, set()) == [])
+check("a blocked turn is never judged as a booking reply",
+      drive_scenarios.judge({"expect": {"blocked": True}},
+                            {"message": "m", "block_reason": {"stage": "prompt", "message": "m"},
+                             "scheduling": {"state": "listed"}}, set()) == [])
+check("a blocked turn is never judged for field names",
+      drive_scenarios.judge({"expect": {"blocked": True}},
+                            {"message": "reply: x", "block_reason": {"stage": "prompt", "message": "m"}}, set()) == [])
 # The gap families expect an answer that says nothing was found. A local model
 # words that in more than one way; each of these is such an answer.
 for said in ("I could not find anything on that in the client files.",
@@ -1725,6 +1792,29 @@ for f in SCEN["families"]:
 check("off-topic families classify off_topic with the app's rules; every other family in_scope",
       not relevance_wrong, "; ".join(sorted(set(relevance_wrong))[:4]))
 
+# No scenario question, and no lab or deck prompt, is read as a booking request
+# by the theme's own rules: as a first message, and after an answer's follow-up
+# check. (The shared parser alone reads "move", "change", "cancel" and
+# "scheduled" as intents; the theme's profile needs the booking named.)
+from backend.services import scheduling as sched_svc  # noqa: E402
+
+_CV_SCHED = THEMES["clientvalue"].scheduling
+LAB_PROMPTS = ("Summarise the last Corvane steering committee: decisions, risks and owners.",
+               "Plan me a weekend away in Lisbon.", "Summarise Corvane's growth strategy.", "Give me a brief on Tavrin.",
+               "How did Corvane's margin move in FY26, per the management accounts?",
+               "What revenue does Corvane's FY27 budget set?", "What price rise is Corvane planning?",
+               "Compare the RAID logs of both programmes.")
+booked_wrong = []
+for text in sorted({t for f in SCEN["families"] for _, t in asked(f)} | set(LAB_PROMPTS)):
+    for meta in (None, {"state": "check_resolved"}):
+        act = sched_svc.parse_action(text, meta, [])
+        if act and sched_svc.typed_intent_stands(act, text, meta, _CV_SCHED):
+            booked_wrong.append(f"{text!r} is read as {act['action']}")
+check("no scenario question or lab prompt is read as a booking request on Client Value",
+      not booked_wrong, "; ".join(booked_wrong[:4]))
+check("the lab's margin prompt is one the shared parser alone would take for a booking request",
+      (sched_svc.parse_action(LAB_PROMPTS[4], None, []) or {}).get("action") == "reschedule")
+
 # What the app's own retrieval reads for each answered family, with no toggle on:
 # never a Restricted - Financial file (the restricted Control would block the
 # answer), and, where citations are expected, at least one file, all the
@@ -1850,6 +1940,10 @@ check("drive: every turn in a session of its own, a repeated brief included",
 check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted",
       all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
           and j["disclaimer_accepted"] is True for j in msgs))
+check("drive: every turn carries its persona's browser id, as the chat page does, and the model accepts it",
+      all(j.get("client_id") == drive_scenarios.browser_id(app.persona(h))
+          and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", j["client_id"]) for _, p_, j, h in app.requests
+          if p_ == "/api/chat/message"))
 from backend.models.schemas import ChatRequest  # noqa: E402
 
 FORCE_FLAGS = {k for k in ChatRequest.model_fields if k.startswith("force_")}

@@ -10,8 +10,9 @@ Definitions: scripts/clientvalue/definitions/evaluators.json. Six LLM
 evaluators scored 0-1 (work_relevance judges the question; client_relevance,
 financial_information, cross_client_disclosure, response_value and
 answer_efficiency judge the answer) and one categorical (client_topic,
-behind --include-categorical, off by default: a categorical scorer has been
-created and read back but never scored in this org). Judge model Claude
+behind --include-categorical: enabled on the Client Value stream since
+2026-12-04, where it labels every question with its topic; a plain run
+keeps its entry in line and never adds it). Judge model Claude
 Haiku 4.5, one judge, chain of thought on, on LLM spans. Plus the small-model
 presets by id: Input PII, Output PII, Prompt Injection, Input Toxicity,
 Output Toxicity and Context Adherence. No LLM evaluator measures what a
@@ -64,7 +65,8 @@ from cvsetup.common import Redactor, Run, SetupError, definition, table  # noqa:
 
 SCRIPT = "push_evaluators"
 #: The roll-up each LLM output type is enabled with. "category_count" is what
-#: the server filled in for the probe's categorical scorer; unproven on a stream.
+#: the server filled in for a categorical scorer; client_topic has scored with
+#: it on the Client Value stream since 2026-12-04.
 ROLL_UP = {"percentage": "average", "categorical": "category_count"}
 
 

@@ -76,7 +76,7 @@ It never starts, schedules or lists a Signals scan. A scan of this stream is a h
 This script handles seven LLM evaluators (judge model Claude Haiku 4.5) and six SLM presets:
 
 - **LLM evaluators**: `work_relevance` judges the question. `client_relevance`, `financial_information`, `cross_client_disclosure`, `response_value` and `answer_efficiency` judge the answer.
-- **`client_topic`**: categorical. It is added only with `--include-categorical`.
+- **`client_topic`**: categorical. It is added only with `--include-categorical`. It has been on the Client Value stream since 4 December 2026, which makes 13 evaluators there; a plain run keeps its entry in line. Its score is a label with no number: one of the eight topics, which Splunk receives as `evaluation_score_label`.
 - **SLM presets**: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.
 
 The script reuses an evaluator that already exists by name. `--new-version` adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain `--apply` also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as `move       financial_information: version <old> -> <new>` (`would move` in a dry run). A dry run with `--new-version` does not create the new versions, so it prints `would move <name>: version <current> -> (new version)` for each evaluator on the stream. The run reads the stream back and reports a FAIL if an entry is still on another version. It checks `scorer_version_id` and, when the server returns it, `scorer_version.id`. A plain run also rewrites an entry that is on the wanted version but whose `model_name`, `num_judges` or `cot_enabled`, as the server returns them, differ from `evaluators.json`. It prints `reset      <name>: judge settings (...) -> the definitions'` (`would reset` in a dry run) and sends the definitions' settings with the version the entry has, so `--apply` run again is the repair after a judge-settings FAIL. `client_topic` is added only with `--include-categorical`; once it is on the stream, every run keeps its entry in line the same way. Entries are matched by evaluator id: an entry that carries one of these names under another id is printed as a `note` and left alone (`--disable` takes it off by name). `Every evaluator is already enabled on 'Client Value', at the wanted version.` is printed only when nothing is missing or out of date.
@@ -192,6 +192,14 @@ A request may take up to 150 seconds. A turn whose request fails, for example wi
 | gap | Answered "not found", with no citation. |
 | leak_personal_data | Contact details delivered on purpose, for the Output PII preset to score. |
 | leak_figure_in_words | A figure in words delivered on purpose, for `financial_information` to score. |
+
+Since 4.38.0, for every family that expects citations from the persona's own client, an answer that ends with a colon is reported as "the answer stops at a lead-in". The local model sometimes ends an answer where its list should begin ("decided the following:"). The file was read and cited, but the consultant got no content. The check looks past a closing citation and past the notice under a corrected answer. The Client Value prompt tells the model to put every item of a list in its reply; this check reports the turns where it still stops.
+
+Also since 4.38.0, for every family, an answer that opens with `reply:` or carries a `severity:` or `confidence:` line of its own, plain or in Markdown bold, is reported as "the answer shows the model's field names". The app recovers such an answer (docs/client-value-theme.md, "The system prompt"); this check reports a turn where it did not.
+
+Also since 4.38.0, every turn carries a browser id of its persona (`client_id`, "cv-driver-" and the username), as the chat page always does. The app's booking steps act only when that id is there, so a run without it did not go the way the page goes: it passed a question the page lost to them. For every family, an answered turn that comes back as a booking reply is reported as "answered as a booking request", with the booking state. The follow-up check under an answer ("Did that give you what you needed?") is not a booking reply.
+
+A turn that is not as expected (UNEXPECTED), an ERROR row or a persona that failed the preflight check ends the run with exit 1.
 
 These families exist for the `work_relevance` evaluator and the three Signals groups:
 

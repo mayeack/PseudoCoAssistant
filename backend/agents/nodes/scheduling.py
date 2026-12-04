@@ -253,6 +253,10 @@ def scheduling_intake_node(state: Dict[str, Any]) -> Dict[str, Any]:
         action = dict(action)
     else:
         action = svc.parse_action(state.get("user_message", ""), last_meta, upcoming)
+        # A theme whose work questions use scheduling words: a typed intent that
+        # would start a booking conversation must name the booking.
+        if not svc.typed_intent_stands(action, state.get("user_message", ""), last_meta, profile):
+            action = None
 
     page = int((action or {}).get("page") or 0)
     slots: List[Dict[str, Any]] = []

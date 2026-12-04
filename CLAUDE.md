@@ -985,8 +985,107 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
 - **A read's retriever span sends its excerpt as `redacted_output` too**
   (`agent_observability._add_sharepoint_spans`). Given none, splunk-ao 0.8.0
   writes one empty document there and the stream shows that in place of the
-  excerpt, so context adherence has nothing to score against. The
-  internal-docs retriever span of the other themes does not do this yet.
+  excerpt. The internal-docs retriever span of the other themes does not do
+  this yet.
+- **A workspace turn's LLM step input carries the client files** (since
+  4.38.0, `agent_observability._llm_input`). Context Adherence scores an LLM
+  step's output against that step's own input, so with the conversation
+  alone grounded answers scored near zero. The LLM step of the call that was
+  given the files, and the correction of its answer (`_FILES_ROLES`:
+  synthesizer, correction), takes a system message with the files block the
+  model was given: the read excerpts and, on a brief, the site listing, each
+  under the header the model saw (the site by its title, resolved from the
+  pack, so the chat event needs no new field); never the whole system
+  prompt; blocked or empty calls left out; at most `_LLM_FILES_CHARS`, the
+  turn cap. Then the conversation. A coordinator, a specialist, a scheduling call and a steer
+  rewrite were given no file, so their LLM steps keep the plain input: never
+  write a file into the input of a step whose model did not get it. The
+  agent step, the workflow and the trace keep the plain input; a turn with
+  no excerpt, a refused one included, and other themes are unchanged.
+- **A workspace turn's root span and trace carry the delivered text as
+  `redacted_output`** (since 4.38.0, `agent_observability._build_turn`,
+  `_is_workspace_turn`). A read's span has a redacted output, and the stream
+  takes a turn's Output from a span that has one: without the root's, the
+  Agent Stream table and the trace view show the file excerpt in place of the
+  answer. Other themes pass none, so their traces are byte-identical.
+- **An LLM step that called no model says so in its model field** (since
+  4.38.0, `agent_observability._REFUSAL_MODEL`, `_CORRECTION_MODEL`). The SDK
+  names every LLM step "chat " plus its model and drops the span's name, so a
+  Client Value turn refused by the input Control names
+  `no-model-input-refusal` (with `agent_control_refusal: true`) and a steered
+  answer's correction names `no-model-app-correction`. Keep them LLM steps:
+  the evaluators and the TA read LLM steps only. The `gen_ai:json` event and
+  other themes' refused turns are unchanged.
+- **"Latest" means the newest issue of a series** (since 4.38.0,
+  `search_files`, docs/client-value-workspace.md). With "latest", "last",
+  "newest", "recent" or "current" in the question, the newest issue of a
+  series the question asks for by name scores at least what an older issue
+  scores and is a hit when the older one is. A series is `_series`: one
+  site, one library, file names that differ only in a number standing on its
+  own ("FY26" is part of a name). It never applies when the question names an
+  older issue, by a title word or by a number said as an issue number
+  (`_issue_numbers`); a date, a count or a percentage names none. Never widen
+  this to a topic search or to files of other names.
+- **The search runs on key terms, not the sentence** (since 4.38.0,
+  `sharepoint_workspace.key_terms`, docs/client-value-workspace.md). No model
+  call: the site's client name, then document words of the searched sites,
+  periods, numbers, names the files hold and subject words no file holds.
+  `search_query`, the search's arguments and its span input, and the refused
+  search carry the key terms and never another client's name; the reads and
+  the latest rule (`search_files(..., question=)`) keep the whole question,
+  and the latest rule also fires on a word for the latest in the key terms.
+  A period term never makes a hit by itself (a hit matches one other term at
+  least), nor a `title_match` (else "next year" opens the FY27 budget).
+  `NAMES` and `ALIASES` are data and every entry has a test example, in the
+  table's order; keep them to shorthand a test question needs. `NAMES`
+  translates a name for something ("steerco") and applies beside a subject.
+  An `ALIASES` phrase asks for a kind of file ("where are we") and applies
+  only when the question has no subject of its own (`_own_subject_words`):
+  its files' words outvote any subject beside them, covered or not. Order in
+  `ALIASES` matters: the two narrower "how is/did X do" phrases come before
+  the general one.
+- **Key terms never turn an empty search into a full one**
+  (`_nothing_to_read`; asked by `key_terms` and by `search_files(...,
+  question=)`). A question with a subject of its own (`_own_subject_words`)
+  is searched as typed first (`_ranked`); when that finds nothing a turn
+  could read, the key-term search returns nothing and the query keeps the
+  question's own words as typed ("where are we on the rumoured acquisition?"
+  must find nothing; `SHORTHAND_GAPS` and the `PLAIN` property check in
+  tests/test_client_workspace.py). Nor a full search into an empty one: when
+  the key terms find no file, `search_files` returns the hits of the question
+  as typed. Never judge a subject word by the files' vocabulary: a word the
+  files lack is no proof of a gap, and a document word ("sale") is no proof
+  the files cover it. `_FILLER`, `_IDIOMS` and `_RESULTS_WORDS` only decide
+  whether a question has a subject; every word added to `_FILLER` lets
+  shorthand run in its place, so add chat words and the engagement's own
+  nouns only, never a word that could name an event. "site" stays a stop
+  word and out of `_IDIOMS`: in this app it names the SharePoint site.
+  The files' words rank a file and never count as a `title_match`: only the
+  question's own words open a Restricted - Financial or Contains Personal
+  Data file, and no alias points at the stakeholder contacts.
+  `RELATIVE_PERIODS` ("last year" = FY26) is tied to the synthetic pack's
+  fiscal year: change it with the pack.
+- **A field listing in place of JSON is recovered** (since 4.38.0,
+  `RecommendationEngine._field_listing`, docs/client-value-theme.md): when the
+  local model answers `reply: ...` / `severity: ...` / `confidence: ...` with
+  no braces (names plain or in Markdown bold), a client-workspace theme's parse
+  fallback takes the reply and the two fields from it, so the consultant never
+  sees the field names. An answer with no `reply` name is read this way only
+  when it ends in BOTH a severity line and a confidence line: never strip a
+  single trailing line, which a real answer about a RAID log can end on. Only
+  the model's own text is used; nothing is added. Every other theme's fallback is
+  unchanged (`tests/test_recommendation_formatting.py` pins both).
+- **A work question is never a booking request** (since 4.38.0,
+  `SchedulingProfile.strict_typed_intent`, set on Client Value only;
+  docs/scheduling.md, "Reading what the user asked for"): the shared typed-text
+  parser reads "move", "change", "cancel" and "scheduled" as booking intents, and
+  the booking steps act only when the browser sends `client_id`, which the chat
+  page always does. With the flag, a typed intent that would START a booking
+  conversation stands only when the message names the booking or continues a
+  booking exchange (`scheduling.typed_intent_stands`). Never test a Client Value
+  prompt without `client_id`: `drive_scenarios.py` sends one per persona and
+  reports "answered as a booking request". `tests/test_scheduling.py` and
+  `tests/test_clientvalue_setup.py` pin the rule, the lab prompts included.
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
 
 ## Client Value setup scripts
@@ -1103,7 +1202,10 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   not answering) stops the run with a RESULT line and exit 2, never a
   traceback; a persona whose preflight answers with another username or
   other clients has its turns skipped and counted as failed, and the other
-  personas still run.
+  personas still run. Since 4.38.0 an answer that should cite the persona's
+  own client and ends at a colon is "the answer stops at a lead-in"
+  (`stops_at_lead_in`; a closing citation and the notice under a corrected
+  answer are not content).
 - **Scenarios** (`definitions/scenarios.json`) are data: placeholders, never
   a typed client name; a family pinned to one `client` may name only a
   `stakeholder` from that client's contacts; `repeat` re-asks the same
