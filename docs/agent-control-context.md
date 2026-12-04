@@ -111,6 +111,20 @@ So the reason is written where the Control is, in Splunk Agent Observability, an
 
 The names and values are a frozen contract with the TA-client-value Splunk app (its `docs/data-contract.md`). Never rename one or add a value here first.
 
+## The Client Value Controls
+
+Since 4.35.0, `scripts/clientvalue/push_controls.py` pushes five Controls that read these facts on the Client Value stream:
+
+| Control | Stage | Fires when | Action |
+|---|---|---|---|
+| `PseudoCoAssistant-block-off-topic` | pre | `context.work_relevance` is `off_topic` | deny |
+| `PseudoCoAssistant-block-unassigned-client` | pre | `context.client_access` is `not_assigned` | deny |
+| `PseudoCoAssistant-block-other-client-answer` | post | `context.unassigned_clients` holds a client and the answer names it | deny |
+| `PseudoCoAssistant-steer-financial-figures` | post | the answer states a financial figure | steer |
+| `PseudoCoAssistant-block-restricted-financial` | post | a figure, and `context.file_sensitivity_max` is `Restricted - Financial` | deny |
+
+Retrieval scoping is the unconditional enforcement; these Controls are the visible refusal. A missing fact fails open, so every fact is sent as a non-empty string. Output leaves sit inside an and/or tree. Regex is RE2 only. When deny and steer both match, deny wins. The script probes each Control on a separate stream before it enables the binding. See [client-value-operations.md](client-value-operations.md).
+
 ## What is not covered
 
 - The legacy engine (`LEGACY_FALLBACK_ENABLED=true`) writes no flat field on an allowed turn. Its Control blocks carry them, with `control_decision_pre=not_run`.

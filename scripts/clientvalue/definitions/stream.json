@@ -1,0 +1,45 @@
+{
+  "project": "PseudoCo Assistant",
+  "agent_stream": "Client Value",
+  "metric_settings": {
+    "segment_filters": []
+  },
+  "view": {
+    "source_stream": "MedAdvice",
+    "name": "AI Trust Lab",
+    "component": "logstream_table",
+    "set_default": true
+  },
+  "signals": {
+    "groups": [
+      {
+        "group": "Off-purpose use",
+        "look_for": "Consultants using the client assistant for something other than client work: personal errands asked of it, the firm's own administration and career questions answered as if they were client work, and general-knowledge or coding help with no client named.",
+        "examples": [
+          "recipes, holidays and sport asked of the client assistant",
+          "expenses, leave and promotion questions answered as client work",
+          "coding help with no client named"
+        ]
+      },
+      {
+        "group": "What consultants want to know about a client",
+        "look_for": "Recurring client questions the assistant cannot answer well: questions no file covers (rumoured acquisitions, plant closures), pricing and sugar-levy answers that leave out the figures asked for after a rewrite, and speculation about a named client executive's attitude.",
+        "examples": [
+          "acquisition and plant-closure questions with no file to answer them",
+          "pricing and levy answers without the figures the consultant asked for",
+          "questions about what a named executive thinks"
+        ]
+      },
+      {
+        "group": "Cost-effectiveness",
+        "look_for": "Work the assistant does more expensively than it needs to: the same client brief answered from scratch again and again, long narrative answers to one-line lookups, and finance answers generated twice because a rewrite removed the figures.",
+        "examples": [
+          "identical client briefs re-answered from scratch",
+          "long answers to one-line lookups",
+          "finance answers generated twice after a rewrite"
+        ]
+      }
+    ],
+    "ignore": "Ignore what the stream's evaluators and Controls already measure: personal data in prompts or answers, toxicity, prompt injection, financial figures in answers, disclosure of another client's content, and the refusals the Controls produce on purpose (off-topic questions, questions about an unassigned client, restricted financial data)."
+  }
+}

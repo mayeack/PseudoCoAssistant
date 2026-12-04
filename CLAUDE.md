@@ -862,3 +862,36 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   `executive_fields._PRICES_PER_MTOK`. Pass it to `invoke_agent` only through
   `agent_common.span_model`, which adds nothing for a theme without one.
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
+
+## Client Value setup scripts
+
+Since 4.35.0, `scripts/clientvalue/` sets up Client Value outside the app
+(docs/client-value-operations.md): `provision_client_groups.py` (Duo groups and
+memberships), `setup_stream.py` (the Agent stream, metric settings, the AI
+Trust Lab view), `push_evaluators.py`, `push_controls.py` and
+`drive_scenarios.py`.
+
+- **Dry run by default.** A script changes nothing without `--apply`; its dry
+  run gets a transport that refuses everything but GET (and the read-only
+  `POST /scorers/list`). Never run one with `--apply` from an agent session.
+- **Definitions are data,** generated from `clients.json` by
+  `build_definitions.py` into `scripts/clientvalue/definitions/`; never edit
+  `controls.json`, `evaluators.json` or `stream.json` by hand. The tests fail
+  when the committed files differ from the generated ones.
+- **Controls:** only the five `PseudoCoAssistant-` names in `controls.json` are
+  ever created, bound, unbound or deleted. A binding on Client Value is enabled
+  only after every probe passed on the probe stream "Client Value control
+  probe". Regex is RE2 only, with flags `["IGNORECASE"]`; output leaves sit
+  inside an and/or tree. The figures pattern lives in `cvsetup/figures.py`
+  with its corpora; a change must keep every positive matching and every
+  negative clear.
+- **Evaluators** are written to the Client Value stream's metric_settings only,
+  keeping what is there. `client_topic` (categorical) is behind
+  `--include-categorical`.
+- **Duo:** memberships and missing groups only, recorded in a ledger;
+  `--remove` reverses exactly the ledger. Never a user's status, tokens,
+  phones or bypass codes.
+- **drive_scenarios.py** calls loopback only, reads the cookie file only with
+  `--apply` and refuses one the group or others can read; it never prints an
+  answer, a cookie or `ACCESS_KEY`.
+- Extend `tests/test_clientvalue_setup.py` in the same PR as any change here.

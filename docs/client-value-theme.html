@@ -172,11 +172,14 @@
 <p>A Client Value turn never runs on the legacy engine. With <code>USE_AGENTIC_ENGINE</code> off, or with <code>LEGACY_FALLBACK_ENABLED</code> on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.</p>
 <h2 id="retrieval">Retrieval</h2>
 <p>Since 4.34.0 the <code>client_workspace</code> node searches and reads the consultant's assigned SharePoint sites after every prompt screen. It is described in <a href="client-value-workspace.md">client-value-workspace.md</a>. That page also covers the citations, the <strong>Client Value</strong> Demo Controls group (the two finance toggles plus the two toggles below) and the model name the theme's events report.</p>
+<h2 id="setup-in-splunk-agent-observability-and-duo">Setup in Splunk Agent Observability and Duo</h2>
+<p>Since 4.35.0, five scripts in <code>scripts/clientvalue/</code> provide the theme's surroundings. They create the Duo client groups and the Agent stream "Client Value", enable its evaluators, push five Controls over the facts below, and drive persona-tied traffic. Every script is a dry run by default. Setup order, rollback and the steps that need a human are in <a href="client-value-operations.md">client-value-operations.md</a>.</p>
 <h2 id="tests">Tests</h2>
 <ul>
 <li><code>tests/test_client_access.py</code>: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies.</li>
 <li><code>tests/test_client_scope.py</code>: the <code>client_scope</code> tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.</li>
 <li><code>tests/test_client_workspace.py</code>: the SharePoint connector and the <code>client_workspace</code> node (4.34.0).</li>
+<li><code>tests/test_clientvalue_setup.py</code>: the setup scripts and their definitions, with fake transports (4.35.0).</li>
 </ul>
 </body>
 </html>

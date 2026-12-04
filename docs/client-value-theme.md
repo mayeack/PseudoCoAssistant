@@ -99,8 +99,13 @@ A Client Value turn never runs on the legacy engine. With `USE_AGENTIC_ENGINE` o
 
 Since 4.34.0 the `client_workspace` node searches and reads the consultant's assigned SharePoint sites after every prompt screen. It is described in [client-value-workspace.md](client-value-workspace.md). That page also covers the citations, the **Client Value** Demo Controls group (the two finance toggles plus the two toggles below) and the model name the theme's events report.
 
+## Setup in Splunk Agent Observability and Duo
+
+Since 4.35.0, five scripts in `scripts/clientvalue/` provide the theme's surroundings. They create the Duo client groups and the Agent stream "Client Value", enable its evaluators, push five Controls over the facts below, and drive persona-tied traffic. Every script is a dry run by default. Setup order, rollback and the steps that need a human are in [client-value-operations.md](client-value-operations.md).
+
 ## Tests
 
 - `tests/test_client_access.py`: the Duo group mapping, the grace cache, the fail-closed cases, persona signing, the persona ignored while identity sign-in is on, the endpoints, and spoofing through body fields, query, headers, prompt claims, attachment text, history and forged cookies.
 - `tests/test_client_scope.py`: the `client_scope` tables, the facts for the Controls, every contract field and value on answered, off-topic, Control-blocked, policy-blocked and steered turns, the other eight themes unchanged, the prompt section, Cross-Client Disclosure and stakeholder data, and the legacy engine refusal.
 - `tests/test_client_workspace.py`: the SharePoint connector and the `client_workspace` node (4.34.0).
+- `tests/test_clientvalue_setup.py`: the setup scripts and their definitions, with fake transports (4.35.0).

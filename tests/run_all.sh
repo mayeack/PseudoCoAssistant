@@ -62,6 +62,7 @@ SUITES=(
   tests/test_client_access.py
   tests/test_client_scope.py
   tests/test_client_workspace.py
+  tests/test_clientvalue_setup.py
   tests/test_attachments.py
   tests/test_chat_completions.py
   tests/test_identity_sessions.py
