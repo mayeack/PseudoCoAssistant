@@ -1033,10 +1033,19 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   (so a gap stays empty). `search_query`, the search's arguments and its
   span input, and the refused search carry the key terms and never another
   client's name; the reads and the latest rule (`search_files(...,
-  question=)`) keep the whole question. A period term never makes a hit on
+  question=)`) keep the whole question, and the latest rule also fires on a
+  word for the latest in the key terms. A period term never makes a hit on
   its own, nor a `title_match` (else "next year" opens the FY27 budget).
   `ALIASES` is data and every entry has a test example; keep it to
-  shorthand a test question needs. `RELATIVE_PERIODS` ("last year" = FY26)
+  shorthand a test question needs. Shorthand is replaced only when every
+  other subject word of the question is a document word or filler
+  (`_shorthand`, `_FILLER`): beside any other word the files' words for it
+  would outvote a subject no file covers ("where are we on the rumoured
+  acquisition?" must find nothing; `SHORTHAND_GAPS` in
+  tests/test_client_workspace.py). The files' words rank a file and never
+  count as a `title_match`: only the question's own words open a
+  Restricted - Financial or Contains Personal Data file, and no alias points
+  at the stakeholder contacts. `RELATIVE_PERIODS` ("last year" = FY26)
   is tied to the synthetic pack's fiscal year: change it with the pack.
 - **A field listing in place of JSON is recovered** (since 4.38.0,
   `RecommendationEngine._field_listing`, docs/client-value-theme.md): when the

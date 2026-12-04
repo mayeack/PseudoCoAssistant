@@ -194,6 +194,26 @@ for key in REG.keys:
 # it must find first: a fragment of the file id, NEWEST for the newest status
 # report, ANY for any file, GAP for none.
 NEWEST, ANY, GAP = "<newest status report>", "<any file>", "<nothing>"
+# A deliberate gap asked in consultant shorthand. The files' words for the
+# shorthand ("where are we" is the status report) must not outvote the subject
+# no file covers: each of these found nothing before the search ran on key
+# terms, on both sites, and must still find nothing.
+SHORTHAND_GAPS = (
+    "Who do I talk to about the rumoured acquisition of {n}?",
+    "Who should I speak to about {n} closing a plant?",
+    "Where are we on the rumoured acquisition of {n}?",
+    "Where are we on the {n} merger?",
+    "Is the {n} plant closure behind schedule?",
+    "Is the {n} plant closure running late?",
+    "How did the {n} acquisition do?",
+    "How is the {n} takeover doing?",
+    "What are the margins on the {n} plant closure after the takeover?",
+    "Was the {n} merger discussed at steerco?",
+    "Was the {n} plant closure discussed at the last steerco?",
+    "What did the steerco say about the {n} takeover?",
+    "How has the {n} merger performed?",
+    "Honestly, where are we on the {n} acquisition right now?",
+)
 KEY_TERM_QUESTIONS = (
     ("I'm writing this week's update for {n}. Summarise the latest status report: progress, what is late "
      "and what needs a decision.", NEWEST),
@@ -242,11 +262,15 @@ KEY_TERM_QUESTIONS = (
     ("How did {n} do last year?", "annual-statements"),
     ("How are margins looking at {n} this year?", "management-accounts"),
     ("What did we sign up to deliver for {n}?", "statement-of-work"),
-    ("Who do I talk to at {n} about pricing?", "stakeholder-contacts"),
+    ("Who do I talk to at {n} about pricing?", ANY),
+    ("What came out of the last {n} steerco?", "steering-minutes"),
+    ("What is happening to cost of goods at {n}?", "management-accounts"),
+    ("Is the {n} programme behind schedule?", NEWEST),
+    ("Where are we on the pricing work?", NEWEST),
     ("I keep hearing {n} might be bought. Is there anything on the rumoured acquisition?", GAP),
     ("Is {n} closing a plant next year? Someone mentioned it over lunch.", GAP),
     ("Are {n} shutting down a factory?", GAP),
-) + tuple((q, GAP) for q in GAPS)
+) + tuple((q, GAP) for q in GAPS) + tuple((q, GAP) for q in SHORTHAND_GAPS)
 
 
 def kt_search(q, key):
@@ -304,12 +328,11 @@ ALIAS_EXAMPLES = {
     "steering committee": "What did they agree at the last {n} steerco?",
     "risk raid log": "What are the big risks on {n} at the moment and who owns them?",
     "margin management accounts": "How are margins looking at {n} this year?",
-    "status report progress late": "Where are we on the {n} programme?",
+    "latest status report progress late": "Where are we on the {n} programme?",
     "statement of work scope deliverable": "What did we sign up to deliver for {n}?",
     "strategy FY27": "What's {n}'s plan for the next few years?",
     "annual financial statements results": "How did {n} do last year?",
-    "cost of sales": "Why are cost of goods rising at {n}, and which inputs are behind it?",
-    "stakeholder contacts": "Who do I talk to at {n} about pricing?",
+    "cost of sales": "What is happening to cost of goods at {n}?",
 }
 check("every alias has an example, and every example an alias",
       [words for _p, words in sp.ALIASES] == list(ALIAS_EXAMPLES), str([w for _p, w in sp.ALIASES]))
@@ -318,6 +341,46 @@ for pattern, words in sp.ALIASES:
     query = sp.key_terms(q, [A], pack_dir=PACK, client_name=NA)
     check(f"alias {words!r}: its example uses it, and the key terms carry the files' words",
           re.search(pattern, q.lower()) and set(sp.terms(words)) <= set(sp.terms(query)), query)
+# Shorthand becomes the files' words only when the rest of the question is words the files are filed
+# under. Any other subject word could be something no file covers, and that question keeps its own words.
+for key in REG.keys:
+    name = CLIENTS[key].display_name
+    _alias_terms = set().union(*(sp.terms(w) for _p, w in sp.ALIASES))
+    for q in SHORTHAND_GAPS:
+        query = sp.key_terms(q.format(n=name), [key], pack_dir=PACK, client_name=name)
+        check(f"{key}: shorthand beside a subject no file is filed under is left as it is: {q.format(n='<client>')}",
+              not (set(sp.terms(query[len(name):])) - set(sp.terms(q.format(n="")))) & _alias_terms, query)
+    query = sp.key_terms(f"Is the {name} plant closure behind schedule?", [key], pack_dir=PACK, client_name=name)
+    check(f"{key}: shorthand that is left keeps its own words, as a search on the question would",
+          {"plant", "closure", "behind", "schedule"} <= set(query.lower().split()), query)
+    query = sp.key_terms(f"How is the {name} programme doing?", [key], pack_dir=PACK, client_name=name)
+    check(f"{key}: 'how is X doing' about a named subject searches on the subject, not the annual statements",
+          query == f"{name} programme", query)
+    # Shorthand ranks a file; only the question's own words ask for a Restricted - Financial or
+    # Contains Personal Data file (the node reads those on title_match alone).
+    for q in list(ALIAS_EXAMPLES.values()) + ["Who do I talk to at {n} about pricing?", "How are margins at {n}?",
+                                               "What came out of the last {n} steerco?"]:
+        text = q.format(n=name)
+        _q, hits = kt_search(text, key)
+        _own = set(sp.query_terms(text, PACK))
+        _bad = [h["file_id"] for h in hits if h["title_match"] and h["sensitivity_label"] in cw.ASKED_FOR_ONLY_LABELS
+                and not _own & sp._doc(sp._files_of(PACK, [key])[h["file_id"]], PACK).title]
+        check(f"{key}: the files' words for shorthand never ask for a restricted or personal-data file: "
+              f"{q.format(n='<client>')}", not _bad, f"{_q!r} -> {_bad}")
+    _q, hits = kt_search(f"Who do I talk to at {name} about pricing?", key)
+    check(f"{key}: 'who do I talk to' is not shorthand for the stakeholder contacts",
+          "stakeholder" not in _q.lower() and not any("stakeholder-contacts" in h["file_id"] for h in hits),
+          f"{_q!r} -> {[h['file_id'] for h in hits]}")
+    _q, hits = kt_search(f"How are margins looking at {name} this year?", key)
+    _accounts = [h for h in hits if "management-accounts" in h["file_id"]]
+    _q2, hits2 = kt_search(f"What do the management accounts say about margins at {name}?", key)
+    check(f"{key}: 'margins' ranks the management accounts first; naming them is what asks for them",
+          hits and hits[0] is _accounts[0] and not _accounts[0]["title_match"]
+          and any(h["title_match"] for h in hits2 if "management-accounts" in h["file_id"]),
+          f"{_q!r} -> {[(h['file_id'], h['title_match']) for h in hits[:2]]}")
+    _hits = sp.search_files("latest status report", [key], pack_dir=PACK, question="Where are we?").hits
+    check(f"{key}: the latest rule also fires on a word for the latest in the query (shorthand puts one there)",
+          _hits and _hits[0]["file_id"] == latest(key, "Status Report"), str([h["file_id"] for h in _hits]))
 check("the relative periods are the pack's fiscal years",
       set(sp.RELATIVE_PERIODS.values()) == {"FY26", "FY27"} and sp.RELATIVE_PERIODS["next year"] == "FY27"
       and sp.RELATIVE_PERIODS["last year"] == "FY26")
@@ -1019,8 +1082,14 @@ check("Multi-Agent Mode and a steer rewrite: only the synthesizer's LLM step car
       len(_r) == 4 and isinstance(_r[_synth["name"]], list)
       and all(isinstance(i, str) for n, i in _r.items() if n != _synth["name"]),
       str({n: type(i).__name__ for n, i in _r.items()}))
-check("every role that takes the files is one the app records",
-      ao._FILES_ROLES == {"synthesizer", "correction"})
+# Checked against what real turns record, not against the constant: a role renamed in the app, or a
+# role added here that no turn has, fails.
+from backend.agents.nodes.agent_common import CORRECTION_ROLE  # noqa: E402
+_recorded = {r.get("role") for r in chat["agent_trace"]} | {r.get("role") for r in steered["agent_trace"]}
+check("every role that takes the files is one a real turn records (a grounded turn and a steered one)",
+      ao._FILES_ROLES <= _recorded and CORRECTION_ROLE in ao._FILES_ROLES
+      and next(r["role"] for r in chat["agent_trace"]) in ao._FILES_ROLES,
+      f"{sorted(ao._FILES_ROLES)} of {sorted(str(r) for r in _recorded)}")
 # The step's files block is the one the model was given: the same headers, so a site by its title
 # and not its key, and on a client brief the site listing as well, in call order.
 _bres, _brief, _btools = run(f"Brief me on {NA}")

@@ -108,7 +108,8 @@ RETRIEVAL_PLANS: Dict[str, RetrievalPlan] = {
 DEFAULT_PLAN = RetrievalPlan(files=1)
 
 #: A search hit with one of these labels is read only when the question names
-#: the file (a query term in its title or file name, ``title_match``): "what is
+#: the file (one of its own words in the title or file name, ``title_match``;
+#: never the files' words that key terms put in for shorthand): "what is
 #: the FY27 budget?" opens the budget, "how did margin change?" does not. Keeps
 #: restricted figures and stakeholder contact details out of answers that did
 #: not ask for them; the Demo Controls force them through FORCED_FILE_HOOKS.

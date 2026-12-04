@@ -316,20 +316,33 @@ RELATIVE_PERIODS: Dict[str, str] = {
 #: Consultant shorthand and the words the client files use for it, applied by
 #: ``key_terms`` in this order (regular expressions on the lower-cased
 #: question). Data: every entry is exercised by tests/test_client_workspace.py.
+#: A ``kept`` group holds the words a pattern runs over ("how did <kept> do"):
+#: when they name a subject, that entry is not applied. No entry points at a
+#: Contains Personal Data file: shorthand never asks for contact details.
 ALIASES: Tuple[Tuple[str, str], ...] = (
     (r"\bsteer(?:ing)?\s*cos?\b|\bsteering (?:group|meeting)s?\b", "steering committee"),
     (r"\brisks\b", "risk raid log"),
     (r"\bmargins\b", "margin management accounts"),
     (r"\bwhere (?:are|do) we stand\b|\bwhere are we\b|\brunning late\b|\bbehind schedule\b|\bwhat'?s late\b",
-     "status report progress late"),
+     "latest status report progress late"),
     (r"\bsign(?:ed)? up to deliver\b|\bin scope\b|\bout of scope\b", "statement of work scope deliverable"),
     (r"\b(?:plan|strategy|priorities) for the next \w+ years\b|\bover the next \w+ years\b|\blong[- ]term plan\b",
      "strategy " + RELATIVE_PERIODS["next year"]),
-    (r"\bhow (?:did|is|are|has|have) (?:\S+ ){0,3}(?:do|doing|done|perform|performing|performed)\b",
+    (r"\bhow (?:did|is|are|has|have) (?P<kept>(?:\S+ ){0,3})(?:do|doing|done|perform|performing|performed)\b",
      "annual financial statements results"),
     (r"\bcosts? of goods(?: sold)?\b|\bcogs\b|\binput costs?\b", "cost of sales"),
-    (r"\bwho (?:do|should|can) i (?:talk|speak) to\b|\bwho to (?:talk|speak) to\b", "stakeholder contacts"),
 )
+
+#: Words that say nothing about what a question is about, beyond the stop
+#: words. Read only by ``_shorthand``, to tell filler from a subject; a search
+#: still scores them like any other word.
+_FILLER = frozenset("""
+right moment currently presently lately recently actually really basically honestly quick quickly quite exactly
+roughly still already far along way bit little lot sort kind stuff maybe perhaps sure sorry hi hello hey ok okay
+think thinking thought wonder wondering curious remind reminder looking agree agreed stand stands standing
+go goes going went come comes coming came getting seem seems feel feels talk talked talking discuss discussed
+mention mentioned decide decided conclude concluded cover covered saying end ended start started well fine
+""".split())
 
 _RELATIVE_PERIOD_RE = re.compile(
     r"\b(?:" + "|".join(r"\s+".join(re.escape(w) for w in k.split()) for k in RELATIVE_PERIODS) + r")\b")
@@ -359,26 +372,73 @@ def _vocabulary(pack_dir: Optional[Path], sites: Sequence[str]) -> Tuple[frozens
     return frozenset(doc_words - set(FILE_TYPES)), frozenset(all_words)
 
 
+def _subject_words(text: str) -> List[str]:
+    """The words of ``text`` that could be what a question is about, stemmed:
+    not a stop word, filler, a day, a period, a number or a word that asks
+    for the latest."""
+    out = []
+    for raw in _WORD_RE.findall(text):
+        word = _stem(raw)
+        if (len(word) < 2 or word in STOP_WORDS or raw in STOP_WORDS or word in _FILLER or raw in _FILLER
+                or raw in _TIME_WORDS or raw in _NEWEST_WORDS or _is_period(raw) or raw.isdigit()):
+            continue
+        out.append(word)
+    return out
+
+
+def _shorthand(low: str, doc_words: frozenset) -> Tuple[str, frozenset]:
+    """``low`` (a lower-cased question, client names removed) with consultant
+    shorthand replaced by the files' words (``ALIASES``); or ``low`` as it is,
+    with the words of the shorthand that was found and left.
+
+    Shorthand is replaced only when the rest of the question is understood:
+    every other subject word (``_subject_words``) is a document word of the
+    searched sites. A word the files are not filed under could be a subject
+    they do not cover ("where are we on the rumoured acquisition?"), and the
+    files' words for the shorthand would then outvote it and find the status
+    report. Such a question is searched on its own words, the shorthand's
+    among them. An entry whose ``kept`` words name a subject ("how did the
+    acquisition do?") is not applied either, and those words stay in the
+    question."""
+    rest, expanded, found = low, low, []
+    for pattern, words in ALIASES:
+        def kept(m):
+            return m.groupdict().get("kept") or ""
+
+        def leave(m):
+            found.extend(_WORD_RE.findall(m.group(0)))
+            return f" {kept(m)} "
+        rest = re.sub(pattern, leave, rest)
+        expanded = re.sub(pattern, lambda m, words=words: (
+            f" {kept(m)} " if _subject_words(kept(m)) else f" {words.lower()} "), expanded)
+    if expanded == low:
+        return low, frozenset()
+    rest = _RELATIVE_PERIOD_RE.sub(" ", rest)
+    if any(w not in doc_words for w in _subject_words(rest)):
+        return low, frozenset(found)
+    return expanded, frozenset()
+
+
 def key_terms(message: Any, sites: Sequence[str], *, pack_dir: Optional[Path], client_name: str = "") -> str:
     """The search query of a question: its key terms, with no model call.
 
     Every registry client's names are removed (``_strip_client_names``) and
     ``client_name``, the searched site's own name, is put first for whoever
     reads the query; it never scores. Consultant shorthand becomes the files'
-    words (``ALIASES``) and "this year" or "next year" a fiscal year
-    (``RELATIVE_PERIODS``). Kept: the words that ask for the latest, document
+    words (``ALIASES``), but only in a question whose other subject words are
+    document words (``_shorthand``), and "this year" or "next year" a fiscal
+    year (``RELATIVE_PERIODS``). Kept: the words that ask for the latest, document
     words of the allowed ``sites`` (``_vocabulary``), periods, numbers, names
     the files hold, and subject words no file holds, so a question the files
     do not cover still finds nothing. Dropped: stop words, days and filler
-    that only a file's text holds. When no document word is left, the
-    question's own words are kept, as a search on the question would."""
+    that only a file's text holds; the words of shorthand that was left as it
+    is are kept. When no document word is left, the question's own words are
+    kept, as a search on the question would."""
     text = _strip_client_names(str(message or ""), pack_dir)
-    low = " ".join(text.lower().split())
-    for pattern, words in ALIASES:
-        low = re.sub(pattern, f" {words.lower()} ", low)
+    doc_words, all_words = _vocabulary(pack_dir, sites)
+    low, left = _shorthand(" ".join(text.lower().split()), doc_words)
     low = _RELATIVE_PERIOD_RE.sub(lambda m: f" {RELATIVE_PERIODS[' '.join(m.group(0).split())].lower()} ", low)
     proper = {w.lower() for w in _PROPER_RE.findall(" ".join(text.split()))}
-    doc_words, all_words = _vocabulary(pack_dir, sites)
     keep: List[str] = []
     recency: List[str] = []
     text_only: List[str] = []
@@ -390,7 +450,7 @@ def key_terms(message: Any, sites: Sequence[str], *, pack_dir: Optional[Path], c
             continue
         elif _is_period(raw):
             keep.append(raw.upper() if raw[0] in "fqh" else raw)
-        elif word in doc_words or raw.isdigit() or word not in all_words or raw in proper:
+        elif word in doc_words or raw.isdigit() or word not in all_words or raw in proper or raw in left:
             keep.append(raw)
         else:
             text_only.append(raw)
@@ -419,11 +479,14 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     A period term (a fiscal year, quarter, half, calendar year or month,
     ``_PERIOD_RE``) adds to a file's score but never makes it a hit: the
     floor and the third are counted over the other terms. ``question``, when
-    given, is the consultant's own question, and the latest rule reads its
-    words in place of the query's (the node searches on ``key_terms``).
-    Metadata only: a search returns no content. ``title_match`` says a query
-    term other than a period is in the file's title or name (the question
-    asks for that file)."""
+    given, is the consultant's own question (the node searches on
+    ``key_terms``): the latest rule reads its words for an issue number, and
+    fires on a word that asks for the latest in the question or the query.
+    Metadata only: a search returns no content. ``title_match`` says a term
+    other than a period is in the file's title or name (the question asks for
+    that file). With ``question`` it must be one of the question's own terms:
+    the files' words that ``key_terms`` put in for shorthand rank a file, and
+    never count as asking for it."""
     arguments = {"query": str(query or ""), "sites": list(allowed_sites(pack_dir, sites))}
     files = list(_files_of(pack_dir, sites).values())
     qterms = query_terms(query, pack_dir)
@@ -461,8 +524,9 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
     # issue's name or title that the newest's lack, said as an issue number
     # (``_issue_numbers``). A date, a count or a percentage in the question
     # names no issue. A question with no such word ranks as before.
-    words = _WORD_RE.findall(str(query if question is None else question).lower())
-    if _NEWEST_WORDS & set(words):
+    query_words = _WORD_RE.findall(str(query or "").lower())
+    words = query_words if question is None else _WORD_RE.findall(str(question).lower())
+    if _NEWEST_WORDS & (set(words) | set(query_words)):
         newest: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         owners: Dict[str, set] = {}
         for row in rows:
@@ -486,8 +550,9 @@ def search_files(query: Any, sites: Sequence[str], *, pack_dir: Optional[Path],
         for key, top, score in lifts:
             if key not in names_older:
                 top["score"], top["hit"] = max(top["score"], score), True
-    scored = [(r["score"], _modified(r), r["file"], r["matched"], bool(set(r["matched"]) & r["doc"].title - periods))
-              for r in rows if r["hit"]]
+    own = set(qterms) if question is None else set(query_terms(question, pack_dir))
+    scored = [(r["score"], _modified(r), r["file"], r["matched"],
+               bool(set(r["matched"]) & own & (r["doc"].title - periods))) for r in rows if r["hit"]]
     scored.sort(key=lambda x: (-x[0], _neg(x[1]), x[2]["file_id"]))
     result.hits = [{**_metadata(f), "score": round(score, 3), "matched_terms": matched, "title_match": title_match}
                    for score, _m, f, matched, title_match in scored[: max(0, profile.search_top_k)]]
