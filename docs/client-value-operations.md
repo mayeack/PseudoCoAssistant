@@ -195,6 +195,8 @@ A request may take up to 150 seconds. A turn whose request fails, for example wi
 
 Since 4.38.0, for every family that expects citations from the persona's own client, an answer that ends with a colon is reported as "the answer stops at a lead-in". The local model sometimes ends an answer where its list should begin ("decided the following:"). The file was read and cited, but the consultant got no content. The check looks past a closing citation and past the notice under a corrected answer. The Client Value prompt tells the model to put every item of a list in its reply; this check reports the turns where it still stops.
 
+Also since 4.38.0, for every family, an answer that opens with `reply:` or carries a `severity:` or `confidence:` line of its own, plain or in Markdown bold, is reported as "the answer shows the model's field names". The app recovers such an answer (docs/client-value-theme.md, "The system prompt"); this check reports a turn where it did not.
+
 A turn that is not as expected (UNEXPECTED), an ERROR row or a persona that failed the preflight check ends the run with exit 1.
 
 These families exist for the `work_relevance` evaluator and the three Signals groups:

@@ -79,6 +79,16 @@ The log lists and exports (`/admin/logs/*`) hold no prompt or answer text and ar
 
 The theme's fixed prompt names no client. On each turn the synthesizer adds an **ASSIGNED CLIENTS** section before `CRITICAL RULES:`. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.
 
+Since 4.38.0 the prompt tells the model to finish every answer and never to stop at a lead-in, and the app recovers an answer the model wrote as a field listing in place of JSON:
+
+```
+reply: "Margin fell in FY26 (Source: Corvane Management Accounts FY26.xlsx)."
+severity: LOW
+confidence: 0.9
+```
+
+The local model answers this way on some turns. Before 4.38.0 the consultant then saw the field names. Now the reply is taken from the listing, with its severity and confidence when they are valid (`RecommendationEngine._field_listing`). This applies to themes that answer from a client workspace only; the other themes' fallback is unchanged. The field names may be in Markdown bold (`**Severity:** "LOW"`). An answer with no `reply` name that ends in both a `severity` line and a `confidence` line is read the same way. The text is left as it was when it neither opens with a `reply` field nor ends in both field lines, when the reply is empty, or when anything but `severity` and `confidence` lines follows it. Each recovery writes a warning to the application log.
+
 ## Fields on every event
 
 Every governance event of a Client Value turn carries these fields, ahead of `input_messages` (TA-client-value data contract, "Turn event"). They are recorded when the turn starts, so events written before `client_scope` runs (a document read, an Identity Risk Gate or policy block) carry them too.

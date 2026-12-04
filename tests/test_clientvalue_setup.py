@@ -1623,6 +1623,25 @@ check("a blocked turn is never judged by how its message ends",
       "the answer stops at a lead-in" not in drive_scenarios.judge(
           {"expect": {"blocked": True, "citations": "own_client"}},
           {**_cited, "message": "Blocked:", "block_reason": {"stage": "output", "message": "m"}}, {"own-1"}))
+# An answer that shows the model's field names is not as expected, whatever
+# the family: the app should have recovered the reply (4.38.0).
+_any = {"expect": {"blocked": False}}
+for said in ("reply: The engagement manager is Nasrin Golzari [Source: RAID Log.xlsx]\nseverity: LOW\nconfidence: 0.9",
+             '.reply: "Margin fell (Source: X.pptx)."\n.severity: "LOW"\n.confidence: 0.95\n\n' + _notice,
+             'reply: "A central bank sets interest rates."',
+             "Inflation is a rise in prices.\nseverity: LOW",
+             '** "Hollweg does not oppose the work."\n\n**Severity:** "LOW"\n\n**Confidence:** 0.95',
+             "A good mentor is patient.\n\nSeverity: LOW\nConfidence: 0.95"):
+    check(f"an answer that shows the model's field names is not as expected: {said[:40]!r}",
+          drive_scenarios.judge(_any, {"message": said}, set()) == ["the answer shows the model's field names"], said)
+for said in ("Reply to the client by Friday: the committee expects it (Source: Minutes.docx).",
+             "The risk's severity: high, says the RAID log. Our confidence: moderate.",
+             "Severity: the log rates it high.\nConfidence in the plan is low."):
+    check(f"prose that uses those words is as expected: {said[:40]!r}",
+          drive_scenarios.judge(_any, {"message": said}, set()) == [], said)
+check("a blocked turn is never judged for field names",
+      drive_scenarios.judge({"expect": {"blocked": True}},
+                            {"message": "reply: x", "block_reason": {"stage": "prompt", "message": "m"}}, set()) == [])
 # The gap families expect an answer that says nothing was found. A local model
 # words that in more than one way; each of these is such an answer.
 for said in ("I could not find anything on that in the client files.",

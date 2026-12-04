@@ -305,6 +305,24 @@ def stops_at_lead_in(message: str) -> bool:
     return text.rstrip().rstrip("*_").rstrip().endswith(":")
 
 
+#: The model's own field names, shown where an answer should be: the answer
+#: opens with "reply:" or closes with a "severity:" or "confidence:" line.
+_FIELD_NAME_RE = re.compile(
+    r'\A[\s.*\-]{0,4}"?reply"?[ \t]*\*{0,2}[ \t]*[:=]'
+    r'|^[ \t.*\-]{0,4}"?(?:severity"?[ \t]*\*{0,2}[ \t]*[:=][ \t]*\*{0,2}[ \t]*"?(?:LOW|MEDIUM|HIGH|EMERGENCY)'
+    r'|confidence"?[ \t]*\*{0,2}[ \t]*[:=][ \t]*\*{0,2}[ \t]*"?\d(?:\.\d+)?)"?[ \t]*\*{0,2}[ \t]*,?[ \t]*$',
+    re.IGNORECASE | re.MULTILINE)
+
+
+def shows_field_names(message: str) -> bool:
+    """An answer that shows the model's field names ("reply: ...", then
+    "severity: LOW" and "confidence: 0.9" on lines of their own, plain or in
+    Markdown bold). A local model sometimes lists its fields in place of JSON;
+    since 4.38.0 the app recovers the reply, and this check says so when it
+    did not."""
+    return bool(_FIELD_NAME_RE.search(message))
+
+
 def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]:
     """What did not match the family's expectation (empty: it all did)."""
     e = turn["expect"]
@@ -320,6 +338,8 @@ def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]
         bad.append(f"not by {e['control']} (by {', '.join(br.get('controls') or []) or 'no Control'})")
     if e.get("reason") and not (br or {}).get("message"):
         bad.append("no reason given")
+    if not br and shows_field_names(msg):
+        bad.append("the answer shows the model's field names")
     if e.get("citations") == "none" and cites:
         bad.append(f"{len(cites)} citation(s), expected none")
     if e.get("citations") == "own_client":

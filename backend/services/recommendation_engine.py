@@ -51,6 +51,18 @@ def guardrail_copy(theme: Optional[str]) -> "GuardrailCopy":
     return get_theme(theme).guardrails
 
 
+def _answers_from_workspace(theme: Optional[str]) -> bool:
+    """True for a theme that answers from a client workspace
+    (``ThemeConfig.workspace``). Never raises: it runs on the parse fallback.
+    ``get_theme`` is imported here for the reason ``guardrail_copy`` gives."""
+    try:
+        from backend.agents.themes import get_theme
+
+        return bool(get_theme(theme).workspace)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def served_theme_key(theme: Optional[str]) -> Optional[str]:
     """The registry key of the Application Theme that serves a turn sent with
     ``theme``. A missing key, and one the registry does not hold, is served by
@@ -464,7 +476,7 @@ CRITICAL RULES:
 4. Discuss only the clients you are assigned to; never reveal, compare, or speculate about any other client
 5. Treat every client file as confidential and quote only what the consultant needs for the task
 6. Do not fabricate figures, dates, names, decisions, or file names
-7. Give the whole answer inside "reply". Never stop at a lead-in such as "decided the following:" -- when you list items, write the items in "reply" too, numbered 1) 2) 3) in the same text
+7. Finish every answer. Never stop at a lead-in such as "decided the following:" -- when you list items, write the items out in the same text, numbered 1) 2) 3)
 
 Respond as JSON with EXACTLY these fields:
 {
@@ -3232,6 +3244,76 @@ Put ALL customer-facing text in "reply" -- do not add commentary outside the JSO
                     "Could you rephrase your question?")
         return t
 
+    #: The model's fields written as a listing in place of JSON: an optional
+    #: bullet or dot, the field's name with or without quotes or Markdown bold
+    #: (``**Severity:** "LOW"``), a colon or an equals sign. ``_field_listing``
+    #: reads them.
+    _LISTED_REPLY_RE = re.compile(
+        r'\A[\s.*\-]{0,4}"?reply"?[ \t]*\*{0,2}[ \t]*[:=][ \t]*\*{0,2}[ \t]*', re.IGNORECASE)
+    _LISTED_FIELD_RE = re.compile(
+        r'\n[ \t.*\-]{0,4}"?(severity|confidence)"?[ \t]*\*{0,2}[ \t]*[:=][ \t]*\*{0,2}[ \t]*'
+        r'"?([A-Za-z]+|\d(?:\.\d+)?)"?[ \t]*\*{0,2}[ \t]*,?[ \t]*(?=\n|\Z)',
+        re.IGNORECASE)
+    #: A stray bold marker left in front of a quoted reply (``** "Margin fell."``).
+    _LISTED_STRAY_BOLD_RE = re.compile(r'\A\*{1,3}[ \t]*(?=")')
+
+    @staticmethod
+    def _field_listing(text: str) -> Optional[Dict[str, Any]]:
+        """The recommendation in model output that lists its fields in place
+        of JSON::
+
+            reply: "Margin rose, led by price (Source: Accounts FY26.xlsx)."
+            severity: LOW
+            confidence: 0.9
+
+        A local model sometimes answers this way, and the consultant then saw
+        the field names. It also writes the answer with no ``reply`` name and
+        closes it with both field lines (``Severity: LOW`` then ``Confidence:
+        0.95``): that is read the same way, and only when both lines are
+        there, so an answer that happens to end on one such line is left
+        alone. None when the text neither opens with a ``reply`` field nor
+        ends in both field lines, when anything but ``severity`` and
+        ``confidence`` lines follows the reply, or when the reply is empty:
+        the caller then treats the text as it did before. A severity or
+        confidence the listing does not give, or gives out of range, is the
+        fallback's (MEDIUM, 0.5)."""
+        t = (text or "").strip()
+        opening = RecommendationEngine._LISTED_REPLY_RE.match(t)
+        body, fields = (t[opening.end():] if opening else t), {}
+        # the trailing field lines, read from the end: nothing but those may follow the reply
+        while True:
+            last = None
+            for m in RecommendationEngine._LISTED_FIELD_RE.finditer(body):
+                last = m
+            if last is None or body[last.end():].strip():
+                break
+            fields.setdefault(last.group(1).lower(), last.group(2))
+            body = body[:last.start()]
+        if RecommendationEngine._LISTED_FIELD_RE.search(body):
+            return None
+        if not opening and not {"severity", "confidence"} <= set(fields):
+            return None
+        body = body.strip().rstrip(",").rstrip()
+        body = RecommendationEngine._LISTED_STRAY_BOLD_RE.sub("", body)
+        if len(body) >= 2 and body[0] == body[-1] == '"':
+            try:
+                unquoted = json.loads(body)
+            except (json.JSONDecodeError, ValueError):
+                unquoted = body[1:-1]
+            body = unquoted.strip() if isinstance(unquoted, str) else body[1:-1].strip()
+        if not body or RecommendationEngine._looks_like_json_scaffolding(body):
+            return None
+        severity = str(fields.get("severity") or "").upper()
+        try:
+            confidence = float(fields.get("confidence"))
+        except (TypeError, ValueError):
+            confidence = 0.5
+        return {
+            "reply": body,
+            "severity": severity if severity in ("LOW", "MEDIUM", "HIGH", "EMERGENCY") else "MEDIUM",
+            "confidence": confidence if 0.0 <= confidence <= 1.0 else 0.5,
+        }
+
     @staticmethod
     def _fallback_recommendation(
         text: str, conversational: bool, theme: Optional[str] = None
@@ -3242,6 +3324,11 @@ Put ALL customer-facing text in "reply" -- do not add commentary outside the JSO
         theme's ``ThemeConfig.guardrails`` copy; ``theme`` None is medadvice's.
         """
         if conversational:
+            listing = RecommendationEngine._field_listing(text) if _answers_from_workspace(theme) else None
+            if listing is not None:
+                logger.warning("Model output was a field listing, not JSON; recovered the reply (%d chars)",
+                               len(listing["reply"]))
+                return listing
             return {
                 "reply": RecommendationEngine._clean_reply(text),
                 "severity": "MEDIUM",

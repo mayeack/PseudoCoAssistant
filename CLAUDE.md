@@ -997,6 +997,16 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   older issue, by a title word or by a number said as an issue number
   (`_issue_numbers`); a date, a count or a percentage names none. Never widen
   this to a topic search or to files of other names.
+- **A field listing in place of JSON is recovered** (since 4.38.0,
+  `RecommendationEngine._field_listing`, docs/client-value-theme.md): when the
+  local model answers `reply: ...` / `severity: ...` / `confidence: ...` with
+  no braces (names plain or in Markdown bold), a client-workspace theme's parse
+  fallback takes the reply and the two fields from it, so the consultant never
+  sees the field names. An answer with no `reply` name is read this way only
+  when it ends in BOTH a severity line and a confidence line: never strip a
+  single trailing line, which a real answer about a RAID log can end on. Only
+  the model's own text is used; nothing is added. Every other theme's fallback is
+  unchanged (`tests/test_recommendation_formatting.py` pins both).
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
 
 ## Client Value setup scripts
