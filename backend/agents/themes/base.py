@@ -141,6 +141,15 @@ class ThemeConfig:
     # .get_theme_visibility); tests/test_theme_visibility.py pins it to the
     # picker. Empty = ``label``.
     app_title: str = ""
+    # Whether a turn a Splunk Agent Observability Control denies tells this
+    # theme's user why, in the Control's own words (docs/agent-control-context.md):
+    # the deny's ``steering_context.message`` follows the block banner and is
+    # returned as ``metadata.agent_control.control_messages``. Off unless a theme
+    # sets it, because that field is also where a Control keeps text written for
+    # the steer model: a theme opts in once its Controls' messages are written
+    # for the user. Read through ``recommendation_engine.shows_control_refusal``;
+    # never branch on the theme key in the block handlers.
+    control_refusal_message: bool = False
 
     @property
     def picker_title(self) -> str:

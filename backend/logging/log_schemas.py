@@ -21,6 +21,29 @@ def cim_identity(*, user: Optional[str] = None, src: Optional[str] = None,
     return {k: v for k, v in (("user", user), ("src", src), ("app", app)) if v}
 
 
+#: The turn's Agent Control outcome as flat scalars (since 4.32.0). Frozen in
+#: TA-client-value's docs/data-contract.md, which reads them: never rename one
+#: or give it a new value here first.
+CONTROL_OUTCOME_KEYS = (
+    "control_decision_pre", "control_decision_post", "controls_matched", "steer_outcome", "turn_outcome",
+)
+
+
+def turn_outcome(decision_pre: Optional[str], decision_post: Optional[str], policy_blocked: Any) -> str:
+    """How the turn ended, in one word: ``block`` when a Control denied or the
+    event is a policy block (whichever guardrail blocked), else ``steer``, else
+    ``error`` (a stage could not be evaluated and the turn was released), else
+    ``allow``."""
+    decisions = {decision_pre, decision_post}
+    if policy_blocked or "deny" in decisions:
+        return "block"
+    if "steer" in decisions:
+        return "steer"
+    if "error" in decisions:
+        return "error"
+    return "allow"
+
+
 def create_governance_log(
     operation_name: str,
     request_model: str,
@@ -49,6 +72,23 @@ def create_governance_log(
         "request_id": request_id or str(uuid.uuid4()),
         "session_id": session_id,
         "trace_id": trace_id or str(uuid.uuid4()),
+
+        # Additive: the turn's Agent Control outcome as flat scalars, on the
+        # turn's chat event whenever a Control stage ran (any theme):
+        # control_decision_pre / control_decision_post (allow, deny, steer,
+        # error, not_run), controls_matched (comma-joined names), steer_outcome
+        # (applied, unresolved, unverified, error, or empty) and turn_outcome
+        # (block, steer, error, allow; filled in below). None (dropped) when
+        # neither stage ran. Not DB columns: HEC / Agent Observability / JSONL
+        # only, like agent_control_verdicts, which stays the detailed record.
+        # Deliberately ahead of input_messages: Splunk extracts JSON fields
+        # automatically from the first 5000 bytes of an event, and a long
+        # prompt or answer would push a scalar written after it out of reach.
+        "control_decision_pre": kwargs.get("control_decision_pre"),
+        "control_decision_post": kwargs.get("control_decision_post"),
+        "controls_matched": kwargs.get("controls_matched"),
+        "steer_outcome": kwargs.get("steer_outcome"),
+        "turn_outcome": kwargs.get("turn_outcome"),
 
         # Input / output payload
         "input_messages": input_messages,
@@ -218,6 +258,16 @@ def create_governance_log(
         # Timestamp
         "timestamp": kwargs.get("timestamp", datetime.utcnow()).isoformat()
     }
+
+    # turn_outcome needs the event's own policy_blocked, so it is derived here
+    # rather than by each emit site. Only for an event that reports a Control
+    # stage: every other event keeps exactly the keys it had.
+    if log_entry["turn_outcome"] is None and (
+        log_entry["control_decision_pre"] is not None or log_entry["control_decision_post"] is not None
+    ):
+        log_entry["turn_outcome"] = turn_outcome(
+            log_entry["control_decision_pre"], log_entry["control_decision_post"], log_entry["policy_blocked"]
+        )
 
     # Executive overlay: derive the board-level normalized fields (risk_score,
     # policy_action, business_outcome, estimated_cost, contains_phi,

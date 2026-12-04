@@ -356,6 +356,17 @@ single source of truth.</p>
   index; batches are split by index before they are sent. See
   <code>docs/hec-routing.md</code>.</li>
 </ul>
+<h4>Agent Control outcome on the turn's event</h4>
+<p>Whenever an Agent Observability Controls stage ran, the turn's chat event
+carries the outcome as flat scalars next to the detailed
+<code>agent_control_verdicts</code> array: <code>control_decision_pre</code>,
+<code>control_decision_post</code>, <code>controls_matched</code>, <code>steer_outcome</code> and
+<code>turn_outcome</code>. A theme can also hand facts the app computed to the Controls
+(the <code>control_context</code> state key, sent as the evaluated step's <code>context.*</code>),
+and a theme can opt in to showing a denying Control's own message to the user
+it refuses (<code>ThemeConfig.control_refusal_message</code>, off by default). A theme that
+supplies no facts sends the same Control requests as before. See
+<code>docs/agent-control-context.md</code>.</p>
 <h3>6. Data Layer</h3>
 <h4>Database Schema</h4>
 <p><strong>conversations</strong></p>

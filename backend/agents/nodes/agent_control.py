@@ -27,6 +27,14 @@ Both are no-ops unless the request opted in (``agent_control_review``) and the
 client is configured; errors honor ``galileo_agent_control_fail_open`` (default:
 release the turn and log). Each records its verdict on its own state key so the
 governance event carries both stages.
+
+Both send the theme's facts for the Controls when it supplied any
+(``control_context`` on the state, docs/agent-control-context.md), each reading
+the key when it runs, so a fact computed after retrieval reaches the response
+stage and the steer re-check. A theme without facts sends what it always did.
+A deny shows the user the Control's own message, and every event these nodes
+write carries the turn's flat Control outcome (``control_decision_pre`` and
+friends).
 """
 
 from __future__ import annotations
@@ -34,7 +42,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 from backend.agents.llm import ChatModelError, invoke_agent
 from backend.agents.nodes.agent_common import SYNTHESIZER_MAX_TOKENS, request_model, trace_entry
@@ -152,6 +160,19 @@ def _wants(stage: str, state: Dict[str, Any]) -> bool:
     return stage in stages
 
 
+def _control_context(state: Dict[str, Any]) -> Dict[str, Any]:
+    """``{"context": <the theme's facts>}`` to splat into an evaluation call,
+    or ``{}`` when the theme supplied none: the call then has exactly the
+    arguments it had before facts existed.
+
+    Read from the state on every call, never cached on the turn: the response
+    stage and its steer re-check must see what the nodes after the prompt
+    stage added (the highest sensitivity label among the retrieved files).
+    """
+    facts = state.get("control_context")
+    return {"context": dict(facts)} if isinstance(facts, Mapping) and facts else {}
+
+
 def agent_control_prompt_node(state: Dict[str, Any]) -> Dict[str, Any]:
     if not _wants("pre", state):
         return {}
@@ -165,6 +186,7 @@ def agent_control_prompt_node(state: Dict[str, Any]) -> Dict[str, Any]:
             enduser_id=state.get("enduser_id"),
             session_id=state.get("session_id"),
             theme=state.get("theme"),
+            **_control_context(state),
         )
         if not verdict.should_block:
             # Non-blocking verdicts (clean, steer, observe, or a fail-open
@@ -206,6 +228,7 @@ def _evaluate(state: Dict[str, Any], text: str) -> ControlVerdict:
         session_id=state.get("session_id"),
         theme=state.get("theme"),
         model=state.get("llm_model"),
+        **_control_context(state),
     )
 
 

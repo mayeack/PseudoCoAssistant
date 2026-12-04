@@ -198,6 +198,18 @@ class PseudoCoAssistantState(TypedDict, total=False):
     # governance reads both stages, and the response-stage verdict must not
     # overwrite what the prompt screen decided.
     agent_control_prompt: Any  # ControlVerdict
+    # Facts the app computed for the Controls (docs/agent-control-context.md):
+    # a flat mapping of scalar strings a theme's shared-chain node sets, for
+    # example {"work_relevance": "off_topic", "client_access": "not_assigned"}.
+    # Both Agent Control nodes read it when they run and send it as the
+    # evaluated step's ``context.*``, so a list Control can decide on a fact
+    # only the app knows. A later node adds to it with
+    # ``merged_control_context`` (a fact computed after retrieval reaches the
+    # response stage that way). Never set from a request. Unset on a theme
+    # that supplies no facts: the Control requests are then exactly what they
+    # were. Produced by the shared chain, not a blueprint core, so (like
+    # ``internal_docs``) it is NOT part of CORE_STATE_CONTRACT.
+    control_context: Dict[str, str]
 
     # ---- NVIDIA NeMo Guardrails verdicts (nemo_input_rails / nemo_output_rails) ----
     # Present for allowed turns too (a fail-open error is recorded), so the
@@ -352,6 +364,45 @@ def identity_turn_fields(state: Mapping[str, Any]) -> Dict[str, Any]:
     """``identity_governance_fields`` for a turn's state: its identity session
     plus the gate's verdict once the ``identity_risk`` node has run."""
     return identity_governance_fields(state.get("identity_session"), state.get("identity_risk"))
+
+
+def merged_control_context(state: Mapping[str, Any], facts: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The turn's ``control_context`` with ``facts`` added, for a node to
+    return as its ``control_context`` update.
+
+    LangGraph replaces a state key with what a node returns, so a node that
+    returned only its own facts would erase the ones an earlier node set
+    (``client_scope`` names the client before retrieval; ``client_workspace``
+    adds the highest sensitivity label after it). A fact set to ``None`` is
+    left out; a later value for the same name wins. The Agent Control client
+    decides what is finally sent (``control_context_facts``).
+    """
+    merged: Dict[str, Any] = dict(state.get("control_context") or {})
+    for key, value in (facts or {}).items():
+        if value is None:
+            continue
+        merged[key] = value
+    return merged
+
+
+def control_turn_fields(state: Mapping[str, Any]) -> Dict[str, str]:
+    """The turn's Control outcome as flat governance fields, from the verdicts
+    on the state: ``control_decision_pre``, ``control_decision_post``,
+    ``controls_matched`` and ``steer_outcome``
+    (``agent_control.control_outcome_fields``). ``{}`` when neither Agent
+    Control stage ran, so a turn without the toggle gains no key.
+
+    Splat it into the turn's own chat event, the one ``log_response`` writes
+    when the turn ends: the governance node's, and any block that can follow a
+    Control stage (NeMo's rails, the AI Defense response review). Never into a
+    tool-call event: that is written mid-turn, before the outcome is known.
+    The two Agent Control block handlers derive the same fields from the
+    verdicts they are handed. ``turn_outcome`` is added where the event is
+    built (``log_schemas.create_governance_log``).
+    """
+    from backend.services.agent_control import control_outcome_fields
+
+    return control_outcome_fields(state.get("agent_control_prompt"), state.get("agent_control"))
 
 
 def governance_identity_overrides(state: Dict[str, Any]) -> Dict[str, Any]:

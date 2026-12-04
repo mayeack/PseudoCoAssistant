@@ -461,6 +461,48 @@ of the themes it names to another index:
   leniently: bad entries are skipped with one warning, never a raise.
 - Extend `tests/test_hec_routing.py` in the same PR as any forwarder change.
 
+## Facts for the Controls
+
+`docs/agent-control-context.md` is the design. Since 4.32.0 a theme can hand
+facts the app computed to the Agent Observability Controls, a theme can opt in
+to showing a denying Control's own message, and the turn's chat event carries
+the Control outcome as five flat fields:
+
+- **No facts, no change.** The Agent Control nodes pass `context=` only when
+  the state key `control_context` holds something, and the request body is
+  then what it was at 4.31.0 (`tests/test_control_context.py` pins the bodies).
+- **Facts come from the app.** A shared-chain node sets them; never read one
+  from a request field. A node that adds a fact returns
+  `merged_control_context(state, {...})`, because LangGraph replaces the key.
+- **`control_context_facts` decides what is sent.** Never send a fact around
+  it, and never let a fact replace a reserved name (`app`, `session_id`,
+  `theme`, `model`, `user`, `agent_stream`).
+- **A missing fact fails open.** Set every fact a Control reads on every turn,
+  with an explicit value such as `none`.
+- **A Control's refusal message is opt-in per theme**
+  (`ThemeConfig.control_refusal_message`, default off; none of the eight
+  themes sets it). `steering_context.message` is also the steer model's
+  instruction, so a theme sets the field only when every deny Control on its
+  stream has a message written for the user. Read the message only through
+  `control_refusal_messages(verdict, theme)` and
+  `control_denial_note(verdict, theme)`; never put `denial_messages()`
+  straight into a banner or a response, and never branch on the theme key.
+- **Only a deny's message is shown**, and the theme's urgent-help line still
+  closes the banner. A block caused by a failed evaluation keeps its own
+  banner.
+- **The five flat fields are a frozen contract** with the TA-client-value
+  Splunk app: `control_decision_pre`, `control_decision_post`,
+  `controls_matched`, `steer_outcome`, `turn_outcome`. Keep them ahead of
+  `input_messages` in `create_governance_log` and in `_GOVERNANCE_KEYS`,
+  and keep `guardrail_ids=["galileo_agent_control"]` on a Control block.
+  They are on a turn's chat event whenever a Control stage ran, on any theme.
+- **A new event a turn can end with after a Control stage** takes
+  `**control_turn_fields(state)`. Never a tool-call event, and never through
+  `governance_identity_overrides`.
+- Extend `tests/test_control_context.py` in the same PR, and the
+  `agent_control_context` scenarios in `tests/test_blueprint_parity.py` when
+  the guardrail chain changes.
+
 ## Settings code
 
 The second gate (`backend/middleware/settings_gate.py`, `docs/settings-code.md`),
