@@ -993,6 +993,14 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   takes a turn's Output from a span that has one: without the root's, the
   Agent Stream table and the trace view show the file excerpt in place of the
   answer. Other themes pass none, so their traces are byte-identical.
+- **An LLM step that called no model says so in its model field** (since
+  4.38.0, `agent_observability._REFUSAL_MODEL`, `_CORRECTION_MODEL`). The SDK
+  names every LLM step "chat " plus its model and drops the span's name, so a
+  Client Value turn refused by the input Control names
+  `no-model-input-refusal` (with `agent_control_refusal: true`) and a steered
+  answer's correction names `no-model-app-correction`. Keep them LLM steps:
+  the evaluators and the TA read LLM steps only. The `gen_ai:json` event and
+  other themes' refused turns are unchanged.
 - **"Latest" means the newest issue of a series** (since 4.38.0,
   `search_files`, docs/client-value-workspace.md). With "latest", "last",
   "newest", "recent" or "current" in the question, the newest issue of a

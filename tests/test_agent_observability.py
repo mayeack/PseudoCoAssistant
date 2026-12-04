@@ -351,6 +351,26 @@ check("no agent_trace -> chat_turn workflow wrapping a single LLM span with the 
       and _llm[0][1].get("total_tokens") == 113 and _llm[0][1].get("duration_ns") == 3_000_000_000
       and names.count("conclude") == 2)
 
+# A turn the input Control refused before any model call: on Client Value its
+# one LLM step names no model (the SDK shows it as "chat no-model-input-refusal");
+# another theme's refused turn is as it was.
+_refused = dict(_turn(agent_trace=None), response_id="agent-control-prompt-blocked", policy_blocked=True,
+                model_call_count=0, usage_input_tokens=0, usage_output_tokens=0, usage_total_tokens=0)
+fake = _FakeLogger()
+ao._build_turn(fake, dict(_refused, requested_client=""))
+_llm = [c[1] for c in fake.calls if c[0] == "add_llm_span"]
+check("a Client Value turn refused before any model call is an LLM step named for the refusal, "
+      "model no-model-input-refusal, zero tokens, agent_control_refusal true",
+      len(_llm) == 1 and _llm[0]["model"] == "no-model-input-refusal" and _llm[0]["name"] == "input_control_refusal"
+      and _llm[0]["metadata"].get("agent_control_refusal") == "true" and not _llm[0]["total_tokens"]
+      and not _llm[0]["num_input_tokens"] and not _llm[0]["num_output_tokens"])
+fake = _FakeLogger()
+ao._build_turn(fake, _refused)
+_llm = [c[1] for c in fake.calls if c[0] == "add_llm_span"]
+check("another theme's turn refused by the input Control keeps its chat step and model",
+      len(_llm) == 1 and _llm[0]["name"] == "chat" and _llm[0]["model"] == _refused["response_model"]
+      and "agent_control_refusal" not in _llm[0]["metadata"])
+
 # Agent Control verdicts (agent_control_verdicts on the governance event) become
 # control spans under the workflow span — what the AO trace view shows with the
 # shield icon and the stream's Control View counts.

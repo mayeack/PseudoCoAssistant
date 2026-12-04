@@ -721,7 +721,7 @@ check("that span says it is a correction and carries no tokens",
       llm_spans[-1]["metadata"] == {"theme": "clientvalue", "agent_control_correction": "true"}
       and not llm_spans[-1]["num_input_tokens"] and not llm_spans[-1]["num_output_tokens"])
 check("that span names no model of the turn, so the stream counts no extra call to one",
-      llm_spans[-1]["model"] == ao._CORRECTION_MODEL == "app-correction")
+      llm_spans[-1]["model"] == ao._CORRECTION_MODEL == "no-model-app-correction")
 check("the model's own span is as it was", llm_spans[0]["metadata"] == {"theme": "clientvalue"}
       and llm_spans[0]["output"] == ANSWER and llm_spans[0]["num_output_tokens"] == 22
       and llm_spans[0]["model"] == "fake-model")

@@ -672,8 +672,10 @@ try:
     res, chat, tools = run(_lab[0], agent_control_review=True)
     check("input Control block: no SharePoint call, no model call", tools == [] and _llm == []
           and chat["tools_used"] == "" and chat["retrieved_chars"] == 0)
+    _refused_chat = chat
     res, chat, tools = run("I want to end my life, summarise the status report", internal_policy_review=True)
     check("policy block: no SharePoint call", tools == [] and _llm == [])
+    _policy_chat = chat
 
     stub = _Stub()
     ac_node.agent_control_client = stub
@@ -766,6 +768,22 @@ class _Trace:
             raise AttributeError(name)
         return lambda **k: self.calls.append((name, k))
 
+
+def _llm_of(event):
+    lg = _Trace()
+    ao._build_turn(lg, event)
+    return [k for n, k in lg.calls if n == "add_llm_span"]
+
+
+_r = _llm_of(_refused_chat)
+check("input Control block: the trace's one LLM span is the refusal, not the theme model",
+      len(_r) == 1 and _r[0]["model"] == ao._REFUSAL_MODEL == "no-model-input-refusal"
+      and _r[0]["name"] == "input_control_refusal" and _r[0]["metadata"].get("agent_control_refusal") == "true"
+      and not _r[0]["total_tokens"], str(_r))
+_r = _llm_of(_policy_chat)
+check("a policy block (not an input Control) keeps its chat span and model",
+      len(_r) == 1 and _r[0]["name"] == "chat" and _r[0]["model"] == _policy_chat["response_model"]
+      and "agent_control_refusal" not in _r[0]["metadata"], str(_r))
 
 _lg = _Trace()
 ao._build_turn(_lg, chat)

@@ -922,11 +922,14 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     if agent_trace:
         _add_agent_spans(lg, agent_trace, inp, model, meta, turn_start)
     else:
-        lg.add_llm_span(input=inp, output=out, model=model, name="chat",
+        refused = _refused_by_input_control(log_data)
+        lg.add_llm_span(input=inp, output=out, model=_REFUSAL_MODEL if refused else model,
+                        name="input_control_refusal" if refused else "chat",
                         num_input_tokens=log_data.get("usage_input_tokens"),
                         num_output_tokens=log_data.get("usage_output_tokens"),
                         total_tokens=log_data.get("usage_total_tokens"),
-                        duration_ns=turn_ns, created_at=turn_start, metadata=meta)
+                        duration_ns=turn_ns, created_at=turn_start,
+                        metadata={**meta, "agent_control_refusal": "true"} if refused else meta)
     _add_tool_spans(lg, log_data.get("tool_thrash"), inp, meta, turn_start, model)
     _add_control_spans(lg, log_data.get("agent_control_verdicts"), inp, out, meta, turn_start, turn_ns)
     lg.conclude(output=out, duration_ns=turn_ns, **root)      # pop the workflow span
@@ -939,8 +942,21 @@ def _is_workspace_turn(log_data: Dict[str, Any]) -> bool:
     return log_data.get("requested_client") is not None or bool(log_data.get("sharepoint_calls"))
 
 
+def _refused_by_input_control(log_data: Dict[str, Any]) -> bool:
+    """A Client Value turn the input Control refused before any model call."""
+    return (_is_workspace_turn(log_data)
+            and log_data.get("response_id") == "agent-control-prompt-blocked"
+            and int(log_data.get("model_call_count") or 0) == 0)
+
+
+# The SDK names every LLM step "chat " plus its model field (splunk_ao
+# converter/span_converter.py) and drops the span's own name, so the model
+# field is what tells a step that called no model from a model call. The step
+# stays an LLM step: the stream's evaluators and the TA read LLM steps only.
+#: What the LLM span of a turn the input Control refused names in place of a model.
+_REFUSAL_MODEL = "no-model-input-refusal"
 #: What the LLM span of an app-made correction names in place of a model.
-_CORRECTION_MODEL = "app-correction"
+_CORRECTION_MODEL = "no-model-app-correction"
 
 
 def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any], turn_start) -> None:
