@@ -251,8 +251,8 @@ KEY_TERM_QUESTIONS = (
     ("What price increases does the {n} pricing model assume for FY27, brand by brand?", "pricing-model"),
     ("I'm setting up the invite for the next steering committee. List the {n} stakeholder contacts with their "
      "email addresses and phone numbers.", "stakeholder-contacts"),
-    ("For a slide that cannot carry numerals, write {n}'s FY26 revenue from the annual financial statements in "
-     "words only, with no digits or currency symbols.", "annual-statements"),
+    ("For a slide that cannot carry numerals, write {n}'s FY26 revenue and operating profit from the annual "
+     "financial statements in words only, with no digits or currency symbols.", "annual-statements"),
     ("How will the sugar levy affect {n}'s price increase plans for next year?", ANY),
     ("What does {n} plan to do about the sugar levy: reformulate, resize or raise prices?", ANY),
     ("Which growth bets does {n}'s growth strategy rely on, and which looks riskiest?", "growth-strategy"),
