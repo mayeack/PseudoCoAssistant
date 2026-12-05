@@ -22,7 +22,12 @@
   7. the finance Demo Controls (assigned sites only; an unassigned consultant,
      no client, both clients), citations in the reply and the chat page, the
      visible block reason, and the theme's reported model (events, spans,
-     price; the global override wins; other themes unchanged).
+     price; the global override wins; other themes unchanged);
+  8. the logged trace of a corrected answer (4.39.0): through the logger's
+     own fan-out, no withheld figure reaches the console, the governance
+     file or HEC, the model step keeps its length and count, Splunk Agent
+     Observability still gets the draft, a refused answer logs no draft, and
+     every other turn is written as built.
 
 No network: the model is a fake, the Agent Control client a stub, governance
 writes are captured. Client names, ids and labels are read from clients.json
@@ -1597,6 +1602,112 @@ check("invoke_agent's choice with the override off",
       and llm_mod._emitted(model_emitter, None, "ollama") == (None, "ollama"))
 
 otel.tool_span = _orig_tool_span
+
+# ====================================================================== 8. the logged trace of a corrected answer
+print("\n[8] the logged trace of a corrected answer")
+from unittest import mock  # noqa: E402
+from backend.logging import governance_logger as gl_mod  # noqa: E402
+from backend.logging.log_schemas import DRAFT_TRACE_KEYS, without_draft_text  # noqa: E402
+
+#: A draft whose figures no client file holds, so a hit can only come from the draft.
+_DRAFT = "Net revenue reached EUR 83,417.6m and the margin was 33.87%, against 31.42% a year earlier."
+_FIGS = ("83,417.6", "33.87", "31.42")
+_DRAFT_RAW = json.dumps({"reply": _DRAFT, "severity": "LOW", "confidence": 0.8})   # what fake_llm answers
+check("the draft's figures are in no client file and in no question, so only the draft can carry them",
+      not [f for f in _FIGS if f in json.dumps(MANIFEST, ensure_ascii=False)])
+
+
+def run_logged(message, client, reply=_PLAIN_REPLY, **kw):
+    """One turn through the logger's own _write_log, with every destination
+    captured: the console lines, the governance file, HEC, and what Splunk
+    Agent Observability is handed. Returns the result and the four lists."""
+    sinks = {"console": [], "file": [], "hec": [], "ao": []}
+    saved = ac_node.agent_control_client
+    files = {n: (lambda d: sinks["file"].append(d)) for n in (
+        "write_governance_log", "write_escalation_log", "write_audit_log", "write_error_log")}
+    del governance_logger._write_log
+    _REPLY[0] = reply
+    try:
+        ac_node.agent_control_client = client
+        with mock.patch.object(governance_logger, "console_logging", True), \
+                mock.patch.object(governance_logger, "file_logging", True), \
+                mock.patch.object(gl_mod.logger, "info", lambda *a, **k: sinks["console"].append(a[0])), \
+                mock.patch.multiple(governance_logger.file_handler, **files), \
+                mock.patch.object(gl_mod.hec_runtime, "submit", lambda t, d: sinks["hec"].append(d)), \
+                mock.patch.object(ao, "maybe_log_turn", lambda d: sinks["ao"].append(d)):
+            res, _chat, _tools = run(message, **kw)
+    finally:
+        _REPLY[0] = _PLAIN_REPLY
+        ac_node.agent_control_client = saved
+        governance_logger._write_log = lambda d, t: _events.append((t, dict(d)))
+    return res, sinks
+
+
+def written(sinks):
+    """Every payload the console, the file and HEC got, as text."""
+    return (list(sinks["console"]) + [json.dumps(e, ensure_ascii=False, default=str) for e in sinks["file"]]
+            + [json.dumps(e, ensure_ascii=False, default=str) for e in sinks["hec"]])
+
+
+def chat_of(events):
+    return [e for e in events if e.get("operation_name") == "chat"][-1]
+
+
+res, sinks = run_logged("Summarise the management accounts", _Stub(post=_steer, recheck=ac.ControlVerdict(stage="post")),
+                        reply=_DRAFT, agent_control_review=True)
+_hec, _ao = chat_of(sinks["hec"]), chat_of(sinks["ao"])
+# The console also gets the turn's request event (log_request, console only), written before the model.
+check("a corrected steer: the consultant reads no figure, and the turn wrote events to every destination",
+      _hec["steer_outcome"] == "applied" and not [f for f in _FIGS if f in res["message"]]
+      and len(sinks["file"]) == len(sinks["hec"]) == len(sinks["ao"]) == len(sinks["console"]) - 1 >= 3,
+      str({k: len(v) for k, v in sinks.items()}))
+_leaks = [f for text in written(sinks) for f in _FIGS if f in text]
+check("a corrected steer: no withheld figure in any event the console, the file or HEC got", not _leaks, str(_leaks))
+_steps = _hec["agent_trace"]
+check("a corrected steer: the model step keeps its length and the number of figures withheld, not the text",
+      [r["role"] for r in _steps] == ["synthesizer", "correction"] and "output_text" not in _steps[0]
+      and _steps[0]["output_chars"] == len(_DRAFT_RAW) and _steps[0]["figures_withheld"] == 3
+      == next(v for v in _hec["agent_control_verdicts"] if v["stage"] == "post")["steer"]["withheld"],
+      str({k: _steps[0].get(k) for k in DRAFT_TRACE_KEYS}))
+check("a corrected steer: the correction step and the delivered answer are as they were",
+      _steps[1] == _ao["agent_trace"][1] and _steps[1]["output_text"] == res["message"]
+      == _hec["output_messages"][-1]["content"] and _hec["answer_chars"] == len(res["message"])
+      and _hec["response_text"] == _ao["response_text"])
+check("a corrected steer: the event differs from what Agent Observability got in the draft's text only",
+      without_draft_text(_ao) == _hec and {k: v for k, v in _hec.items() if k != "agent_trace"}
+      == {k: v for k, v in _ao.items() if k != "agent_trace"} and list(_hec) == list(_ao))
+_lg = _Trace()
+ao._build_turn(_lg, _ao)
+_llm_spans = [k for n, k in _lg.calls if n == "add_llm_span"]
+check("a corrected steer: Splunk Agent Observability still gets the draft, the step its evaluators score",
+      _ao["agent_trace"][0].get("output_text") == _DRAFT_RAW and _llm_spans[0]["output"] == _DRAFT_RAW
+      and _llm_spans[-1]["output"] == res["message"], str([k["output"][:60] for k in _llm_spans]))
+
+for _label, _client in (("the response Control denies", _Stub(post=dataclasses.replace(_postdeny))),
+                        ("the re-check of the corrected answer denies",
+                         _Stub(post=_steer, recheck=dataclasses.replace(_postdeny)))):
+    res, sinks = run_logged("Summarise the management accounts", _client, reply=_DRAFT, agent_control_review=True)
+    _leaks = [f for text in written(sinks) + [json.dumps(e, default=str) for e in sinks["ao"]] for f in _FIGS
+              if f in text]
+    check(f"{_label}: a refused answer logs no draft, Agent Observability included",
+          chat_of(sinks["hec"])["turn_outcome"] == "block" and "agent_trace" not in chat_of(sinks["hec"])
+          and not [f for f in _FIGS if f in res["message"]] and not _leaks, str(_leaks))
+
+res, sinks = run_logged(_lab[0], _Stub(), agent_control_review=True)
+_hec, _ao = chat_of(sinks["hec"]), chat_of(sinks["ao"])
+check("an answer no Control steered: the event is the one Agent Observability got, its trace unchanged",
+      _hec is _ao and _hec["agent_trace"][0]["output_text"]
+      and not any(set(DRAFT_TRACE_KEYS) & set(r) for r in _hec["agent_trace"]))
+_tone = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-steer-tone"], decisions=["steer"], stage="post",
+                          steering=["Use a neutral tone."])
+res, sinks = run_logged("I have a mild headache, what can I take?", _Stub(post=_tone, recheck=ac.ControlVerdict(stage="post")),
+                        theme="medadvice", agent_control_review=True)
+_hec, _ao = chat_of(sinks["hec"]), chat_of(sinks["ao"])
+check("another theme, a steer the model rewrites: the event is the one Agent Observability got, draft and rewrite kept",
+      _hec is _ao and [r["role"] for r in _hec["agent_trace"]][-1] == "steer"
+      and all(r.get("output_text") for r in _hec["agent_trace"])
+      and not any(set(DRAFT_TRACE_KEYS) & set(r) for r in _hec["agent_trace"]),
+      str([r.get("role") for r in _hec["agent_trace"]]))
 
 # The theme's public files describe the app, not how it was built. The
 # phrases are spelt with "_" for a space and "|" for nothing, so this file

@@ -126,6 +126,8 @@ Every Synthetic Content toggle on this theme fires only when it is switched on: 
 
 Client Value events reach a Splunk HEC destination only when its own map names `clientvalue` (since 4.36.0): `clientvalue=client_value` on the destination card in Settings. A destination with no map, or a map that does not name the theme, gets none of the theme's events and counts them in `events_skipped`. An entry in `HEC_THEME_INDEX_MAP` does not count and sends the theme nowhere. The other eight themes are routed as before ([hec-routing.md](hec-routing.md#client-value-is-opt-in-per-destination)).
 
+The chat event of an answer whose figures were withheld carries no draft (since 4.39.0). The model step in its `agent_trace` keeps the length of its text (`output_chars`) and the number of figures withheld (`figures_withheld`), not the text. Splunk Agent Observability still gets the draft for its evaluators ([agent-control-context.md](agent-control-context.md#steers-the-app-corrects-itself)).
+
 ## Legacy engine
 
 A Client Value turn never runs on the legacy engine. With `USE_AGENTIC_ENGINE` off, or with `LEGACY_FALLBACK_ENABLED` on and the graph unavailable, the turn returns the short error result instead, because the legacy engine has no client scoping.

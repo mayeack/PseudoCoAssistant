@@ -141,6 +141,33 @@ def record_turn_outcome(entry: Dict[str, Any]) -> None:
                                  {k: entry.get(k) for k in CONTROL_OUTCOME_KEYS if entry.get(k) is not None})
 
 
+#: What the ``agent_trace`` record of a model step whose answer the app
+#: corrected carries in the event in place of ``output_text`` (since 4.39.0,
+#: ``agent_common.draft_entry``): its length and how many figures the
+#: correction withholds from it.
+DRAFT_TRACE_KEYS = ("output_chars", "figures_withheld")
+
+
+def without_draft_text(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The event as the console, the governance file and HEC get it.
+
+    A model step whose answer the app corrected (a steer Control with a
+    correction of its own, docs/agent-control-context.md) is marked with
+    ``figures_withheld`` on its ``agent_trace`` record. Its ``output_text`` is
+    the draft, with the figures the Control withheld from the user, so here
+    the record keeps its length and the count and loses the text. Splunk
+    Agent Observability gets the event as built: its evaluators score that
+    step. Any other event, every theme's, is returned as it is (the same
+    object)."""
+    trace = entry.get("agent_trace")
+    if not isinstance(trace, list) or not any(isinstance(r, dict) and "figures_withheld" in r for r in trace):
+        return entry
+    return {**entry, "agent_trace": [
+        {k: v for k, v in r.items() if k != "output_text"} if isinstance(r, dict) and "figures_withheld" in r else r
+        for r in trace
+    ]}
+
+
 #: Text fields that can run long. They are scalars, but they are written with
 #: the message payload, after the flat fields, for the reason
 #: :func:`flat_scalars_first` gives.
