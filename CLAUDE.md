@@ -1120,7 +1120,10 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   well-formed `data` (scope, condition, action) or a non-empty `probes` list
   whose fact values are all non-empty strings. A binding on Client Value is
   enabled only after every probe passed on the probe stream "Client Value
-  control probe", and a failing probe is never re-enabled. A Control whose
+  control probe", and a failing probe is never re-enabled. The probe stream
+  exists only during a run: `--apply` creates it (or reuses one an earlier
+  run left), probes, then removes our bindings on it and deletes it, also
+  after an error; one holding another Control's binding is kept. A Control whose
   data already equals the definition is not held off or re-sent; the RESULT
   line names every one of the committed five left disabled on Client Value,
   also when a run stops after it has read the Client Value bindings and also
