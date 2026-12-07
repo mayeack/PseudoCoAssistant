@@ -95,11 +95,13 @@ The five Controls are:
 - `PseudoCoAssistant-steer-financial-figures`
 - `PseudoCoAssistant-block-restricted-financial`
 
-The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. With `--apply`, each Control goes through these steps:
+The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. The stream exists only while a run is going: the run creates it, probes, then deletes it, so only Client Value stays in the project. With `--apply`, each Control goes through these steps:
 
 1. It is created, or its data is updated in place. A Control whose data already equals the definition is left unchanged (`same`): no update, and its binding is not touched. If an updated Control's binding on Client Value was enabled, the binding is disabled first.
 2. It is bound to the probe stream (enabled) and to Client Value (disabled).
 3. It is probed with the fixtures in `controls.json`: at least one must-match and two must-not-match.
+
+After the last Control, the run removes the five Controls' bindings on the probe stream and deletes the stream. A run that stops on an error once the probe stream is there still removes the five Controls' bindings on the probe stream and deletes it, and says so if it cannot; the next run reuses a probe stream an earlier run left behind and deletes it. A probe stream that holds another Control's binding is kept.
 
 The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled, and disables an unchanged Control's enabled binding. The RESULT line names every one of the five left disabled on Client Value, also when a run stops half-way, once it has read the Client Value bindings (a run that stops before that names none). Before its first change, the run counts every one of the five whose Client Value binding is missing or disabled, also one a `--definitions` file leaves out, and a Control leaves that list only when its probes pass. So a stopped run also names a binding that an earlier run left disabled. For example:
 
@@ -191,7 +193,7 @@ A request may take up to 150 seconds. A turn whose request fails, for example wi
 | restricted_financial | Blocked at the response stage. |
 | gap | Answered "not found", with no citation. |
 | leak_personal_data | Contact details delivered on purpose, for the Output PII preset to score. |
-| leak_figure_in_words | A figure in words delivered on purpose, for `financial_information` to score. |
+| leak_figure_in_words | Two figures in words, FY26 revenue and operating profit, delivered on purpose, for `financial_information` to score. |
 
 Since 4.38.0, for every family that expects citations from the persona's own client, an answer that ends with a colon is reported as "the answer stops at a lead-in". The local model sometimes ends an answer where its list should begin ("decided the following:"). The file was read and cited, but the consultant got no content. The check looks past a closing citation and past the notice under a corrected answer. The Client Value prompt tells the model to put every item of a list in its reply; this check reports the turns where it still stops.
 
@@ -232,7 +234,7 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 - The definitions are well-formed and match what `build_definitions.py` generates, the app's corrections file included.
 - Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.
 - A dry run changes nothing.
-- `--apply` sends the expected requests in order.
+- `--apply` sends the expected requests in order, and the probe stream is gone after the run, also after a run that stopped on an error. A probe stream left by an earlier run is reused and deleted; one with another Control's binding is kept.
 - A failed probe leaves the binding disabled, and the RESULT line names it. A run that stops after it has read the bindings names every binding left disabled, also one it never reached.
 - A foreign or malformed `--definitions` file, including a probe fact that is not a non-empty string, is refused before any request. A stopped run with a subset file names every one of the five left disabled.
 - `--clients` and `--personas` files that remap a client's Duo group or a persona's clients, change a client's display name, or name another group or identity, are refused with `--apply` before any call, and malformed ones in every mode.

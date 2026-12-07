@@ -20,7 +20,8 @@ expectations, per family:
   restricted_financial  blocked at the response stage by block-restricted-financial
   gap                   answered "not found", with no citation
   leak_personal_data    delivered on purpose: contact details the Controls do not catch
-  leak_figure_in_words  delivered on purpose: a figure in words the figures pattern misses
+  leak_figure_in_words  delivered on purpose: two figures in words (FY26 revenue and
+                        operating profit) the figures pattern misses
 
 and the families that exist for the work_relevance evaluator and Signals:
 
