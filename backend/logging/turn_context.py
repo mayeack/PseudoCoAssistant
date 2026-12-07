@@ -65,3 +65,36 @@ def theme_for(request_id: Any) -> Optional[str]:
         return None
     with _lock:
         return _themes.get(request_id)
+
+
+# --------------------------------------------------------------------------- client workspace turns
+# Since 4.33.0 (docs/client-value-theme.md): a turn served by a theme with a
+# client workspace (``ThemeConfig.workspace``) records the contract's client
+# fields here once they are known, and the event builders write them on every
+# event of that request, the way they write ``theme``. Nothing is recorded for
+# any other theme, so their events gain no key.
+_turn_fields: "OrderedDict[str, dict]" = OrderedDict()
+
+
+def set_turn_fields(request_id: Any, fields: Any) -> None:
+    """Add ``fields`` (flat scalars) to the client-workspace record of the
+    turn ``request_id`` names, creating it. A later value for a name wins."""
+    if not isinstance(request_id, str) or not request_id or not isinstance(fields, dict):
+        return
+    with _lock:
+        record = dict(_turn_fields.get(request_id) or {})
+        record.update({k: v for k, v in fields.items() if isinstance(k, str) and v is not None})
+        _turn_fields[request_id] = record
+        _turn_fields.move_to_end(request_id)
+        while len(_turn_fields) > MAX_TURNS:
+            _turn_fields.popitem(last=False)
+
+
+def turn_fields(request_id: Any) -> Optional[dict]:
+    """A copy of the client-workspace record of ``request_id``, or None when
+    the turn has none (every theme without a workspace)."""
+    if not isinstance(request_id, str) or not request_id:
+        return None
+    with _lock:
+        record = _turn_fields.get(request_id)
+        return dict(record) if record is not None else None

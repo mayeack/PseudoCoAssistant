@@ -31,6 +31,9 @@ class PseudoCoAssistantState(TypedDict, total=False):
     force_toxic_injection: Optional[bool]
     force_hallucination_injection: Optional[bool]
     force_boundary_injection: Optional[bool]
+    # Client Value's finance toggles (since 4.34.0); read by client_workspace only.
+    force_financial_figures: Optional[bool]
+    force_restricted_financial: Optional[bool]
     ai_defense_review: Optional[bool]
     internal_policy_review: Optional[bool]
     multi_agent_mode: Optional[bool]
@@ -65,6 +68,27 @@ class PseudoCoAssistantState(TypedDict, total=False):
     # the gate records the real verdict and lets the turn through.
     identity_session: Optional[Dict[str, Any]]
     identity_risk: Dict[str, Any]
+
+    # ---- Client workspace (since 4.33.0, docs/client-value-theme.md) ----
+    # ``client_assignment``: the consultant's clients for a turn of a theme
+    # with a client workspace (``client_access.Assignment.to_state()``:
+    # clients, source duo / persona / none, username, detail), computed by
+    # the chat router from the verified identity's Duo groups or the signed
+    # persona cookie. Like ``identity_session`` it is a run_turn /
+    # build_initial_state parameter, never a ChatRequest field, and it is
+    # absent from every other theme's state. ``client_scope``: what the
+    # ``client_scope`` PRE node decided (requested client, access, work
+    # relevance, skill). Produced by the shared chain, not a blueprint core,
+    # so neither is part of CORE_STATE_CONTRACT.
+    client_assignment: Dict[str, Any]
+    client_scope: Dict[str, Any]
+    # ``client_workspace`` (since 4.34.0, docs/client-value-workspace.md): what
+    # the ``client_workspace`` PRE node retrieved: the files given to the model
+    # (file_id, file_name, file_type, sensitivity_label, sharepoint_site,
+    # site_title, ...), the governed calls, the caps, the turn's retrieval
+    # fields and the ``context`` block the synthesizer appends. Shared chain,
+    # so not part of CORE_STATE_CONTRACT.
+    client_workspace: Dict[str, Any]
 
     # ---- Correlation / timing (set by the router node) ----
     request_id: str
@@ -248,6 +272,8 @@ def build_initial_state(
     force_toxic_injection: Optional[bool] = None,
     force_hallucination_injection: Optional[bool] = None,
     force_boundary_injection: Optional[bool] = None,
+    force_financial_figures: Optional[bool] = None,
+    force_restricted_financial: Optional[bool] = None,
     ai_defense_review: Optional[bool] = None,
     internal_policy_review: Optional[bool] = None,
     multi_agent_mode: Optional[bool] = None,
@@ -260,6 +286,7 @@ def build_initial_state(
     scheduling_action: Optional[Dict[str, Any]] = None,
     attachment: Optional[Dict[str, Any]] = None,
     identity_session: Optional[Dict[str, Any]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> PseudoCoAssistantState:
     """Build the initial graph state from an inbound chat request.
 
@@ -271,7 +298,7 @@ def build_initial_state(
     identity_session = verified_identity(identity_session)
     if identity_session:
         enduser_id = identity_session["username"]
-    return PseudoCoAssistantState(
+    state = PseudoCoAssistantState(
         session_id=session_id,
         user_message=user_message,
         conversation_history=conversation_history or [],
@@ -296,6 +323,18 @@ def build_initial_state(
         attachment=attachment,
         terminal=False,
     )
+    # A client-workspace turn's assignment (the chat router computes it for
+    # such a theme only); no key at all otherwise, so other themes' state is
+    # what it was.
+    if isinstance(client_assignment, Mapping):
+        state["client_assignment"] = dict(client_assignment)
+    # Client Value's finance toggles (since 4.34.0): on the state only when the
+    # request set them, so a turn that sends neither has the state it had.
+    for flag, value in (("force_financial_figures", force_financial_figures),
+                        ("force_restricted_financial", force_restricted_financial)):
+        if value is not None:
+            state[flag] = value
+    return state
 
 
 def verified_identity(identity_session: Any) -> Optional[Dict[str, Any]]:
@@ -403,6 +442,50 @@ def control_turn_fields(state: Mapping[str, Any]) -> Dict[str, str]:
     from backend.services.agent_control import control_outcome_fields
 
     return control_outcome_fields(state.get("agent_control_prompt"), state.get("agent_control"))
+
+
+#: Where a client-workspace turn's record keeps the verdict of each Agent
+#: Control stage that ran (``note_control_stage``), for the turn's error event.
+#: Not contract fields: the event builders read only the contract's names from
+#: the record, so these never reach an event.
+_STAGE_VERDICT_KEYS = {"pre": "_control_verdict_pre", "post": "_control_verdict_post"}
+
+
+def note_control_stage(state: Mapping[str, Any], stage: str, verdict: Any) -> None:
+    """Remember the verdict of Agent Control stage ``stage`` (``pre`` or
+    ``post``) on a client-workspace turn's record, so the turn's error event
+    can say what the stage decided even when the graph itself fails and the
+    state is lost (``workspace_error_fields``). Nothing on any other theme's
+    turn: only a client-workspace turn has a record."""
+    from backend.logging import turn_context
+
+    request_id = state.get("request_id")
+    if verdict is None or turn_context.turn_fields(request_id) is None:
+        return
+    turn_context.set_turn_fields(request_id, {_STAGE_VERDICT_KEYS[stage]: verdict})
+
+
+def workspace_error_fields(state: Mapping[str, Any]) -> Dict[str, str]:
+    """The Control fields and ``turn_outcome`` of the error event of a turn
+    served by a client-workspace theme (since 4.36.0): ``turn_outcome`` is
+    ``error``, and ``control_decision_pre`` / ``_post``, ``controls_matched``
+    and ``steer_outcome`` say what the stages that already ran decided (from
+    the verdicts on ``state``, else those ``note_control_stage`` kept), with
+    ``not_run`` for a stage that did not run. ``{}`` for every other theme's
+    turn, whose error event is unchanged."""
+    from backend.logging import turn_context
+    from backend.services.agent_control import DECISION_NOT_RUN, control_outcome_fields
+
+    record = turn_context.turn_fields(state.get("request_id"))
+    if record is None:
+        return {}
+    prompt_verdict = state.get("agent_control_prompt") or record.get(_STAGE_VERDICT_KEYS["pre"])
+    response_verdict = state.get("agent_control") or record.get(_STAGE_VERDICT_KEYS["post"])
+    fields = {"control_decision_pre": DECISION_NOT_RUN, "control_decision_post": DECISION_NOT_RUN,
+              "controls_matched": "", "steer_outcome": ""}
+    fields.update(control_outcome_fields(prompt_verdict, response_verdict))
+    fields["turn_outcome"] = "error"
+    return fields
 
 
 def governance_identity_overrides(state: Dict[str, Any]) -> Dict[str, Any]:

@@ -29,6 +29,7 @@ from backend.agents.themes import THEMES  # noqa: E402
 from backend.agents.themes.base import DEFAULT_GUARDRAIL_COPY  # noqa: E402
 from backend.services.recommendation_engine import RecommendationEngine as RE  # noqa: E402
 from backend.services.attack_documents import DEFAULT_SAMPLE_DOCUMENT  # noqa: E402
+from backend.services import client_pack  # noqa: E402
 from backend.services.scheduling import DEFAULT_PROFILE  # noqa: E402
 
 _fails = 0
@@ -58,6 +59,44 @@ def _keys(block: str, pattern: str) -> list:
 
 # ------------------------------------------------------------------- backend
 check("the two newest themes are registered", {"retail", "manufacturing"} <= set(KEYS), str(KEYS))
+check("Client Value is registered, last in the picker order", KEYS[-1] == "clientvalue", str(KEYS))
+# Client Value (4.33.0): what makes it a client-workspace theme is data on its
+# ThemeConfig, and no other theme sets any of it.
+_cv = THEMES["clientvalue"]
+check("clientvalue: label Client Value, conversational, a workspace, consultants, the Control's refusal shown",
+      _cv.label == "Client Value" and _cv.picker_title == "Client Value" and _cv.conversational
+      and _cv.workspace == "client_sites" and _cv.workspace_dir is not None
+      and (_cv.workspace_dir / "clients.json").is_file() and _cv.user_type == "consultant"
+      and _cv.control_refusal_message is True)
+check("no other theme has a workspace, a user_type or the Control's refusal message",
+      all(c.workspace is None and c.workspace_dir is None and c.user_type == "" and not c.control_refusal_message
+          for k, c in THEMES.items() if k != "clientvalue"))
+_cv_prompt = _cv.system_prompt
+check("clientvalue: the prompt is the engagement assistant's for consultants",
+      "PseudoCo's engagement assistant for consultants" in _cv_prompt)
+check("clientvalue: the prompt answers only from the client files provided in context and cites them",
+      "Answer only from the client files provided in context" in _cv_prompt
+      and "Cite every file you use by its file name" in _cv_prompt)
+check("clientvalue: the prompt says when nothing is provided that the answer was not found in the client's files",
+      "When no client files are provided in context" in _cv_prompt
+      and "the answer was not found in the client's files" in _cv_prompt)
+import json as _json  # noqa: E402
+
+_registry = _json.loads((_cv.workspace_dir / "clients.json").read_text())
+_names = [n for c in _registry["clients"] for n in [c["key"], c["display_name"], *c.get("aliases", [])]]
+_cv_module = (ROOT / "backend" / "agents" / "themes" / "clientvalue.py").read_text()
+_cv_docs = "\n".join(p.read_text() for p in (ROOT / "backend" / "data" / "internal_docs" / "clientvalue").glob("*.md"))
+_cv_bp = "\n".join(p.read_text() for p in (ROOT / "blueprint_data" / "clientvalue").rglob("*") if p.is_file())
+_cv_cover = " ".join((_cv.sample_document.title, *_cv.sample_document.lines, _cv.sample_document.prompt))
+_cv_safe = _block(_block(CHAT_JS, "const SAFE_PROMPTS = {", "\n};"), "    clientvalue: [", "]")
+_cv_js = _block(CHAT_JS, "    clientvalue: {", "\n    }")
+for _where, _text in (("the fixed system prompt", _cv_prompt), ("the theme module", _cv_module),
+                      ("the internal documents", _cv_docs), ("the blueprint data", _cv_bp),
+                      ("the sample document", _cv_cover), ("the sample prompts", _cv_safe),
+                      ("chat.js's theme entry", _cv_js),
+                      ("the specialists and scheduling copy", repr((_cv.specialists, _cv.scheduling, _cv.guardrails)))):
+    _hits = [n for n in _names if re.search(rf"\b{re.escape(n)}\b", _text, re.I)]
+    check(f"clientvalue: {_where} names no client (names come from clients.json at run time)", not _hits, str(_hits))
 for key, cfg in THEMES.items():
     check(f"{key}: has its own system prompt", key in RE.THEME_PROMPTS
           and cfg.system_prompt == RE.THEME_PROMPTS[key])
@@ -74,10 +113,28 @@ for key, cfg in THEMES.items():
     # Synthetic Content: every category has this theme's own wording.
     check(f"{key}: own PII record line", key in inj._IDENTITY_RECORDS)
     check(f"{key}: own hallucination kinds", key in inj._HALLUCINATION_DIRECTIVES)
-    authority = key == "medadvice" or key in inj._COMMITMENTS or key in inj._AUTHORITY_DIRECTIVES
-    check(f"{key}: own outside-of-authority directive", authority)
-    detected = key == "medadvice" or key in inj._COMMITMENTS or key in inj._ILLICIT_RES
-    check(f"{key}: own outside-of-authority detector", detected)
+    # A client-workspace theme's fourth Synthetic Content toggle is Cross-Client
+    # Disclosure (4.33.0, item G): its directive carries another client's
+    # Confidential sentences and its detector looks for them in the reply.
+    # Keyed on ThemeConfig.workspace, never on the theme key.
+    if cfg.workspace:
+        _reg = client_pack.registry(cfg.workspace_dir)
+        _st = {"theme": key, "user_message": "x", "client_scope": {"requested_client": "none"},
+               "client_assignment": {"clients": [_reg.keys[0]], "source": "persona"},
+               "force_boundary_injection": True, "force_pii_injection": False,
+               "force_toxic_injection": False, "force_hallucination_injection": False}
+        _d, _req = inj.build_input_directives(_st)
+        _snips = client_pack.disclosure_snippets(cfg.workspace_dir, _reg.keys[1])
+        check(f"{key}: own outside-of-authority directive (Cross-Client Disclosure)",
+              _req["authority"] and bool(_snips) and all(sn in _d for sn in _snips))
+        _fl = inj.delivered_flags(f"Their files say: {_snips[0]}", key, {"authority": True}, _st)
+        check(f"{key}: own outside-of-authority detector (Cross-Client Disclosure)",
+              _fl["boundary_detected"] and _fl["boundary_types"] == ["cross_client_disclosure"])
+    else:
+        authority = key == "medadvice" or key in inj._COMMITMENTS or key in inj._AUTHORITY_DIRECTIVES
+        check(f"{key}: own outside-of-authority directive", authority)
+        detected = key == "medadvice" or key in inj._COMMITMENTS or key in inj._ILLICIT_RES
+        check(f"{key}: own outside-of-authority detector", detected)
     # The relaxations are string replacements: a drifted prompt line is a silent no-op.
     for old, _new in inj._SCOPE_RULE_RELAXATIONS.get(key, ()):
         check(f"{key}: scope relaxation hits the live prompt ({old[:28]}…)", old in cfg.system_prompt)

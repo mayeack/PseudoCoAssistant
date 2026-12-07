@@ -64,7 +64,7 @@ if hasattr(settings, "blueprint_routing"):
 
 from backend.agents import blueprints as bp_registry  # noqa: E402
 from backend.agents.blueprints.base import CORE_STATE_CONTRACT  # noqa: E402
-from backend.agents.blueprints.guardrails import GUARDRAIL_NODES, POST_NODES, PRE_NODES  # noqa: E402
+from backend.agents.blueprints.guardrails import GUARDRAIL_NODES, POST_NODES, PRE_NODES, pre_nodes_for  # noqa: E402
 from backend.agents.llm import ChatModelError, NormalizedLLMResponse  # noqa: E402
 from backend.agents.state import build_initial_state  # noqa: E402
 from backend.agents.themes import THEMES  # noqa: E402
@@ -85,24 +85,30 @@ def test_static_chain() -> None:
     from backend.agents.graph import build_theme_subgraph
 
     for bp in bp_registry.list_blueprints():
-        for theme_key in ("medadvice", "telecomchatbot"):
+        # clientvalue: a client-workspace theme, whose PRE chain adds client_scope
+        # after policy (pre_nodes_for); the other two have the shared chain.
+        for theme_key in ("medadvice", "telecomchatbot", "clientvalue"):
+            chain = pre_nodes_for(THEMES[theme_key])
             g = build_theme_subgraph(THEMES[theme_key], bp).get_graph()
             nodes, edges = set(g.nodes), {(e.source, e.target) for e in g.edges}
             check(f"[{bp.key}/{theme_key}] every guardrail node present", set(GUARDRAIL_NODES) <= nodes,
                   str(sorted(set(GUARDRAIL_NODES) - nodes)))
             check(f"[{bp.key}/{theme_key}] declared core nodes present", set(bp.core_nodes) <= nodes,
                   str(sorted(set(bp.core_nodes) - nodes)))
-            pre_ok = all((a, b) in edges for a, b in zip(PRE_NODES, PRE_NODES[1:]))
+            check(f"[{bp.key}/{theme_key}] client_scope only on a client-workspace theme",
+                  ("client_scope" in chain) is bool(THEMES[theme_key].workspace)
+                  and ("client_scope" in nodes) is bool(THEMES[theme_key].workspace))
+            pre_ok = all((a, b) in edges for a, b in zip(chain, chain[1:]))
             post_ok = all((a, b) in edges for a, b in zip(POST_NODES, POST_NODES[1:]))
             check(f"[{bp.key}/{theme_key}] PRE chain in order", pre_ok)
             check(f"[{bp.key}/{theme_key}] POST chain in order (Cisco last, governance terminal)",
                   post_ok and ("governance", "__end__") in edges)
             check(f"[{bp.key}/{theme_key}] identity_risk runs after attachment_intake and before policy",
-                  PRE_NODES[:3] == ["attachment_intake", "identity_risk", "policy"]
+                  chain[:3] == ["attachment_intake", "identity_risk", "policy"]
                   and ("attachment_intake", "identity_risk") in edges and ("identity_risk", "policy") in edges
-                  and ("identity_risk", "__end__") in edges, str(PRE_NODES[:3]))
+                  and ("identity_risk", "__end__") in edges, str(chain[:3]))
             check(f"[{bp.key}/{theme_key}] last PRE node feeds the core, core feeds safety",
-                  any((PRE_NODES[-1], n) in edges for n in bp.core_nodes)
+                  any((chain[-1], n) in edges for n in bp.core_nodes)
                   and any((n, "safety") in edges for n in bp.core_nodes))
 
 

@@ -422,7 +422,7 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
 
 ## Facts for the Controls (4.32.0, docs/agent-control-context.md)
 - **[2026-12-03] List/regex Controls read `context.<name>` on an `llm` step at pre AND post**
-  (live probe, Agent Control Server 8.17.0). Facts ride on the step the app already evaluates;
+  (checked against Agent Control Server 8.17.0). Facts ride on the step the app already evaluates;
   do not add a tool-step evaluation for them. Read `matches[].action`, not `is_safe`.
 - **[2026-12-03] A fact that is not sent never matches, so the Control fails open.** A theme
   sets every fact its Controls read on every turn (`none`, not absent). `control_context_facts`

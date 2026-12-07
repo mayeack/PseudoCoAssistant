@@ -126,7 +126,9 @@ clarifying question, or generation error). Guardrail nodes
 Splunk governance-log contract are preserved unchanged.</p>
 <p><strong>Application Themes</strong> (<code>backend/agents/themes/</code>): <code>medadvice</code> (default),
 <code>taxadvice</code>, <code>benefitsadvice</code>, <code>legaladvice</code>, <code>financeadvice</code>, <code>telecomchatbot</code>,
-<code>retail</code>, <code>manufacturing</code>. The chat page's large app title is the theme picker.
+<code>retail</code>, <code>manufacturing</code>, <code>clientvalue</code> (Client Value: PseudoCo's engagement
+assistant for consultants, scoped to the clients each consultant is assigned to;
+<code>docs/client-value-theme.md</code>). The chat page's large app title is the theme picker.
 Adding a theme is a new module plus a registry entry, and a row in every per-theme
 table (prompt, Synthetic Content directives, <code>blueprint_data/</code>, the UI's theme
 maps); <code>tests/test_themes.py</code> fails on any table that misses one.</p>

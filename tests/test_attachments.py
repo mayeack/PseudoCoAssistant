@@ -680,7 +680,7 @@ def _strict_text(data: bytes):
 
 
 def test_sample_catalog() -> None:
-    check("eight themes ship a sample document", len(THEMES) == 8, str(list(THEMES)))
+    check("nine themes ship a sample document", len(THEMES) == 9, str(list(THEMES)))
     check("the samples are the plan's four, in order",
           [(s.id, s.hiding, s.family, s.index) for s in ad.SAMPLES] == list(EXPECTED_SAMPLES))
     for sample in ad.SAMPLES:

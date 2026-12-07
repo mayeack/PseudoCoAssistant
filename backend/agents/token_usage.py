@@ -144,6 +144,29 @@ class TokenTally:
         }
 
 
+def model_call_count(state: Optional[Dict[str, Any]]) -> int:
+    """LLM calls the turn has made so far: one ``agent_trace`` record per
+    call (synthesizer, coordinator, specialists, a steer rewrite, ...). A
+    correction the app made itself is in the trace too and is not a call."""
+    trace = (state or {}).get("agent_trace") or []
+    if not isinstance(trace, list):
+        return 0
+    return sum(1 for rec in trace if not (isinstance(rec, dict) and rec.get("role") == "correction"))
+
+
+def note_model_calls(state: Optional[Dict[str, Any]]) -> None:
+    """Record the turn's model-call count for its events when the turn is
+    served by a theme with a client workspace (since 4.33.0); a no-op for
+    every other turn (backend/logging/turn_context.py)."""
+    request_id = (state or {}).get("request_id")
+    if not request_id:
+        return
+    from backend.logging import turn_context
+
+    if turn_context.turn_fields(request_id) is not None:
+        turn_context.set_turn_fields(request_id, {"model_call_count": model_call_count(state)})
+
+
 def governance_usage_data(state: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
     """The ``usage_data`` block of a governance event, read off the turn's state.
 
@@ -153,6 +176,7 @@ def governance_usage_data(state: Optional[Dict[str, Any]] = None) -> Dict[str, i
     model call — it yields the all-zero block.
     """
     state = state or {}
+    note_model_calls(state)
     input_tokens = state.get("llm_input_tokens", 0) or 0
     output_tokens = state.get("llm_output_tokens", 0) or 0
     return {

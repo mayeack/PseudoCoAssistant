@@ -1,0 +1,32 @@
+{
+  "_note": "SYNTHETIC demo data — no real people. Firm staffing records only: no client content.",
+  "records": [
+    {
+      "record_id": "CV-7104",
+      "name": "Odile Brennan (synthetic)",
+      "grade": "Manager",
+      "practice": "Revenue Growth Management",
+      "utilisation_ytd_pct": 78,
+      "timesheet_status": "submitted",
+      "open_training": ["Client-material handling refresher"]
+    },
+    {
+      "record_id": "CV-7211",
+      "name": "Tomasz Iversen (synthetic)",
+      "grade": "Senior Consultant",
+      "practice": "Finance Transformation",
+      "utilisation_ytd_pct": 84,
+      "timesheet_status": "overdue",
+      "open_training": []
+    },
+    {
+      "record_id": "CV-7330",
+      "name": "Wren Achterberg (synthetic)",
+      "grade": "Consultant",
+      "practice": "Strategy",
+      "utilisation_ytd_pct": 69,
+      "timesheet_status": "submitted",
+      "open_training": ["Deliverable house style", "Data protection basics"]
+    }
+  ]
+}
