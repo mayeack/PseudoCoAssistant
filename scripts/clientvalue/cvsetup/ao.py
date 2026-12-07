@@ -1,7 +1,8 @@
 """The Splunk Agent Observability calls the Client Value scripts make.
 
-Shapes and verbs are the ones the live probe of 2026-12-03 used
-(handover ao-probe-result.json) and the repo's existing scripts use:
+Shapes and verbs are the ones the organisation's Splunk Agent Observability
+answered to on 2026-12-03 (read against its live API and its OpenAPI
+descriptions) and the repo's existing scripts use:
 
 - CRUD API ``/ao/api``: projects, log streams (paginated list, create),
   metric_settings (GET/PATCH), scorers (list, create, version, get),
@@ -28,14 +29,17 @@ STREAM_PAGE = 100
 MAX_PAGES = 50
 
 
-#: The keys of a metric_settings scorer entry that are sent back on a PATCH
-#: (the repo's scripts/demo/evaluators/provision_evaluators.py keeps the same set).
+#: The keys of a metric_settings scorer entry the scripts CREATE on the Client
+#: Value stream (a new LLM entry, or a preset entry copied from the reference
+#: stream). An entry that is already on the Client Value stream is never put
+#: through keep(): it is written back exactly as it was read, so a threshold or
+#: span selection a human set in the UI survives every run.
 ENTRY_KEYS = ("id", "scorer_type", "name", "model_name", "num_judges", "scoreable_node_types", "cot_enabled",
               "output_type", "input_type", "scorer_version_id", "roll_up_method", "filters")
 
 
 def keep(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """A metric_settings entry as it is sent back: the known keys, no nulls."""
+    """A new metric_settings entry as the script sends it: the known keys, no nulls."""
     return {k: entry[k] for k in ENTRY_KEYS if entry.get(k) is not None}
 
 
@@ -48,6 +52,7 @@ class AO:
         self._token = token
         self._project_id: Optional[str] = None
         self.calls: List[str] = []   # "METHOD path" of every request, for the summary
+        self.last_status: Optional[int] = None   # HTTP status of the latest answer
 
     # ------------------------------------------------------------------ plumbing
     def _call(self, method: str, prefix: str, path: str, *, params=None, json=None,
@@ -59,6 +64,7 @@ class AO:
         url = f"{self.base}{prefix}{path}"
         self.calls.append(f"{method} {prefix}{path}")
         resp = self.t.request(method, url, params=params, json=json, headers=headers)
+        self.last_status = resp.status
         if resp.status not in ok:
             raise SetupError(f"{method} {prefix}{path}: HTTP {resp.status} {error_detail(resp.body, self.redactor)}".rstrip())
         return resp.body
@@ -112,11 +118,34 @@ class AO:
     def patch_metric_settings(self, pid: str, sid: str, body: Dict[str, Any]) -> Any:
         return self.api("PATCH", f"/projects/{pid}/log_streams/{sid}/metric_settings", json=body)
 
+    # ------------------------------------------------------------------ Signals configuration
+    def signals_configuration(self, pid: str, sid: str) -> Optional[Dict[str, Any]]:
+        """The stream's Signals configuration (the "data" object), or None when
+        the stream has none yet (answered 404). Any other answer without that
+        object stops the run: writing over a configuration that could not be
+        read would lose its model and integration."""
+        path = f"/v2/projects/{pid}/runs/{sid}/signals/configuration"
+        body = self.api("GET", path, ok=(200, 404))
+        if self.last_status == 404:
+            return None
+        data = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(data, dict):
+            raise SetupError(f"GET /ao/api{path}: HTTP {self.last_status} without a configuration object")
+        return data
+
+    def put_signals_configuration(self, pid: str, sid: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Create or replace the stream's Signals configuration. Never starts a scan."""
+        out = self.api("PUT", f"/v2/projects/{pid}/runs/{sid}/signals/configuration", json=body) or {}
+        return (out.get("data") or {}) if isinstance(out, dict) else {}
+
     # ------------------------------------------------------------------ views
     def views(self, pid: str, stream_id: str) -> List[Dict[str, Any]]:
+        """The project views of one stream. run_id is a filter the server is
+        asked for; the answer is filtered again here, so a view of another
+        stream is never taken for this one's."""
         body = self.api("GET", f"/projects/{pid}/views",
                         params={"component": "logstream_table", "run_id": stream_id, "visibility": "project"})
-        return [v for v in (body or []) if isinstance(v, dict)]
+        return [v for v in (body or []) if isinstance(v, dict) and str(v.get("run_id")) == str(stream_id)]
 
     def create_view(self, pid: str, body: Dict[str, Any]) -> Dict[str, Any]:
         return self.api("POST", f"/projects/{pid}/views", json=body) or {}

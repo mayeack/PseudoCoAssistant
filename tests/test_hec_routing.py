@@ -186,8 +186,8 @@ def test_empty_map_changes_nothing() -> None:
     check("Settings.hec_theme_index_map defaults to empty (HEC_THEME_INDEX_MAP unset)",
           Settings.model_fields["hec_theme_index_map"].default == "")
     fwd = HECForwarder(_cfg(), "tok")
-    themes = ("medadvice", "retail", "clientvalue", None)
-    check("every theme, and an event with no theme, goes to the destination's index",
+    themes = ("medadvice", "retail", "telecomchatbot", None)
+    check("every theme without a client workspace, and an event with no theme, goes to the destination's index",
           all(fwd._build_event("governance", {"theme": t} if t else {"action": "session_started"})["index"]
               == "gen_ai_log" for t in themes))
     check("no index on the destination still means the default index (main)",
@@ -196,7 +196,7 @@ def test_empty_map_changes_nothing() -> None:
     check("the envelope is otherwise what it was (host, source, sourcetype, fields, body)",
           env["host"] == "medadvice" and env["source"] == "medadvice" and env["sourcetype"] == "gen_ai:json"
           and env["fields"] == {"log_type": "governance"} and env["event"] == {"theme": "retail", "session_id": "s"})
-    events = [("governance", {"theme": t, "n": i}) for i, t in enumerate(("medadvice", "retail", "clientvalue", "medadvice"))]
+    events = [("governance", {"theme": t, "n": i}) for i, t in enumerate(("medadvice", "retail", "telecomchatbot", "medadvice"))]
     fake, stats = asyncio.run(_forward(_cfg(), events))
     check("mixed themes still go out as ONE batch, in order",
           len(fake.batches) == 1 and [e["event"]["n"] for e in fake.batches[0]] == [0, 1, 2, 3],
@@ -351,8 +351,8 @@ def test_turn_events_follow_the_theme() -> None:
           str([body.get("theme") for _, body in in_turn]))
     check("mapped theme: every event type resolves to the mapped index",
           indexes(mapped, in_turn) == ["client_value"] * 5, str(indexes(mapped, in_turn)))
-    check("no map: every one of them stays in the destination's index",
-          indexes(plain, in_turn) == ["gen_ai_log"] * 5, str(indexes(plain, in_turn)))
+    check("no map: a Client Value turn's events are not sent there at all (opt-in, since 4.36.0)",
+          indexes(plain, in_turn) == ["-"] * 5, str(indexes(plain, in_turn)))
     check("the theme is the only key the turn adds to an event",
           all(set(a) - set(b) == {"theme"} and not set(b) - set(a)
               for (_, a), (_, b) in zip(in_turn, no_turn)),
@@ -369,8 +369,8 @@ def test_turn_events_follow_the_theme() -> None:
           and indexes(mapped, side) == ["client_value"] * 2,
           f"{[body.get('theme') for _, body in side]} {indexes(mapped, side)}")
     minted = ("request_id", "timestamp", "escalation_id", "audit_id")   # differ from call to call
-    check("no map: the escalation and the audit event stay in the destination's index",
-          indexes(plain, side) == ["gen_ai_log"] * 2, str(indexes(plain, side)))
+    check("no map: the escalation and the audit event are not sent there either",
+          indexes(plain, side) == ["-"] * 2, str(indexes(plain, side)))
     # The turn here is Client Value's, whose ThemeConfig sets user_type
     # (consultant, since 4.33.0): its escalation and audit events also say who
     # the user is. A theme that sets none adds the theme only (side_named below).
@@ -710,16 +710,18 @@ def test_environment_map() -> None:
     try:
         settings.hec_theme_index_map = ""
         got = asyncio.run(started([plain, own]))
-        check("unset: only a destination's own map routes",
-              got == {"plain": ("gen_ai_log",) * 3, "own": ("cv_other", "other_stack", "other_stack")}, str(got))
+        check("unset: only a destination's own map routes (Client Value is opt-in: skipped on a plain one)",
+              got == {"plain": ("-", "gen_ai_log", "gen_ai_log"), "own": ("cv_other", "other_stack", "other_stack")},
+              str(got))
         settings.hec_theme_index_map = "clientvalue=client_value, retail=retail_idx"
-        check("effective map = the environment's entries with the destination's on top",
-              effective_theme_index_map({}) == {"clientvalue": "client_value", "retail": "retail_idx"}
+        check("effective map = the environment's entries with the destination's on top; an environment entry "
+              "for a client-workspace theme is not an opt-in",
+              effective_theme_index_map({}) == {"retail": "retail_idx"}
               and effective_theme_index_map({"clientvalue": "cv_other"})
               == {"clientvalue": "cv_other", "retail": "retail_idx"})
         got = asyncio.run(started([plain, own]))
-        check("set: a destination with no map routes by the environment",
-              got.get("plain") == ("client_value", "retail_idx", "gen_ai_log"), str(got))
+        check("set: a destination with no map routes by the environment, except a client-workspace theme",
+              got.get("plain") == ("-", "retail_idx", "gen_ai_log"), str(got))
         check("set: a destination's own entry wins for its theme, the environment fills the rest",
               got.get("own") == ("cv_other", "retail_idx", "other_stack"), str(got))
         check("the stored destination config is not rewritten by the environment", plain.theme_index_map == {})
@@ -730,18 +732,18 @@ def test_environment_map() -> None:
 
         pb = HECForwarder(patchbot_telemetry._config(), "tok")
         check("PatchBot's forwarder is never re-routed by HEC_THEME_INDEX_MAP",
-              pb._build_event("tool", {"theme": "clientvalue", "tool": "x"})["index"] == settings.patchbot_hec_index
+              pb._build_event("tool", {"theme": "retail", "tool": "x"})["index"] == settings.patchbot_hec_index
               and pb._build_event("tool", {"tool": "x"})["index"] == settings.patchbot_hec_index)
 
         cap = _Capture()
         logging.getLogger("backend.hec.config").addHandler(cap)
         try:
-            settings.hec_theme_index_map = "clientvalue=client_value,oops,retail=_internal"
+            settings.hec_theme_index_map = "medadvice=med_idx,oops,retail=_internal"
             got = asyncio.run(started([plain]))
         finally:
             logging.getLogger("backend.hec.config").removeHandler(cap)
         check("a bad entry in .env is skipped with a warning; the good one still routes, startup never fails",
-              got.get("plain") == ("client_value", "gen_ai_log", "gen_ai_log")
+              got.get("plain") == ("-", "gen_ai_log", "med_idx")
               and "HEC_THEME_INDEX_MAP" in cap.text() and "oops" in cap.text(), f"{got} {cap.text()}")
     finally:
         settings.hec_theme_index_map = ""
@@ -785,10 +787,15 @@ def test_connection_test() -> None:
               (not r.ok) and r.error == "HTTP 400: Incorrect index", str(r.error))
         _FakeHEC.refuse_indexes = set()
         try:
-            settings.hec_theme_index_map = "clientvalue=client_value"
+            settings.hec_theme_index_map = "retail=retail_idx"
             asyncio.run(rt.test_send(_cfg(token="tok")))
             check("an index named only by HEC_THEME_INDEX_MAP is tested too",
-                  [[e["index"] for e in b] for b in made[-1].batches] == [["gen_ai_log"], ["client_value"]])
+                  [[e["index"] for e in b] for b in made[-1].batches] == [["gen_ai_log"], ["retail_idx"]])
+            settings.hec_theme_index_map = "clientvalue=client_value"
+            asyncio.run(rt.test_send(_cfg(token="tok")))
+            check("...but not one only HEC_THEME_INDEX_MAP names for a client-workspace theme (it sends nothing there)",
+                  [[e["index"] for e in b] for b in made[-1].batches] == [["gen_ai_log"]],
+                  str([[e["index"] for e in b] for b in made[-1].batches]))
         finally:
             settings.hec_theme_index_map = ""
         n = len(made)
@@ -928,9 +935,13 @@ def test_skip_value() -> None:
     check("a skip beside a real mapping: the batch is still split by index for what is sent",
           [[e["event"]["n"] for e in b] for b in fake.batches] == [[0, 3], [5]] and stats.events_skipped == 3
           and stats.batches_sent == 2, str([[e["event"]["n"] for e in b] for b in fake.batches]))
-    fake, stats = asyncio.run(run(_cfg(), events, 6))
-    check("no map: every event is sent as before and nothing is counted as skipped",
-          [e["event"]["n"] for b in fake.batches for e in b] == [0, 1, 2, 3, 4, 5] and stats.events_skipped == 0)
+    fake, stats = asyncio.run(run(_cfg(), events, 3))
+    check("no map: a client-workspace theme is not sent (opt-in) and is counted as skipped; the rest as before",
+          [e["event"]["n"] for b in fake.batches for e in b] == [0, 3, 5] and stats.events_skipped == 3)
+    plain_events = [ev for ev in events if ev[1].get("theme") != "clientvalue"]
+    fake, stats = asyncio.run(run(_cfg(), plain_events, 3))
+    check("no map, no client-workspace theme: every event is sent as before and nothing is counted as skipped",
+          [e["event"]["n"] for b in fake.batches for e in b] == [0, 3, 5] and stats.events_skipped == 0)
     check("HECStats.events_skipped starts at 0 and is in the stats the API returns (vars)",
           "events_skipped" in vars(HECForwarder(_cfg(), "tok").snapshot_stats())
           and HECForwarder(_cfg(), "tok").snapshot_stats().events_skipped == 0)
@@ -953,17 +964,17 @@ def test_skip_value() -> None:
     logging.getLogger("backend.hec.config").addHandler(cap)
     try:
         got = asyncio.run(started([a, b, c]))
-        check("per destination: only the destination that maps the theme to - skips it",
-              got == {"a": (skip, "gen_ai_log"), "b": ("client_value", "gen_ai_log"), "c": ("gen_ai_log", "gen_ai_log")},
+        check("per destination: only the destination that names the client-workspace theme receives it",
+              got == {"a": (skip, "gen_ai_log"), "b": ("client_value", "gen_ai_log"), "c": (skip, "gen_ai_log")},
               str(got))
         settings.hec_theme_index_map = "clientvalue=client_value"
         got = asyncio.run(started([a, c]))
-        check("a destination's - wins over HEC_THEME_INDEX_MAP for its theme; the others still route by it",
-              got == {"a": (skip, "gen_ai_log"), "c": ("client_value", "gen_ai_log")}, str(got))
+        check("HEC_THEME_INDEX_MAP naming a client-workspace theme opts no destination in",
+              got == {"a": (skip, "gen_ai_log"), "c": (skip, "gen_ai_log")}, str(got))
         settings.hec_theme_index_map = "clientvalue=-,retail=retail_idx"
         got = asyncio.run(started([c]))
         check("HEC_THEME_INDEX_MAP: a - entry is ignored with a warning (per destination only); the rest routes",
-              got == {"c": ("gen_ai_log", "retail_idx")} and "HEC_THEME_INDEX_MAP" in cap.text()
+              got == {"c": (skip, "retail_idx")} and "HEC_THEME_INDEX_MAP" in cap.text()
               and "destination's own map only" in cap.text(), f"{got} {cap.text()}")
     finally:
         settings.hec_theme_index_map = ""
@@ -1015,6 +1026,102 @@ def test_skip_value() -> None:
           and "events_skipped" in doc)
 
 
+def test_workspace_theme_opt_in() -> None:
+    """4.36.0: the events of a theme with a client workspace (Client Value)
+    reach a destination only when that destination's OWN map names the theme.
+    HEC_THEME_INDEX_MAP is not an opt-in. Every other theme is routed exactly
+    as before."""
+    print("a client-workspace theme is opt-in per destination")
+    skip = hec_config.SKIP_INDEX
+    check("the registry's client-workspace themes are exactly clientvalue",
+          hec_config.workspace_theme_keys() == frozenset({"clientvalue"}), str(hec_config.workspace_theme_keys()))
+    check("index_for: a workspace theme the map does not name is skipped, with no map or another theme's map",
+          index_for("pseudoco_lab", {}, {"theme": "clientvalue"}) == skip
+          and index_for("pseudoco_lab", {"medadvice": "med"}, {"theme": "clientvalue"}) == skip
+          and index_for("pseudoco_lab", {}, {"theme": " ClientValue "}) == skip)
+    check("index_for: a destination that names it sends it to that index; - still skips",
+          index_for("pseudoco_lab", {"clientvalue": "client_value"}, {"theme": "clientvalue"}) == "client_value"
+          and index_for("pseudoco_lab", {"clientvalue": skip}, {"theme": "clientvalue"}) == skip)
+    others = ("medadvice", "retail", "telecomchatbot", "unregistered_theme")
+    check("index_for: every other theme and an event with no theme are routed as before",
+          all(index_for("d", {}, {"theme": t}) == "d" for t in others)
+          and all(index_for("d", {"medadvice": "med"}, {"theme": t}) == ("med" if t == "medadvice" else "d")
+                  for t in others)
+          and index_for("d", {}, {"action": "session_started"}) == "d" and index_for("d", {}, None) == "d")
+    from backend.agents.themes import THEMES
+
+    plain_themes = [k for k, c in THEMES.items() if not c.workspace]
+    check("every theme without a workspace (eight) keeps the destination's index on a destination with no map",
+          len(plain_themes) == 8 and all(index_for("gen_ai_log", {}, {"theme": t}) == "gen_ai_log"
+                                         for t in plain_themes), str(plain_themes))
+    check("withheld_workspace_themes: not named or named - is withheld; a real index is not",
+          hec_config.withheld_workspace_themes({}) == ["clientvalue"]
+          and hec_config.withheld_workspace_themes({"clientvalue": skip}) == ["clientvalue"]
+          and hec_config.withheld_workspace_themes({"clientvalue": "client_value"}) == [])
+
+    async def started(cfgs):
+        rt = HECRuntime()
+        rt.configure(cfgs)
+        await rt.start()
+        try:
+            return {dest_id: tuple(fwd._build_event("governance", {"theme": t})["index"]
+                                   for t in ("clientvalue", "medadvice"))
+                    for dest_id, fwd in rt._forwarders.items()}
+        finally:
+            await rt.stop()
+
+    lab = _cfg(id="lab", name="Shared lab")
+    other = _cfg(id="other", name="Other map", theme_index_map={"medadvice": "med"})
+    cv = _cfg(id="cv", name="Client Value stack", theme_index_map={"clientvalue": "client_value"})
+    off = _cfg(id="off", name="Disabled", enabled=False)
+    cap = _Capture()
+    cap.setLevel(logging.INFO)
+    for name in ("backend.hec.runtime", "backend.hec.config"):
+        logging.getLogger(name).addHandler(cap)
+    old_level = logging.getLogger("backend.hec.runtime").level
+    logging.getLogger("backend.hec.runtime").setLevel(logging.INFO)
+    try:
+        settings.hec_theme_index_map = ""
+        got = asyncio.run(started([lab, other, cv, off]))
+        check("runtime: only the destination whose own map names clientvalue receives it",
+              got == {"lab": (skip, "gen_ai_log"), "other": (skip, "med"), "cv": ("client_value", "gen_ai_log")},
+              str(got))
+        lines = [r.getMessage() for r in cap.records if "hec_workspace_themes_not_sent" in r.getMessage()]
+        check("start-up: one INFO line per enabled destination that will not receive a workspace theme, naming it",
+              len(lines) == 2 and any("id=lab" in m and "themes=clientvalue" in m for m in lines)
+              and any("id=other" in m and "themes=clientvalue" in m for m in lines)
+              and not any("id=cv" in m or "id=off" in m for m in lines)
+              and all(r.levelno == logging.INFO for r in cap.records if "hec_workspace_themes_not_sent" in r.getMessage()),
+              str(lines))
+        cap.records.clear()
+        settings.hec_theme_index_map = "clientvalue=client_value"
+        got = asyncio.run(started([lab, cv]))
+        check("HEC_THEME_INDEX_MAP=clientvalue=... opts no destination in; a destination's own entry still does",
+              got == {"lab": (skip, "gen_ai_log"), "cv": ("client_value", "gen_ai_log")}, str(got))
+        check("...and start-up warns that the environment entry sends the theme nowhere",
+              "hec_theme_index_map_workspace_ignored" in cap.text() and "clientvalue" in cap.text(), cap.text())
+    finally:
+        settings.hec_theme_index_map = ""
+        logging.getLogger("backend.hec.runtime").setLevel(old_level)
+        for name in ("backend.hec.runtime", "backend.hec.config"):
+            logging.getLogger(name).removeHandler(cap)
+
+    events = [("governance", {"theme": "clientvalue", "n": 0}), ("governance", {"theme": "medadvice", "n": 1}),
+              ("audit", {"theme": "clientvalue", "action": "session_started", "n": 2})]
+    fwd = HECForwarder(_cfg(), "tok")
+    check("forwarder with no map: both clientvalue events read as skipped, the other theme as sent",
+          [fwd._build_event(lt, b)["index"] for lt, b in events] == [skip, "gen_ai_log", skip])
+
+    js = (ROOT / "frontend" / "js" / "settings.js").read_text()
+    check("settings.js: the map field says Client Value is sent only when the field names it",
+          "Client Value is sent here only when this field names clientvalue" in js)
+    for suffix in (".md", ".html"):
+        doc = (ROOT / "docs" / f"hec-routing{suffix}").read_text()
+        check(f"docs/hec-routing{suffix} states the opt-in rule and what a global entry does",
+              "only when its own map names" in doc and "HEC_THEME_INDEX_MAP" in doc
+              and "hec_workspace_themes_not_sent" in doc)
+
+
 def main() -> int:
     test_parser()
     test_empty_map_changes_nothing()
@@ -1026,6 +1133,7 @@ def main() -> int:
     test_connection_test()
     test_api_and_settings_form()
     test_skip_value()
+    test_workspace_theme_opt_in()
     refused = identity_isolation.requests_refused()
     check("no request reached Duo or Identity Intelligence", not refused, str(refused))
     print(f"\n{'OK' if not _fails else 'FAILED'}: {_fails} failure(s)")

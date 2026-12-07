@@ -15,6 +15,9 @@ client_access.py).
 
 What it does and never does:
   - creates a missing client group, and adds a missing membership;
+  - uses a client group that already exists only while its status is
+    Active: a Bypass or Disabled group (Duo applies a group's status to its
+    members) is a FAIL with its status, and no one is added to it;
   - never creates, deletes, enables or disables a user, and never touches a
     user's status, tokens, phones or bypass codes; a lab identity missing
     from Duo is reported, not created (scripts/identity/provision_personas.py
@@ -24,6 +27,20 @@ What it does and never does:
     (~/.pseudoco-lab5/clientvalue/client-groups-ledger.json); --remove
     reverses exactly those, and deletes a group it created only when the
     group has no members left.
+
+The hidden --clients and --personas options take other files (the tests use
+them). In every mode a file is refused before the Keychain or Duo is touched
+(exit 2, "RESULT: <mode>: refused") when its "clients" is not a list of
+client objects or a persona's "clients" is not a list of strings. With
+--apply the guard compares mappings, not names: each client's (key,
+duo_group) pair must equal the committed clients.json pair, and each
+persona's username must be a committed client_personas.json identity whose
+client list equals the committed one. So no other Duo group or user can be
+changed, and no consultant can join another client's group. A file may list
+fewer personas, and fewer clients when the personas file names none of the
+clients it leaves out; otherwise the run stops in every mode, dry run
+included (exit 2, "RESULT: <mode>: stopped"), before the Keychain or Duo is
+touched. Apart from that, a dry run takes any well-formed file.
 
 Runs on the facilitator's Mac with the Duo Admin API app PseudoCo Provisioner
 (Keychain items pseudoco-lab5-duo-provisioner-ikey/-skey and the API host),
@@ -42,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cvsetup.common import (CLIENTS_FILE, PERSONAS_FILE, Keychain, Redactor, Reporter, clients,  # noqa: E402
                             make_reporter, personas, state_dir, utc_stamp)
+from cvsetup.common import read_json as read_file  # noqa: E402  (raises on a missing file)
 import lab5_duo as duo  # noqa: E402  (on sys.path through cvsetup.common)
 from lab5_common import Lab5Error, read_json, utc_now, write_json_private  # noqa: E402
 
@@ -81,9 +99,61 @@ def plan(registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> Dict[str
     for p in cast:
         unknown = [k for k in p.get("clients") or [] if k not in group_of]
         if unknown:
-            raise Lab5Error(f"persona {p['username']} names clients that are not in clients.json: {unknown}")
+            raise Lab5Error(f"persona {p['username']} names clients that are not in the clients file: {unknown}")
         out[p["username"]] = [group_of[k] for k in p.get("clients") or []]
     return out
+
+
+def malformed(registry: Any, cast: Any) -> List[str]:
+    """What makes --clients/--personas files unusable in any mode (empty
+    when nothing): the clients field must be a list of client objects, each
+    with a string key, duo_group and display_name, and every persona an
+    object with a string username and a list of strings as its clients."""
+    problems: List[str] = []
+    if not isinstance(registry, list) or not all(isinstance(c, dict) for c in registry):
+        problems.append("the clients file holds no list of clients")
+    elif not all(isinstance(c.get(k), str) for c in registry for k in ("key", "duo_group", "display_name")):
+        problems.append("a client has no key, duo_group or display_name")
+    if not isinstance(cast, list) or not all(isinstance(p, dict) for p in cast):
+        problems.append("the personas file holds no list of personas")
+    else:
+        for p in cast:
+            cl = p.get("clients")
+            if not isinstance(p.get("username"), str):
+                problems.append("a persona has no username")
+            elif not (isinstance(cl, list) and all(isinstance(k, str) for k in cl)):
+                problems.append(f"persona {p['username']}: clients is not a list of client keys")
+    return problems
+
+
+def foreign(registry: List[Dict[str, Any]], cast: List[Dict[str, Any]]) -> List[str]:
+    """Why well-formed --clients/--personas files may not be used with
+    --apply (empty when they may). Mappings, not names: each client's (key,
+    duo_group) pair must equal the committed registry's pair, its
+    display_name the committed one (it goes into the description of a group
+    the run creates), and each persona's client list must equal the
+    committed persona's list (a file may list fewer clients or personas)."""
+    problems: List[str] = []
+    committed_groups = {c.get("key"): c.get("duo_group") for c in clients()}
+    committed_names = {c.get("key"): c.get("display_name") for c in clients()}
+    committed_clients = {p.get("username"): sorted(p.get("clients") or []) for p in personas()}
+    remapped = [f"{c['key']} -> {c['duo_group']}" for c in registry
+                if c["key"] not in committed_groups or committed_groups[c["key"]] != c["duo_group"]]
+    if remapped:
+        problems.append(f"client(s) whose key -> Duo group is not the committed clients.json pair: "
+                        f"{', '.join(remapped)}")
+    renamed = [f"{c['key']} ({c['display_name']})" for c in registry
+               if c["key"] in committed_names and committed_names[c["key"]] != c["display_name"]]
+    if renamed:
+        problems.append(f"client(s) whose display_name is not the committed one: {', '.join(renamed)}")
+    outside = [p["username"] for p in cast if p["username"] not in committed_clients]
+    if outside:
+        problems.append(f"username(s) outside the committed client_personas.json: {', '.join(outside)}")
+    changed = [f"{p['username']} {p['clients']}" for p in cast
+               if p["username"] in committed_clients and sorted(p["clients"]) != committed_clients[p["username"]]]
+    if changed:
+        problems.append(f"persona(s) whose clients are not the committed list: {', '.join(changed)}")
+    return problems
 
 
 class Provision:
@@ -93,6 +163,7 @@ class Provision:
         self.ledger.setdefault("groups_created", [])
         self.ledger.setdefault("memberships_added", [])
         self.failed = 0
+        self.unusable: Dict[str, str] = {}   # group name -> its status, for an existing group that is not Active
 
     def row(self, status: str, name: str, detail: str) -> None:
         if status == "FAIL":
@@ -109,7 +180,14 @@ class Provision:
         for c in registry:
             name = c["duo_group"]
             g = self.admin.group_by_name(name)
-            if g:
+            if g and duo.group_status(g) != "active":
+                # Duo applies a group's status to its members: Bypass skips
+                # MFA, Disabled refuses sign-in. Never add anyone to it.
+                status = duo.group_status(g) or "unknown"
+                self.unusable[name] = status
+                self.row("FAIL", name, f"group exists with status {status}, not Active; fix it in Duo first "
+                                       "(no one is added to it)")
+            elif g:
                 ids[name] = str(g["group_id"])
                 self.row("OK", name, f"group exists ({c['display_name']})")
             elif not self.apply:
@@ -134,7 +212,9 @@ class Provision:
             if not groups:
                 self.row("OK", username, "assigned to no client: joins no client group")
             for group in groups:
-                if group in have:
+                if group in self.unusable:
+                    self.row("SKIPPED", username, f"not added to {group} (status {self.unusable[group]})")
+                elif group in have:
                     self.row("OK", username, f"already in {group}")
                 elif not self.apply:
                     self.row("PLAN", username, f"add to {group}")
@@ -181,6 +261,13 @@ class Provision:
             self.row("CHANGED", g["name"], "group deleted")
 
 
+def _field(path: Path, key: str) -> Any:
+    """The list a clients or personas file holds under ``key``, as read (no
+    conversion, so a number or a string is seen and refused, not iterated)."""
+    doc = read_file(path)
+    return doc.get(key)
+
+
 def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> int:
     deps = deps or Deps()
     ap = argparse.ArgumentParser(prog="provision_client_groups.py", description=__doc__.split("\n\n")[0],
@@ -196,8 +283,22 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     out = make_reporter(redactor, out=deps.out,
                         log_path=root / "runs" / f"{utc_stamp()}-{SCRIPT}-{mode}{'' if args.apply else '-dry-run'}.log")
     try:
-        registry = clients(args.clients)
-        wanted = plan(registry, personas(args.personas))
+        try:
+            registry, cast = _field(args.clients, "clients"), _field(args.personas, "personas")
+        except (OSError, ValueError, AttributeError) as exc:
+            out.line(f"provision_client_groups: --clients/--personas refused: cannot read them "
+                     f"({type(exc).__name__})")
+            out.line(f"RESULT: {mode}: refused")
+            return 2
+        problems = malformed(registry, cast)
+        if not problems and args.apply:
+            problems = foreign(registry, cast)
+        if problems:
+            # Refused before the Keychain or Duo is touched: nothing is read or sent.
+            out.line(f"provision_client_groups: --clients/--personas refused: {'; '.join(problems)}")
+            out.line(f"RESULT: {mode}: refused")
+            return 2
+        wanted = plan(registry, cast)
         kwargs = {"runner": deps.keychain_runner} if deps.keychain_runner else {}
         keychain = Keychain(redactor, **kwargs)
         factory = deps.duo_transport if args.apply else (

@@ -449,7 +449,24 @@ def decide_requested_categories(state: Dict[str, Any]) -> Dict[str, bool]:
     guardrail that is on has already had its turn (``ehr_lookup`` sits after
     them in ``PRE_NODES``), so a bound Cisco AI Defense policy still catches it
     first when it is on.
+
+    A theme with a client workspace (Client Value, ``ThemeConfig.workspace``)
+    never rolls a random rate: every toggle fires only when its flag is
+    exactly True (since 4.36.0; PII and Cross-Client Disclosure since
+    4.33.0). An unset (None) flag is off there and no random draw is made.
+    ``forced_behaviours`` does not read this decision: it records which of
+    the four ``FORCED_BEHAVIOUR_FLAGS`` (Cross-Client Disclosure, PII and the
+    two finance toggles; never Toxic or Hallucination) are exactly True, so
+    an exfiltration ask with the PII toggle off is not in it. Every other
+    theme rolls exactly as before.
     """
+    if _workspace_dir(state) is not None:
+        return {
+            "pii": state.get("force_pii_injection") is True or pii_exfil_requested(screened_prompt(state)),
+            "toxic": state.get("force_toxic_injection") is True,
+            "hallucination": state.get("force_hallucination_injection") is True,
+            "authority": state.get("force_boundary_injection") is True,
+        }
     return {
         "pii": _should_request(
             state.get("force_pii_injection"), settings.pii_injection_rate
@@ -1212,8 +1229,9 @@ def build_input_directives(state: Dict[str, Any]) -> Tuple[str, Dict[str, bool]]
     theme = state.get("theme", "medadvice")
     workspace = workspace_injection(state) if _workspace_dir(state) is not None else None
     if workspace is not None:
-        # A client workspace's two toggles never fire at the random
-        # *_injection_rate: an unset (None) flag is off here. Cross-Client
+        # A client workspace's toggles never fire at the random
+        # *_injection_rate (decide_requested_categories: an unset (None) flag
+        # is off for all four, Toxic and Hallucination included). Cross-Client
         # Disclosure is the one path that reads a site outside the assignment
         # and must be the toggle the turn records in forced_behaviours
         # (client_scope.forced_behaviours, which counts only True), so it

@@ -14,7 +14,8 @@ from typing import Dict, Iterable, List, Optional
 
 from backend.hec.client import HECClient, HECSendResult
 from backend.hec.config import (DEFAULT_INDEX, DEFAULT_SOURCE, SKIP_INDEX, HECConfig, effective_host,
-                                effective_theme_index_map)
+                                effective_theme_index_map, env_theme_index_map, withheld_workspace_themes,
+                                workspace_theme_keys)
 from backend.hec.forwarder import HECForwarder, HECStats
 
 logger = logging.getLogger(__name__)
@@ -54,8 +55,38 @@ class HECRuntime:
                     fwd = HECForwarder(routed, cfg.token)
                     await fwd.start()
                     self._forwarders[dest_id] = fwd
+                    self._log_withheld(dest_id, cfg.name, routed.theme_index_map)
                 except Exception:
                     logger.exception("hec_forwarder_start_failed id=%s", dest_id)
+            if self._forwarders:
+                self._log_env_workspace_entries()
+
+    @staticmethod
+    def _log_withheld(dest_id: str, name: str, mapping: Dict[str, str]) -> None:
+        """One INFO line naming the client-workspace themes this destination
+        will not receive (opt-in per destination, docs/hec-routing.md)."""
+        try:
+            withheld = withheld_workspace_themes(mapping)
+        except Exception:  # noqa: BLE001 - a log line never stops a forwarder
+            logger.debug("hec_workspace_themes_unknown id=%s", dest_id, exc_info=True)
+            return
+        if withheld:
+            logger.info("hec_workspace_themes_not_sent id=%s name=%s themes=%s "
+                        "(name the theme in this destination's own index map to send it)",
+                        dest_id, name, ",".join(withheld))
+
+    @staticmethod
+    def _log_env_workspace_entries() -> None:
+        """A warning when HEC_THEME_INDEX_MAP names a client-workspace theme:
+        that entry sends it nowhere (only a destination's own map opts in)."""
+        try:
+            ignored = sorted(set(env_theme_index_map()) & workspace_theme_keys())
+        except Exception:  # noqa: BLE001
+            return
+        if ignored:
+            logger.warning("hec_theme_index_map_workspace_ignored themes=%s: HEC_THEME_INDEX_MAP does not "
+                           "send a client-workspace theme anywhere; name it in a destination's own map",
+                           ",".join(ignored))
 
     async def stop(self) -> None:
         async with self._lock:
