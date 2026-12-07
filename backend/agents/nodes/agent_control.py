@@ -50,7 +50,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 from backend.agents.llm import ChatModelError, invoke_agent
 from backend.agents.nodes.client_workspace import workspace_governance_fields
 from backend.agents.nodes.agent_common import (
-    SYNTHESIZER_MAX_TOKENS, correction_entry, request_model, span_model, trace_entry,
+    CORRECTION_ROLE, SYNTHESIZER_MAX_TOKENS, correction_entry, draft_entry, request_model, span_model, trace_entry,
 )
 from backend.agents.nodes.attachment import (
     attachment_governance_fields,
@@ -255,6 +255,16 @@ def _steering_controls(verdict: ControlVerdict) -> List[str]:
     return [name for name, decision in zip(names, decisions) if decision == "steer"]
 
 
+def _figures_in(plan: List[steer_corrections.Correction], text: str) -> int:
+    """How many figures the corrections of ``plan`` withhold from ``text``,
+    applied in turn as on the answer."""
+    count = 0
+    for correction in plan:
+        text, found = correction.apply(text)
+        count += found
+    return count
+
+
 def _correct(
     state: Dict[str, Any], verdict: ControlVerdict, plan: List[steer_corrections.Correction],
     original: str, trace: List[Dict[str, Any]],
@@ -271,6 +281,11 @@ def _correct(
     the corrected Controls' messages. That holds too when the Control still
     steering is one without a correction: an answer the app corrected is
     never handed to a model, which could bring back what was withheld.
+
+    The model steps already in ``trace`` wrote the draft. Each is marked with
+    its length and the figures the correction withholds from it
+    (``draft_entry``), so the turn's event carries neither the draft nor its
+    figures; Splunk Agent Observability still gets the draft.
     """
     theme = state.get("theme") or "medadvice"
     name = f"{theme}_agent_control_correction"
@@ -299,6 +314,13 @@ def _correct(
     body_withheld = outcome == "unresolved"
     if body_withheld:
         text = steer_corrections.with_notice(steer_corrections.BODY_WITHHELD, notices)
+    # The model steps that wrote the draft, whatever the outcome: the turn's
+    # event keeps how long each one's text was and how many figures the
+    # correction withholds from it, never the text, which holds what the
+    # Control withheld from the user (log_schemas.without_draft_text).
+    for i, rec in enumerate(trace):
+        if isinstance(rec, dict) and rec.get("role") != CORRECTION_ROLE:
+            trace[i] = draft_entry(rec, _figures_in(plan, rec.get("output_text") or ""))
     trace.append(correction_entry(name=name, text=text, duration_ms=duration_ms))
     return text, recheck, outcome, {"corrections": names, "withheld": withheld, "body_withheld": body_withheld}
 

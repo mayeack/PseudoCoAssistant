@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session
 
 from backend.config import settings
 from backend.logging.log_handlers import GovernanceFileHandler
-from backend.logging.log_schemas import create_governance_log, create_escalation_log, create_audit_log
+from backend.logging.log_schemas import (
+    create_audit_log, create_escalation_log, create_governance_log, without_draft_text,
+)
 from backend.models.db_models import AIGovernanceLog, EscalationQueue, AuditLog
 from backend.database.db import get_db_context
 from backend.hec.runtime import hec_runtime
@@ -348,23 +350,29 @@ class GovernanceLogger:
 
     def _write_log(self, log_data: Dict[str, Any], log_type: str):
         """Write log to appropriate destinations"""
+        # The console, the file and HEC never get the draft of an answer the
+        # app corrected (since 4.39.0): its text holds the figures a Control
+        # withheld from the user. Splunk Agent Observability, below, gets
+        # log_data as built, because its evaluators score that step. Every
+        # other event is log_data itself (log_schemas.without_draft_text).
+        event = without_draft_text(log_data)
         if self.console_logging:
-            logger.info(json.dumps(log_data))
+            logger.info(json.dumps(event))
 
         if self.file_logging:
             if log_type == "governance":
-                self.file_handler.write_governance_log(log_data)
+                self.file_handler.write_governance_log(event)
             elif log_type == "escalation":
-                self.file_handler.write_escalation_log(log_data)
+                self.file_handler.write_escalation_log(event)
             elif log_type == "audit":
-                self.file_handler.write_audit_log(log_data)
+                self.file_handler.write_audit_log(event)
             elif log_type == "error":
-                self.file_handler.write_error_log(log_data)
+                self.file_handler.write_error_log(event)
 
         # Fan out to any configured Splunk HEC destinations. Non-blocking
         # enqueue; never breaks local logging if HEC is down/misconfigured.
         try:
-            hec_runtime.submit(log_type, log_data)
+            hec_runtime.submit(log_type, event)
         except Exception:
             logger.debug("hec submit failed", exc_info=True)
 

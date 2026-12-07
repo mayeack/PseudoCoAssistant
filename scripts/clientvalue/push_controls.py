@@ -17,8 +17,9 @@ call.
 
 --apply, in order:
   1. finds the project and the Agent stream "Client Value" (setup_stream.py
-     creates it) and the probe stream "Client Value control probe" (created
-     here if missing; it never receives traffic);
+     creates it), and creates the probe stream "Client Value control probe"
+     for this run's probes (one an earlier run left behind is reused); it
+     never receives traffic;
   2. creates each Control (PUT /controls) or updates its data in place
      (PUT /controls/{id}/data). A Control whose data already equals the
      definition is left as it is (no PUT, its binding untouched). A Control
@@ -32,7 +33,11 @@ call.
   5. enables a Control's binding on the Client Value stream only when every
      probe gave the expected action and no Control errored (one erroring
      Control fails the whole stage open). A failed probe leaves it disabled
-     (and disables an unchanged one that was enabled).
+     (and disables an unchanged one that was enabled);
+  6. removes the five Controls' bindings on the probe stream and deletes it,
+     so only "Client Value" stays in the project between runs. A probe
+     stream that holds another Control's binding is kept. A run that stops
+     on an error still tries this, and says so if it cannot.
 
 The RESULT line names every one of the committed five left disabled on the
 Client Value stream, also when the run stops half-way (an API error after a
@@ -111,8 +116,9 @@ def offline_plan(run: Run, defs: Dict[str, Any], why: str) -> int:
     rows = [[c["name"], c["data"]["scope"]["stages"][0], c["data"]["action"]["decision"], str(len(c["probes"]))]
             for c in defs["controls"]]
     run.line(table(rows, ["Control", "stage", "action", "probes"]))
-    run.line(f"With --apply: create or update each, bind to {defs['probe_stream']!r} (enabled) and to "
-             f"{defs['agent_stream']!r} (disabled), probe, then enable each one whose probes all pass.")
+    run.line(f"With --apply: create or update each, bind to {defs['probe_stream']!r} (enabled, made for this "
+             f"run) and to {defs['agent_stream']!r} (disabled), probe, enable each one whose probes all pass, "
+             "then delete the probe stream.")
     return 0
 
 
@@ -168,15 +174,53 @@ def push(ao, run: Run, defs: Dict[str, Any], left_disabled: Optional[List[str]] 
                     "hold off, update, probe, enable" if b and b.get("enabled") else "update, probe, enable")
             rows.append([c["name"], f"#{cid}" if cid else "-", state, bound, plan])
         run.line(table(rows, ["Control", "id", "now", f"on {defs['agent_stream']}", "with --apply"]))
-        if not probe_sid:
-            run.line(f"The probe stream {defs['probe_stream']!r} does not exist yet; --apply creates it.")
+        if probe_sid:
+            run.line(f"The probe stream {defs['probe_stream']!r} is left from an earlier run; --apply probes "
+                     "there, then deletes it.")
+        else:
+            run.line(f"--apply creates the probe stream {defs['probe_stream']!r} for its probes and deletes it "
+                     "at the end.")
         run.line("Dry run: nothing changed.")
         return 0
 
     if not probe_sid:
         probe_sid = ao.create_stream(pid, defs["probe_stream"])
-        run.line(f"created the probe stream {defs['probe_stream']!r}")
+        run.line(f"created    the probe stream {defs['probe_stream']!r} for this run's probes")
+    # Ours on the probe stream: the committed five that exist now, and any this
+    # run creates (added to ``ids`` as it goes).
+    known = {_cid(c) for n, c in named.items() if n in all_names}
     ids: Dict[str, int] = {}
+    try:
+        rc = _probe_and_enable(ao, run, defs, sid, probe_sid, existing, real, probe_b, left_disabled, ids)
+    except BaseException:
+        try:
+            drop_probe_stream(ao, run, defs, pid, probe_sid, known | set(ids.values()))
+        except Exception as exc:  # the first error is the one reported
+            run.line(f"could not delete the probe stream {defs['probe_stream']!r} ({type(exc).__name__}); "
+                     "the next --apply deletes it")
+        raise
+    drop_probe_stream(ao, run, defs, pid, probe_sid, known | set(ids.values()))
+    return rc
+
+
+def drop_probe_stream(ao, run: Run, defs: Dict[str, Any], pid: str, probe_sid: str, ours: set) -> None:
+    """Remove our bindings on the probe stream, then the stream itself, unless
+    another Control is still bound to it."""
+    bindings = ao.bindings(probe_sid)
+    for b in bindings:
+        if int(b.get("control_id") or 0) in ours:
+            ao.delete_binding(int(b["id"]))
+    others = [b for b in bindings if int(b.get("control_id") or 0) not in ours]
+    if others:
+        run.line(f"kept       the probe stream {defs['probe_stream']!r}: {len(others)} other binding(s) on it")
+        return
+    ao.delete_stream(pid, probe_sid)
+    run.line(f"deleted    the probe stream {defs['probe_stream']!r}: it exists only during a run")
+
+
+def _probe_and_enable(ao, run: Run, defs: Dict[str, Any], sid: str, probe_sid: str,
+                      existing: Dict[str, Any], real: Dict[int, Dict[str, Any]],
+                      probe_b: Dict[int, Dict[str, Any]], left_disabled: List[str], ids: Dict[str, int]) -> int:
     binding: Dict[str, int] = {}
     enabled: Dict[str, bool] = {}
     for c in defs["controls"]:

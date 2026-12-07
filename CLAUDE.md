@@ -544,6 +544,15 @@ the Control outcome as five flat fields:
   rewritten by the model as before. An answer the app corrected is never
   sent to a model, even when a second steer Control still steers: a rewrite
   could bring back what was withheld.
+- **A corrected answer's draft never reaches the event** (since 4.39.0).
+  The correction marks every model step already in `agent_trace` with
+  `agent_common.draft_entry` (`output_chars`, `figures_withheld`), whatever
+  the re-check decides. `governance_logger._write_log` gives the console,
+  the governance file and HEC `log_schemas.without_draft_text(log_data)`,
+  which drops `output_text` from a marked step; Splunk Agent Observability
+  gets `log_data` as built, because its evaluators score the draft's LLM
+  step. Every other event is written as built (the same object). Never log a
+  model step's text around them, and keep `agent_trace` off a block event.
 - **A missing fact fails open.** Set every fact a Control reads on every turn,
   with an explicit value such as `none`.
 - **A Control's refusal message is opt-in per theme**
@@ -1111,7 +1120,10 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   well-formed `data` (scope, condition, action) or a non-empty `probes` list
   whose fact values are all non-empty strings. A binding on Client Value is
   enabled only after every probe passed on the probe stream "Client Value
-  control probe", and a failing probe is never re-enabled. A Control whose
+  control probe", and a failing probe is never re-enabled. The probe stream
+  exists only during a run: `--apply` creates it (or reuses one an earlier
+  run left), probes, then removes our bindings on it and deletes it, also
+  after an error; one holding another Control's binding is kept. A Control whose
   data already equals the definition is not held off or re-sent; the RESULT
   line names every one of the committed five left disabled on Client Value,
   also when a run stops after it has read the Client Value bindings and also
