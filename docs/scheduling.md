@@ -144,6 +144,8 @@ bookable times as buttons. When the theme doesn't book that day at all it says s
 and offers the nearest times instead. The clock parser is deliberately strict: am/pm, a
 colon, or a leading "at" is required, so "it's been 2 days" is not a request for 2:00.
 
+**A theme can ask for the booking to be named** (`SchedulingProfile.strict_typed_intent`, since 4.38.0; Client Value sets it). The typed-text parser reads one word as an intent: "move", "change", "cancel", "scheduled". In a theme where questions about the work use those words, "How did the margin move in FY26?" was answered "You don't have any engagement reviews scheduled." With the flag, a typed intent that would start a booking conversation (`cancel`, `reschedule`, `list`, `accept`) stands only when the message names the booking (the profile's `appointment_noun`, "appointment", "booking", "my schedule", "my calendar") or the previous assistant message was part of a booking exchange (slots on offer, a name awaited, appointments listed). Intents that continue an exchange, and a chip's structured action, are never filtered (`typed_intent_stands`). Every profile without the flag behaves as before.
+
 Response — `scheduling` on `ChatResponse` **and** the SSE `final` frame (and persisted as
 the assistant message's `metadata.scheduling`, returned by `GET /api/chat/session/{id}`):
 

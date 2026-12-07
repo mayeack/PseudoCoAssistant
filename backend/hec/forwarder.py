@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from backend.hec.client import HECClient, HECSendResult
-from backend.hec.config import (DEFAULT_SOURCE, DEFAULT_SOURCETYPE, HECConfig,
+from backend.hec.config import (DEFAULT_SOURCE, DEFAULT_SOURCETYPE, SKIP_INDEX, HECConfig,
                                 effective_host, index_for, lenient_theme_index_map)
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,9 @@ class HECStats:
     events_sent: int = 0
     events_failed: int = 0
     events_dropped: int = 0
+    # Events this destination's per-theme index map said not to send (a theme
+    # mapped to "-", docs/hec-routing.md): never queued, never sent, not failed.
+    events_skipped: int = 0
     batches_sent: int = 0
     batches_failed: int = 0
     queue_depth: int = 0
@@ -166,6 +169,10 @@ class HECForwarder:
         if not isinstance(log_data, dict):
             return
         event = self._build_event(log_type, log_data)
+        if event["index"] == SKIP_INDEX:
+            # The destination's own map keeps this theme's events off it.
+            self._stats.events_skipped += 1
+            return
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
@@ -204,7 +211,9 @@ class HECForwarder:
             "source": self._cfg.source or DEFAULT_SOURCE,
             "sourcetype": sourcetype,
             # The destination's index, unless a per-theme index map names the
-            # event's theme (docs/hec-routing.md). No map = today's behaviour.
+            # event's theme (docs/hec-routing.md); SKIP_INDEX ("-") when the
+            # map says not to send it here, and submit() then drops it. No
+            # map = today's behaviour.
             "index": index_for(self._cfg.index, self._theme_index, log_data),
             "event": log_data,
         }

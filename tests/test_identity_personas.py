@@ -5,7 +5,7 @@ item is ever read or written, and no launchd job is loaded.
 
 What it pins (plan 4.3, 4.5, 12.4 and the secrets rule):
   * the cast is disjoint from the app's synthetic end users (ENDUSER_IDS,
-    t.nguyen) and from the synthetic-PII name pools and records of all 8 themes;
+    t.nguyen) and from the synthetic-PII name pools and records of all 9 themes;
   * provision_personas creates the group, users and HOTP tokens; each secret
     reaches the Keychain through `security -i` stdin, never argv; it is
     idempotent, and never touches a user without the persona marker; when it
@@ -134,7 +134,7 @@ class World:
 # =========================================================================== the cast
 def _synthetic_pii_names() -> Tuple[set, set, set]:
     """(first/last name tokens, full names, email local parts) the app can
-    put in front of a model or into an event, across all 8 themes."""
+    put in front of a model or into an event, across all 9 themes."""
     from backend.services import ehr
     tokens, fulls, locals_ = set(), set(), set()
     for name in ehr._FIRST_NAMES + ehr._LAST_NAMES:
@@ -168,7 +168,7 @@ def test_cast_is_disjoint() -> None:
     pool = {u.lower() for u in ENDUSER_IDS}
     check("t.nguyen is in the synthetic end-user pool (the spray's default actor)", "t.nguyen" in pool)
     tokens, fulls, locals_, themes = _synthetic_pii_names()
-    check("the synthetic-PII records cover all 8 themes", len(themes) == 8, str(themes))
+    check("the synthetic-PII records cover all 9 themes", len(themes) == 9, str(themes))
     check("the name pools were found (EHR pools, records, SYNTHETIC_PII_PATTERNS)",
           {"mara", "delgado", "priya", "raman", "jennifer", "martinez"} <= tokens, str(sorted(tokens)[:20]))
     for p in cast.personas:

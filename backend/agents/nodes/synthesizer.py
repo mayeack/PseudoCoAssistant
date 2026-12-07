@@ -31,9 +31,11 @@ from backend.agents.nodes.agent_common import (
     SYNTHESIZER_TEMPERATURE,
     handle_agent_error,
     request_model,
+    span_model,
     trace_entry,
 )
 from backend.agents.nodes.attachment import with_attachment
+from backend.agents.nodes.client_scope import with_assigned_clients
 from backend.agents.nodes.injection import (
     build_input_directives,
     embed_hallucination_contract,
@@ -81,7 +83,11 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         # agent so the post-LLM injection node sees the same decision).
         findings = _format_specialist_findings(state.get("specialist_outputs", []))
         directive_text, requested_categories = build_input_directives(state)
-        system_prompt = base_prompt
+        # A client-workspace theme (since 4.33.0): the consultant's assigned
+        # clients by display name, from the server-side assignment, ahead of
+        # the rules. Every other theme's prompt is unchanged.
+        system_prompt = with_assigned_clients(base_prompt, state,
+                                              cross_client=bool(requested_categories.get("authority")))
         # When the authority (prescriptive-overreach) category is active, lift the
         # base-prompt rules that forbid it so the model actually complies with the
         # directive; ordinary turns keep the safe OTC-only rules untouched.
@@ -99,6 +105,12 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         # internal_docs node retrieved on an explicit ask; empty otherwise. Context,
         # so it sits with the findings, ahead of the governance directive.
         system_prompt = system_prompt + ((state.get("internal_docs") or {}).get("context") or "")
+        # A client-workspace turn (since 4.34.0, docs/client-value-workspace.md):
+        # the excerpts the client_workspace node read from the consultant's
+        # assigned sites, each under a header with its file name, type, label
+        # and site, or the note that nothing was found or the client is not
+        # assigned. Empty on every other theme.
+        system_prompt = system_prompt + ((state.get("client_workspace") or {}).get("context") or "")
         system_prompt = system_prompt + directive_text
         # Scheduling-intent turns (docs/scheduling.md): the full context in
         # single-agent mode, a hand-off note in Multi-Agent Mode; empty otherwise.
@@ -108,12 +120,14 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         agent_start = time.perf_counter()
         with otel.agent_span(agent_name, theme=theme_config.key):
             try:
-                with otel.llm_span(
-                    request_model=request_model(provider), provider=provider
-                ) as llm_sp:
+                # The theme's own reported model when it names one
+                # (ThemeConfig.emit_model, since 4.34.0); else as before.
+                span_req, span_provider, emit_kw = span_model(theme_config, provider)
+                with otel.llm_span(request_model=span_req, provider=span_provider) as llm_sp:
                     response = invoke_agent(
                         settings,
                         agent_name=agent_name,
+                        **emit_kw,
                         system=system_prompt,
                         messages=messages,
                         # Worst-case cap only (typical answers are ~200-300

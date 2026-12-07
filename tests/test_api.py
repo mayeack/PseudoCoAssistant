@@ -1257,7 +1257,7 @@ def main() -> int:
               'id="hostCaps"' in s_html)
         check("Settings: a Duo sign-in chip rendered from gated.duo_signin",
               "g.duo_signin" in _js and "Duo sign-in:" in _js)
-        check("Settings: settings.js cache-buster bumped to v=15", "/static/js/settings.js?v=15" in s_html)
+        check("Settings: settings.js cache-buster bumped to v=16", "/static/js/settings.js?v=16" in s_html)
         # Accordion a11y: each toggle is a <button> nested INSIDE its <h2> (heading role preserved),
         # never an <h2> nested inside a <button> (which screen readers flatten away).
         check("Settings: headers use accordion <h2><button> (heading not nested in button)",
@@ -1324,7 +1324,7 @@ def main() -> int:
         check("Composer: attachment chip row present", 'id="attachmentChip"' in a_html)
         check("Composer: the attachment controls are outside the Demo Controls drawer",
               all(f'id="{i}"' not in _drawer for i in ("attachButton", "attachmentInput", "attachmentChip")))
-        check("Chat: chat.js cache-buster bumped to v=45", "/static/js/chat.js?v=45" in a_html)
+        check("Chat: chat.js cache-buster bumped to v=48", "/static/js/chat.js?v=48" in a_html)
         # Auto-Generate Sessions turns itself off after 60 minutes; the countdown
         # lives inside the existing #autoPromptStats counter, beside the pill.
         check("Auto-Generate Sessions: card says it turns off after 60 minutes",

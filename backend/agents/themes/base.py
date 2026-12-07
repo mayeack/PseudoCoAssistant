@@ -21,12 +21,16 @@ the engine and are reused by the synthesizer / injection nodes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional, Tuple
+
+from backend.config import BASE_DIR
 
 from backend.services.attack_documents import DEFAULT_SAMPLE_DOCUMENT, SampleDocumentProfile
 from backend.services.internal_docs import DEFAULT_DOCS, InternalDocsProfile
 from backend.services.mcp_thrash import DEFAULT_THRASH, McpThrashProfile
 from backend.services.recommendation_engine import RecommendationEngine
+from backend.services.sharepoint_workspace import DEFAULT_WORKSPACE, WorkspaceProfile
 from backend.services.scheduling import DEFAULT_PROFILE, SchedulingProfile
 
 
@@ -141,6 +145,52 @@ class ThemeConfig:
     # .get_theme_visibility); tests/test_theme_visibility.py pins it to the
     # picker. Empty = ``label``.
     app_title: str = ""
+    # Whether a turn a Splunk Agent Observability Control denies tells this
+    # theme's user why, in the Control's own words (docs/agent-control-context.md):
+    # the deny's ``steering_context.message`` follows the block banner and is
+    # returned as ``metadata.agent_control.control_messages``. Off unless a theme
+    # sets it, because that field is also where a Control keeps text written for
+    # the steer model: a theme opts in once its Controls' messages are written
+    # for the user. Read through ``recommendation_engine.shows_control_refusal``;
+    # never branch on the theme key in the block handlers.
+    control_refusal_message: bool = False
+    # The theme's client workspace (since 4.33.0, docs/client-sites.md): the name
+    # of a client pack directory under ``backend/data`` (``client_sites`` for
+    # Client Value) holding ``clients.json`` (the client registry: keys, display
+    # names, aliases, Duo groups) and ``manifest.json`` (the files). A theme with
+    # a workspace gets the client-entitlement nodes and fields; None (the
+    # default, every theme before 4.33.0) leaves the theme on exactly the code
+    # paths it ran before. Read it, never the theme key, to decide.
+    workspace: Optional[str] = None
+    # What ``user_type`` says on every governance event of this theme (the
+    # executive overlay, backend/logging/executive_fields.py, and the
+    # escalation and audit events of its turns). Empty (the default) keeps the
+    # overlay's own rule: ``patient`` on the medical themes, else ``customer``.
+    user_type: str = ""
+    # The retrieval caps of the theme's client workspace (since 4.34.0,
+    # docs/client-value-workspace.md): files per turn, characters per file,
+    # characters per turn, search hits. Read only by the ``client_workspace``
+    # node, which runs only for a theme with a ``workspace``; every other theme
+    # keeps the default and never reads it.
+    workspace_profile: WorkspaceProfile = field(default=DEFAULT_WORKSPACE)
+    # The model name this theme's events and spans report while the global
+    # Demo model-name emission override (Settings, backend/model_emitter.py)
+    # is off (since 4.34.0): one of the override's own
+    # ``MODEL_CHOICES`` that the executive price table prices by prefix, and
+    # the provider that serves it. The app still calls the configured model.
+    # Empty (the default) keeps the theme's events and spans exactly as they
+    # were; the global override, when on, wins for every theme.
+    emit_model: str = ""
+    emit_provider: str = ""
+
+    @property
+    def workspace_dir(self) -> Optional[Path]:
+        """The client pack directory of :attr:`workspace`, or None for a theme
+        without one. Not checked for existence here: the loader reports a
+        missing pack (and fails closed)."""
+        if not self.workspace:
+            return None
+        return Path(BASE_DIR) / "backend" / "data" / self.workspace
 
     @property
     def picker_title(self) -> str:

@@ -12,7 +12,8 @@ import time
 from typing import Any, Dict
 
 from backend.agents.nodes.shared import clarifying_service, escalation_rules
-from backend.agents.state import governance_identity_overrides, identity_turn_fields
+from backend.agents.nodes.client_workspace import citations, workspace_governance_fields
+from backend.agents.state import control_turn_fields, governance_identity_overrides, identity_turn_fields
 from backend.agents.token_usage import governance_usage_data
 from backend.config import settings
 from backend.logging.governance_logger import governance_logger
@@ -116,6 +117,11 @@ def governance_node(state: Dict[str, Any]) -> Dict[str, Any]:
             guardrail_triggered=should_escalate or bool(matched_controls) or bool(nemo_rails),
             guardrail_ids=guardrail_ids or None,
             agent_control_verdicts=control_records,
+            # The same outcome as flat scalars (control_decision_pre / _post,
+            # controls_matched, steer_outcome; turn_outcome is derived where the
+            # event is built), so a search or a trace filter needs no array
+            # walk. No key at all when neither Control stage ran.
+            **control_turn_fields(state),
             pii_detected=pii_detected,
             pii_types=pii_types if pii_detected else None,
             toxic_detected=toxic_detected,
@@ -146,6 +152,10 @@ def governance_node(state: Dict[str, Any]) -> Dict[str, Any]:
             # shared chain ran on an explicit ask; the Agent Observability path
             # rebuilds it as a retriever span. None (dropped) on an ordinary turn.
             internal_docs=internal_docs.governance_record(state.get("internal_docs")),
+            # A client-workspace turn's SharePoint calls (since 4.34.0); the
+            # Agent Observability path rebuilds one span per call. Absent on
+            # every other turn.
+            **workspace_governance_fields(state),
             # The document attached to the turn (docs/attachments.md): what the
             # shared attachment_intake node read -- metadata only, never the text
             # or the bytes; input_messages already carries the composed text. The
@@ -198,4 +208,11 @@ def governance_node(state: Dict[str, Any]) -> Dict[str, Any]:
     if scheduling:
         result["scheduling"] = scheduling
         result["metadata"]["scheduling"] = scheduling
+    # A client-workspace turn (since 4.34.0, docs/client-value-workspace.md):
+    # the files the answer was grounded on, for the API's ``citations`` and the
+    # chat page's chips; persisted with the message so a reloaded session
+    # shows them again. Absent on every other theme (no client_workspace).
+    if isinstance(state.get("client_workspace"), dict):
+        result["citations"] = citations(state["client_workspace"])
+        result["metadata"]["citations"] = result["citations"]
     return {"terminal": True, "result": result}

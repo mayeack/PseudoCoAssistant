@@ -277,7 +277,8 @@ _inj_src = inspect.getsource(_inj.injection_node)
 # rewrite); injection_node runs it on the text it delivers.
 _flags_src = inspect.getsource(_inj.delivered_flags)
 check("F13: injection_node records hallucination presence from the delivered text",
-      "delivered_flags(final_message, theme, requested)" in _inj_src
+      # 4.33.0: the turn's state rides along for a client-workspace theme's detectors.
+      "delivered_flags(final_message, theme, requested, state)" in _inj_src
       and "_hallucination_content_present(final_message)" in _flags_src
       and 'flags["hallucination_detected"] = present' in _flags_src)
 check("F13: hallucination_detected declared on the graph state",

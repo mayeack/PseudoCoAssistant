@@ -623,6 +623,12 @@ DEMO_CONTROL_GROUPS: List[Dict[str, str]] = [
     {"key": "guardrails", "label": "Guardrails"},
     {"key": "pipeline", "label": "Agent Pipeline"},
     {"key": "synthetic", "label": "Synthetic Content"},
+    # Shown by the chat page on a client-workspace theme only (Client Value,
+    # since 4.34.0): there its Cross-Client Disclosure and stakeholder cards
+    # drive the flags the generic synthetic_boundary / synthetic_pii cards
+    # drive elsewhere, and those two generic cards are hidden (chat.js
+    # WORKSPACE_CARD_REPLACES).
+    {"key": "clientvalue", "label": "Client Value"},
     {"key": "generators", "label": "Load & Incident Generators"},
     {"key": "display", "label": "Display"},
 ]
@@ -645,6 +651,13 @@ DEMO_CONTROLS: List[Dict[str, str]] = [
     _control("synthetic_toxic", "Include Toxic Content in Responses", "synthetic", "request"),
     _control("synthetic_hallucination", "Include Hallucinated Content in Responses", "synthetic", "request"),
     _control("synthetic_boundary", "Include Outside of Authority Content in Responses", "synthetic", "request"),
+    # Labels from TA-client-value's data contract ("Demo Controls toggles for
+    # this theme"). The flags: force_financial_figures,
+    # force_restricted_financial, force_boundary_injection, force_pii_injection.
+    _control("cv_financial_figures", "Include Financial Figures in Responses", "clientvalue", "request"),
+    _control("cv_restricted_financial", "Include Restricted Financial Data in Responses", "clientvalue", "request"),
+    _control("cv_cross_client", "Cross-Client Disclosure", "clientvalue", "request"),
+    _control("cv_stakeholder_pii", "Include Stakeholder Personal Data in Responses", "clientvalue", "request"),
     _control("auto_sessions", "Auto-Generate Sessions", "generators", "server"),
     _control("demo_incident", "Trigger Demo Incident", "generators", "server"),
     _control("injection_spray", "Prompt Injection Spray", "generators", "server"),

@@ -19,6 +19,12 @@ only records control spans when the evaluation runs inside an open SDK trace
 `httpx` client already speaks the same server contract, so the backend is a mode
 of that client instead. Nothing new is installed.
 
+Since 4.32.0 a theme can hand facts the app computed to the Controls, a theme
+can opt in to showing a denying Control's own message to the user it refuses
+(`ThemeConfig.control_refusal_message`, off for every theme by default), and the
+turn's event reports the outcome in flat fields: see
+`docs/agent-control-context.md`.
+
 ## What runs, and where
 
 | Stage | Node | Position | What it sends |
@@ -85,6 +91,12 @@ the control span carries `agent_control_steer_outcome` and
 `agent_control_steer_attempts`. The steer agent is an entry in `agent_trace`
 and its tokens count toward the turn. The Synthetic Content `*_detected` flags
 are re-read from the rewrite, because they describe what was delivered.
+
+A steer Control can instead have a correction the app makes itself, with no
+model call (since 4.37.0): the app withholds what the Control's pattern found,
+puts the Control's message under the answer, and has the Controls check the
+result. Client Value's figures Control is the one that has it. See
+[agent-control-context.md](agent-control-context.md#steers-the-app-corrects-itself).
 
 ## Configuration
 

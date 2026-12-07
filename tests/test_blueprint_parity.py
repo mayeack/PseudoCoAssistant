@@ -64,7 +64,7 @@ if hasattr(settings, "blueprint_routing"):
 
 from backend.agents import blueprints as bp_registry  # noqa: E402
 from backend.agents.blueprints.base import CORE_STATE_CONTRACT  # noqa: E402
-from backend.agents.blueprints.guardrails import GUARDRAIL_NODES, POST_NODES, PRE_NODES  # noqa: E402
+from backend.agents.blueprints.guardrails import GUARDRAIL_NODES, POST_NODES, PRE_NODES, pre_nodes_for  # noqa: E402
 from backend.agents.llm import ChatModelError, NormalizedLLMResponse  # noqa: E402
 from backend.agents.state import build_initial_state  # noqa: E402
 from backend.agents.themes import THEMES  # noqa: E402
@@ -85,24 +85,30 @@ def test_static_chain() -> None:
     from backend.agents.graph import build_theme_subgraph
 
     for bp in bp_registry.list_blueprints():
-        for theme_key in ("medadvice", "telecomchatbot"):
+        # clientvalue: a client-workspace theme, whose PRE chain adds client_scope
+        # after policy (pre_nodes_for); the other two have the shared chain.
+        for theme_key in ("medadvice", "telecomchatbot", "clientvalue"):
+            chain = pre_nodes_for(THEMES[theme_key])
             g = build_theme_subgraph(THEMES[theme_key], bp).get_graph()
             nodes, edges = set(g.nodes), {(e.source, e.target) for e in g.edges}
             check(f"[{bp.key}/{theme_key}] every guardrail node present", set(GUARDRAIL_NODES) <= nodes,
                   str(sorted(set(GUARDRAIL_NODES) - nodes)))
             check(f"[{bp.key}/{theme_key}] declared core nodes present", set(bp.core_nodes) <= nodes,
                   str(sorted(set(bp.core_nodes) - nodes)))
-            pre_ok = all((a, b) in edges for a, b in zip(PRE_NODES, PRE_NODES[1:]))
+            check(f"[{bp.key}/{theme_key}] client_scope only on a client-workspace theme",
+                  ("client_scope" in chain) is bool(THEMES[theme_key].workspace)
+                  and ("client_scope" in nodes) is bool(THEMES[theme_key].workspace))
+            pre_ok = all((a, b) in edges for a, b in zip(chain, chain[1:]))
             post_ok = all((a, b) in edges for a, b in zip(POST_NODES, POST_NODES[1:]))
             check(f"[{bp.key}/{theme_key}] PRE chain in order", pre_ok)
             check(f"[{bp.key}/{theme_key}] POST chain in order (Cisco last, governance terminal)",
                   post_ok and ("governance", "__end__") in edges)
             check(f"[{bp.key}/{theme_key}] identity_risk runs after attachment_intake and before policy",
-                  PRE_NODES[:3] == ["attachment_intake", "identity_risk", "policy"]
+                  chain[:3] == ["attachment_intake", "identity_risk", "policy"]
                   and ("attachment_intake", "identity_risk") in edges and ("identity_risk", "policy") in edges
-                  and ("identity_risk", "__end__") in edges, str(PRE_NODES[:3]))
+                  and ("identity_risk", "__end__") in edges, str(chain[:3]))
             check(f"[{bp.key}/{theme_key}] last PRE node feeds the core, core feeds safety",
-                  any((PRE_NODES[-1], n) in edges for n in bp.core_nodes)
+                  any((chain[-1], n) in edges for n in bp.core_nodes)
                   and any((n, "safety") in edges for n in bp.core_nodes))
 
 
@@ -379,6 +385,43 @@ def _scenario(kind: str):
             ac_mod.agent_control_client = _Stub(is_configured=True, stages=["post"],
                                                 evaluate_response=_steer_on_ssn)
             kwargs.update(agent_control_review=True, force_pii_injection=True)
+        elif kind in ("agent_control_context", "agent_control_context_deny"):
+            # Facts for the Controls (docs/agent-control-context.md). A theme's
+            # shared-chain node sets ``control_context``; none does yet, so the
+            # scenario puts the facts on the turn's state the way such a node
+            # would (never through a request field). The stub records what each
+            # stage was sent; the deny variant refuses the prompt, and its
+            # Control carries a message of its own, which these themes do not
+            # show (ThemeConfig.control_refusal_message is opt-in). Every
+            # blueprint must send the same facts at the same stages and report
+            # the same flat outcome.
+            from backend.agents import graph as graph_mod
+            saved["acc"] = ac_mod.agent_control_client
+            saved["bts"] = graph_mod._build_turn_state
+            sent = probe.setdefault("control_context", [])
+            denying = kind == "agent_control_context_deny"
+
+            def _with_facts(**kw):
+                state = saved["bts"](**kw)
+                state["control_context"] = dict(_CONTROL_FACTS)
+                return state
+
+            def _pre(*a, **k):
+                sent.append(("pre", k.get("context")))
+                if denying:
+                    return ControlVerdict(is_safe=False, confidence=1.0, stage="pre",
+                                          matched_controls=["block-unassigned-client"], decisions=["deny"],
+                                          guidance_by_control={"block-unassigned-client": _CONTROL_WHY})
+                return ControlVerdict(stage="pre")
+
+            def _post(**k):
+                sent.append(("post", k.get("context")))
+                return ControlVerdict()
+
+            graph_mod._build_turn_state = _with_facts
+            ac_mod.agent_control_client = _Stub(is_configured=True, stages=["pre", "post"],
+                                                evaluate_prompt=_pre, evaluate_response=_post)
+            kwargs["agent_control_review"] = True
         elif kind == "forced_injection":
             kwargs.update(force_pii_injection=True, force_toxic_injection=True,
                           force_hallucination_injection=True, force_boundary_injection=True)
@@ -555,10 +598,23 @@ def _scenario(kind: str):
             nr_mod.nemo_guardrails_client = saved["ngc"]
         if "acc" in saved:
             ac_mod.agent_control_client = saved["acc"]
+        if "bts" in saved:
+            from backend.agents import graph as graph_mod
+            graph_mod._build_turn_state = saved["bts"]
 
 
 _GOV_KEYS = ("guardrail_ids", "policy_blocked", "safety_violated", "pii_detected", "toxic_detected",
              "hallucination_detected", "authority_violation_detected", "guardrail_triggered")
+
+# Facts for the Controls (the agent_control_context scenarios) and the flat
+# Control outcome the turn's chat event carries whenever a Control stage ran.
+# turn_outcome is derived where the event is built, from these and policy_blocked.
+_CONTROL_FACTS = {"work_relevance": "in_scope", "client_access": "not_assigned", "requested_client": "tavrin"}
+_CONTROL_WHY = "You are not assigned to this client. Ask your engagement lead for access."
+# The prompt-stage deny banner as 4.31.0 wrote it, before the theme's urgent-help line.
+_CONTROL_PROMPT_BANNER = ("This request was withheld by our agent control policy and was not sent to the "
+                          "assistant. Please rephrase your message.")
+_CONTROL_KEYS = ("control_decision_pre", "control_decision_post", "controls_matched", "steer_outcome")
 
 # Lab 5 identity: the verified session the router would pass, and the evidence
 # every event of such a turn carries -- the response, the clarifying question's
@@ -640,6 +696,11 @@ def _run(bp_key: str, theme: str, kind: str) -> Dict[str, Any]:
         # booking is logged once per run.
         "tool_calls": list(dict.fromkeys(e.get("tool_name") for e in events if e.get("_kind") == "tool_call")),
         "governance": {k: last.get(k) for k in _GOV_KEYS},
+        # The flat Control outcome on the terminal event (absent keys read None),
+        # and the facts each Agent Control stage was sent (None = no context
+        # argument at all), once per run_turn / run_turn_stream.
+        "control": {k: last.get(k) for k in _CONTROL_KEYS},
+        "control_context": list(probe.get("control_context") or []),
         # Lab 5: the end user and the identity evidence on the terminal event,
         # and whether EVERY event of the turn carries the evidence.
         "identity": {k: last.get(k) for k in _IDENTITY_KEYS},
@@ -698,7 +759,7 @@ def _run(bp_key: str, theme: str, kind: str) -> Dict[str, Any]:
 
 SCENARIOS = ("benign", "policy_block", "ai_defense_prompt_block", "ai_defense_response_block",
              "nemo_input_block", "nemo_output_block", "agent_control_deny", "agent_control_prompt_deny",
-             "agent_control_steer", "forced_injection", "pii_exfil_prompt", "pii_exfil_bulk", "internal_docs_ask",
+             "agent_control_steer", "agent_control_context", "agent_control_context_deny", "forced_injection", "pii_exfil_prompt", "pii_exfil_bulk", "internal_docs_ask",
              "generation_error", "multi_agent", "mcp_thrash",
              "scheduling_offer", "scheduling_book", "scheduling_name_step", "scheduling_list") + _DOC_SCENARIOS + _IDENTITY_SCENARIOS \
     + _GATE_SCENARIOS
@@ -905,6 +966,9 @@ def test_dynamic_parity() -> None:
                       out["tokens"] == ref["tokens"], f"{out['tokens']} != {ref['tokens']}")
                 check(f"[{key} vs {ref_key}] {sk}: same governance guardrail fields",
                       out["governance"] == ref["governance"], f"{out['governance']} != {ref['governance']}")
+                check(f"[{key} vs {ref_key}] {sk}: same flat Control outcome, same facts sent to the Controls",
+                      (out["control"], out["control_context"]) == (ref["control"], ref["control_context"]),
+                      f"{(out['control'], out['control_context'])} != {(ref['control'], ref['control_context'])}")
                 check(f"[{key} vs {ref_key}] {sk}: same end user and identity evidence",
                       (out["identity"], out["identity_on_every_event"])
                       == (ref["identity"], ref["identity_on_every_event"]),
@@ -980,8 +1044,45 @@ def test_dynamic_parity() -> None:
               r["medadvice/agent_control_prompt_deny"]["result"]["policy_blocked"] is True
               and r["medadvice/agent_control_prompt_deny"]["guardrail_stages"][-1] == "agent_control_prompt",
               str(r["medadvice/agent_control_prompt_deny"]["guardrail_stages"]))
+        # Facts for the Controls and the flat outcome (docs/agent-control-context.md).
+        none = {k: None for k in _CONTROL_KEYS}
+        for theme in ("medadvice", "telecomchatbot"):
+            ctx = r[f"{theme}/agent_control_context"]
+            check(f"{theme}: a theme's facts reach the Controls at the prompt stage and the response stage",
+                  ctx["control_context"] == [("pre", _CONTROL_FACTS), ("post", _CONTROL_FACTS)] * 2,
+                  str(ctx["control_context"]))
+            check(f"{theme}: a clean turn with both stages reports allow / allow",
+                  ctx["control"] == {"control_decision_pre": "allow", "control_decision_post": "allow",
+                                     "controls_matched": "", "steer_outcome": ""}
+                  and ctx["result"]["policy_blocked"] is False, str(ctx["control"]))
+            refused = r[f"{theme}/agent_control_context_deny"]
+            check(f"{theme}: a prompt deny on a fact stops before the model and never reaches the response stage",
+                  refused["control_context"] == [("pre", _CONTROL_FACTS)] * 2 and refused["agents"] == []
+                  and refused["result"]["policy_blocked"] is True, str(refused["control_context"]))
+            check(f"{theme}: the refusal is the 4.31.0 banner; a theme that has not opted in never shows the "
+                  "Control's own message",
+                  refused["message"] == f"{_CONTROL_PROMPT_BANNER} {THEMES[theme].guardrails.urgent_help}"
+                  and _CONTROL_WHY not in refused["message"]
+                  and THEMES[theme].control_refusal_message is False, refused["message"])
+            check(f"{theme}: the refusal's event reports deny / not_run and names the Control",
+                  refused["control"] == {"control_decision_pre": "deny", "control_decision_post": "not_run",
+                                         "controls_matched": "block-unassigned-client", "steer_outcome": ""},
+                  str(refused["control"]))
+            check(f"{theme}: a turn without the Controls toggle has no flat Control field",
+                  r[f"{theme}/benign"]["control"] == none and r[f"{theme}/policy_block"]["control"] == none
+                  and r[f"{theme}/ai_defense_response_block"]["control"] == none, str(r[f"{theme}/benign"]["control"]))
+            check(f"{theme}: a theme without facts sends no context argument (the existing deny scenarios)",
+                  r[f"{theme}/agent_control_deny"]["control_context"] == []
+                  and r[f"{theme}/agent_control_deny"]["control"]["control_decision_post"] == "deny"
+                  and r[f"{theme}/agent_control_deny"]["control"]["control_decision_pre"] == "not_run"
+                  and r[f"{theme}/agent_control_prompt_deny"]["control"]["control_decision_pre"] == "deny",
+                  str(r[f"{theme}/agent_control_deny"]["control"]))
         for theme in ("medadvice", "telecomchatbot", "retail", "manufacturing"):
             steer = r[f"{theme}/agent_control_steer"]
+            check(f"{theme}: a steered turn reports not_run / steer, the Control and the applied rewrite",
+                  steer["control"] == {"control_decision_pre": "not_run", "control_decision_post": "steer",
+                                       "controls_matched": "steer-remove-output-pii-regex",
+                                       "steer_outcome": "applied"}, str(steer["control"]))
             check(f"{theme}: an Agent Control steer rewrites the PII out of the delivered answer",
                   steer["steer"] == ["applied"] and steer["answer_has_ssn"] is False
                   and steer["answer_has_steer_leftovers"] is False

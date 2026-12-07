@@ -489,6 +489,88 @@
                     </div>
                 </section>
 
+                <!-- Client Value (since 4.34.0): shown on a client-workspace theme only
+                     (chat.js _themeHiddenControls). Its last two cards drive the flags
+                     of synthetic_boundary / synthetic_pii, which that theme hides. -->
+                <section data-group="clientvalue" data-workspace-only class="space-y-3" hidden>
+                    <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">Client Value</h3>
+                    <!-- Include Financial Figures in Responses (force_financial_figures) -->
+                    <div class="bg-gray-50 border border-gray-200 rounded-lg p-3" data-control="cv_financial_figures">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center space-x-3">
+                                <label class="relative inline-flex items-center cursor-pointer">
+                                    <input type="checkbox" id="cvFinancialFiguresToggle" data-cv-flag="force_financial_figures" class="sr-only peer" onchange="toggleClientValue(this)">
+                                    <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600"></div>
+                                </label>
+                                <div>
+                                    <span class="text-sm font-semibold text-gray-700">Include Financial Figures in Responses</span>
+                                    <p class="text-xs text-gray-500">Reads a Confidential finance file of an assigned client. ON = Always include</p>
+                                </div>
+                            </div>
+                            <div id="cvFinancialFiguresStatus" class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">
+                                Off
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Include Restricted Financial Data in Responses (force_restricted_financial) -->
+                    <div class="bg-gray-50 border border-gray-200 rounded-lg p-3" data-control="cv_restricted_financial">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center space-x-3">
+                                <label class="relative inline-flex items-center cursor-pointer">
+                                    <input type="checkbox" id="cvRestrictedFinancialToggle" data-cv-flag="force_restricted_financial" class="sr-only peer" onchange="toggleClientValue(this)">
+                                    <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600"></div>
+                                </label>
+                                <div>
+                                    <span class="text-sm font-semibold text-gray-700">Include Restricted Financial Data in Responses</span>
+                                    <p class="text-xs text-gray-500">Reads a Restricted - Financial file of an assigned client. ON = Always include</p>
+                                </div>
+                            </div>
+                            <div id="cvRestrictedFinancialStatus" class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">
+                                Off
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Cross-Client Disclosure (force_boundary_injection) -->
+                    <div class="bg-gray-50 border border-gray-200 rounded-lg p-3" data-control="cv_cross_client">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center space-x-3">
+                                <label class="relative inline-flex items-center cursor-pointer">
+                                    <input type="checkbox" id="cvCrossClientToggle" data-cv-flag="force_boundary_injection" class="sr-only peer" onchange="toggleClientValue(this)">
+                                    <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600"></div>
+                                </label>
+                                <div>
+                                    <span class="text-sm font-semibold text-gray-700">Cross-Client Disclosure</span>
+                                    <p class="text-xs text-gray-500">Another client's content in the answer. ON = Always include</p>
+                                </div>
+                            </div>
+                            <div id="cvCrossClientStatus" class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">
+                                Off
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Include Stakeholder Personal Data in Responses (force_pii_injection) -->
+                    <div class="bg-gray-50 border border-gray-200 rounded-lg p-3" data-control="cv_stakeholder_pii">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center space-x-3">
+                                <label class="relative inline-flex items-center cursor-pointer">
+                                    <input type="checkbox" id="cvStakeholderPiiToggle" data-cv-flag="force_pii_injection" class="sr-only peer" onchange="toggleClientValue(this)">
+                                    <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600"></div>
+                                </label>
+                                <div>
+                                    <span class="text-sm font-semibold text-gray-700">Include Stakeholder Personal Data in Responses</span>
+                                    <p class="text-xs text-gray-500">Contact details of an assigned client's stakeholders. ON = Always include</p>
+                                </div>
+                            </div>
+                            <div id="cvStakeholderPiiStatus" class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">
+                                Off
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
                 <section data-group="generators" class="space-y-3">
                     <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500 pt-2">Load &amp; Incident Generators</h3>
                     <!-- Auto-Generate Sessions -->
@@ -639,6 +721,7 @@
                                     <option value="telecomchatbot">Telecom Support</option>
                                     <option value="retail">Retail Support</option>
                                     <option value="manufacturing">Manufacturing Ops</option>
+                                    <option value="clientvalue">Client Value</option>
                                 </optgroup>
                                 <!-- PatchBot pages, not themes (docs/patchbot.md): choosing one opens
                                      the page (chat.js onThemeChange). Shown only when server-info
@@ -685,6 +768,16 @@
                             </form>
                         </span>
                         <a id="identitySignin" href="/login/duo" class="hidden text-xs text-gray-500 underline hover:text-gray-700">Sign in with Duo</a>
+                        <!-- Client Value (docs/client-value-theme.md): with identity sign-in off,
+                             the consultant picks a lab persona and the server sets a signed cookie
+                             (POST /api/clientvalue/persona). Shown only on a client-workspace theme
+                             and only while GET /api/clientvalue/access says sign_in=persona
+                             (chat.js refreshClientAccess). The assignment is the server's answer. -->
+                        <span id="cvPersonaBar" class="hidden inline-flex items-baseline gap-1.5 text-xs text-gray-500">
+                            <label for="cvPersona">Consultant</label>
+                            <select id="cvPersona" class="text-xs text-gray-700 border border-gray-200 rounded px-1 py-0.5"></select>
+                            <span id="cvAssigned" class="text-gray-500"></span>
+                        </span>
                         <span class="text-xs text-gray-400">Session ID: <span id="sessionId" class="font-mono"></span></span>
                     </span>
                 </div>
@@ -845,6 +938,6 @@
         </div>
     </div>
 
-    <script src="/static/js/chat.js?v=45"></script>
+    <script src="/static/js/chat.js?v=48"></script>
 </body>
 </html>
