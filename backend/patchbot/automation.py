@@ -53,6 +53,30 @@ ATTACKER_RETRY = "203.0.113.99"    # where the attacker moves once the perimeter
 ATTACKER_PROOF = "203.0.113.140"
 ATTACK_UA = "curl/7.68.0"
 EXPLOIT_CVE = "CVE-2021-41773"
+# The exploits this console can launch. Each is a deterministic web-event replay
+# keyed on a CVE in the estate catalog; the attack console launches one at a time.
+# Today there is a single module (Apache httpd path traversal); a new one is added
+# here with its own replay, and the Exploit dropdown and Exploitable marker follow.
+EXPLOITS: List[Dict[str, str]] = [
+    {"id": EXPLOIT_CVE, "cve": EXPLOIT_CVE,
+     "label": "Apache HTTP Server path traversal (CVE-2021-41773)"},
+]
+_EXPLOITS_BY_ID = {e["id"]: e for e in EXPLOITS}
+
+
+def exploits() -> List[Dict[str, str]]:
+    """The exploit modules the attack console offers, for the Exploit dropdown."""
+    return [dict(e) for e in EXPLOITS]
+
+
+def resolve_exploit(exploit_id: Optional[str]) -> str:
+    """The CVE an exploit id launches. None/empty means the default module."""
+    if not exploit_id:
+        return EXPLOIT_CVE
+    entry = _EXPLOITS_BY_ID.get(str(exploit_id))
+    if not entry:
+        raise AutomationError(400, f"No exploit module {exploit_id}.")
+    return entry["cve"]
 SYNC_EXECUTION = False             # tests run an approved change inline
 PREWARM_ENABLED = True             # tests turn the background toolchain scan off
 # A forwarder that lost events since the last full read forces a new one (LOG-09), at most this often.
@@ -729,8 +753,11 @@ def _attack_script(target: str, vulnerable: bool) -> List[Dict[str, Any]]:
             req("GET", "/cgi-bin/", 403, 199, "Forbidden")] + traversal
 
 
-def attack(target: str = "web-prod-01") -> Dict[str, Any]:
+def attack(target: str = "web-prod-01", exploit: Optional[str] = None) -> Dict[str, Any]:
     """Replay a CVE-2021-41773 exploitation against ``target`` as web events in Splunk.
+
+    ``exploit`` names the module to launch (``None`` = the default); today the console
+    carries one, the Apache httpd path traversal.
 
     The perimeter firewall's blocks apply first: the first connection from a blocked address is
     dropped (a firewall event; the server never sees it) and the attacker retries the whole script
@@ -738,13 +765,14 @@ def attack(target: str = "web-prod-01") -> Dict[str, Any]:
     proof requests from ``ATTACKER_PROOF`` (it answers 403/400: Lab 6.2's proof, LOG-17); a
     vulnerable one gets nothing."""
     from backend.patchbot import perimeter
+    cve = resolve_exploit(exploit)
     name = owner()
     state = store.load_estate(name)
-    if target not in est.APPLIES.get(EXPLOIT_CVE, []) or not (state.get("hosts") or {}).get(target):
+    if target not in est.APPLIES.get(cve, []) or not (state.get("hosts") or {}).get(target):
         raise AutomationError(404, f"No web server {target} in this estate.")
     inventory = ensure_inventory()
     state = store.load_estate(name)
-    vulnerable = est.is_vulnerable(state, target, EXPLOIT_CVE)
+    vulnerable = est.is_vulnerable(state, target, cve)
     script = _attack_script(target, vulnerable)
     base = datetime.utcnow()
     dropped: List[Dict[str, Any]] = []
@@ -775,9 +803,9 @@ def attack(target: str = "web-prod-01") -> Dict[str, Any]:
     if src:
         lead += "the server answered the traversal requests" if vulnerable else "the server is patched"
     store.add_activity(name, "attack", lead, actor=src or ATTACKER, actor_type="attacker",
-                       data={"target": target, "cve": EXPLOIT_CVE, "vulnerable": vulnerable and bool(src),
+                       data={"target": target, "cve": cve, "vulnerable": vulnerable and bool(src),
                              "reached_server": bool(src), "attacker": src or ATTACKER})
-    return {"target": target, "attacker": src or ATTACKER, "cve": EXPLOIT_CVE, "vulnerable": vulnerable,
+    return {"target": target, "attacker": src or ATTACKER, "cve": cve, "vulnerable": vulnerable,
             "inventory": inventory, "dropped": dropped, "reached_server": bool(src), "requests": requests}
 
 

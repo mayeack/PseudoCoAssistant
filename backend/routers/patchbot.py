@@ -561,6 +561,7 @@ class ApplyChangeBody(BaseModel):
 
 class AttackBody(BaseModel):
     target: str = Field(default="web-prod-01", max_length=32)
+    exploit: Optional[str] = Field(default=None, max_length=32)
 
 
 class BlockBody(BaseModel):
@@ -672,6 +673,15 @@ async def attack_estate() -> Dict[str, Any]:
     return await run_in_threadpool(automation.estate_view)
 
 
+@attack_router.get("/exploits")
+async def attack_exploits() -> Dict[str, Any]:
+    """The exploit modules the console offers, for the Attack tab's Exploit dropdown."""
+    from backend.patchbot import automation
+    if not settings.patchbot_enabled:
+        raise HTTPException(status_code=404, detail="Not enabled.")
+    return {"exploits": automation.exploits(), "default": automation.EXPLOIT_CVE}
+
+
 def _attack_client(request: Request) -> Tuple[str, Optional[str]]:
     """(the browser's key, a new cookie value to set). The console sends X-Attack-Client;
     a client without it gets a pb_attack_client cookie on its first launch, which keys it
@@ -716,7 +726,7 @@ async def attack_exploit(body: AttackBody, request: Request) -> Any:
         return JSONResponse(status_code=429, headers={"Retry-After": str(wait)},
                             content={"detail": f"Slow down: launch again in {wait} s.", "retry_after": wait})
     try:
-        result = await run_in_threadpool(automation.attack, body.target)
+        result = await run_in_threadpool(automation.attack, body.target, body.exploit)
         response: Any = JSONResponse(result)
     except automation.AutomationError as exc:
         response = _automation_error(exc)
