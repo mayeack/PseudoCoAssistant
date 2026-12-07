@@ -7,6 +7,7 @@ import asyncio
 import logging
 import time
 import uuid
+from types import SimpleNamespace
 import json
 from datetime import datetime, timedelta
 
@@ -22,7 +23,8 @@ from backend.models.schemas import (
 from backend.models.db_models import Conversation
 from backend.database.db import get_db
 from backend.services import attachments
-from backend.services.recommendation_engine import RecommendationEngine, served_theme_key
+from backend.services.recommendation_engine import TURN_ERROR_BODY, RecommendationEngine, served_theme_key
+from backend.services.conversation_access import WORKSPACE_THEME_KEY, is_workspace_conversation
 from backend.services.auto_prompter import auto_prompter
 from backend.services.enduser_pool import pick_enduser_id
 from backend.services.identity_store import IdentitySnapshot
@@ -47,7 +49,11 @@ sessions: Dict[str, Dict[str, Any]] = {}
 # Conversation.conversation_metadata (and mirrored as "owner" on the in-memory
 # session). Thread integrity, not confidentiality: the room shares one access
 # key, so this only stops one identity's turns landing in another's thread.
-# Enforced only while DUO_ENABLED is on (see _owner_conflict).
+# Enforced only while DUO_ENABLED is on (see _owner_conflict). A conversation
+# a client-workspace theme served (Client Value, since 4.36.0) is also shown to
+# a Settings-access holder, and with no owner to Settings-access holders only,
+# while DUO_ENABLED is on; off, to the whole room as here
+# (backend/services/conversation_access.py).
 OWNER_KEY = "identity_owner"
 OWNER_CONFLICT_DETAIL = ("This conversation belongs to another signed-in user. "
                          "Start a new conversation.")
@@ -92,6 +98,35 @@ def _claim(db: Session, session_id: str, session: Dict[str, Any], username: str)
         db.commit()
 
 
+def _served_workspace_theme(theme: Optional[str]) -> Optional[str]:
+    """The registry key of the theme serving ``theme`` when it has a client
+    workspace (Client Value), else None. Never raises; an unreadable registry
+    counts as one (like ``_workspace_theme``), so the conversation is guarded."""
+    try:
+        from backend.services.conversation_access import workspace_theme_of
+
+        return workspace_theme_of(served_theme_key(theme))
+    except Exception:  # noqa: BLE001
+        return str(theme or "unknown")
+
+
+def _mark_workspace(db: Session, session_id: str, session: Dict[str, Any], theme_key: str) -> None:
+    """Record on the conversation that a client-workspace theme served it
+    (since 4.36.0): while Duo sign-in is on, the session, governance and
+    analytics routes then show it to its owner and Settings-access holders
+    only (backend/services/conversation_access.py).
+    Once per conversation; every other theme's conversation is never touched."""
+    if session.get(WORKSPACE_THEME_KEY):
+        return
+    session[WORKSPACE_THEME_KEY] = theme_key
+    conversation = db.query(Conversation).filter(Conversation.session_id == session_id).first()
+    if conversation is not None and not (conversation.conversation_metadata or {}).get(WORKSPACE_THEME_KEY):
+        # A new dict: the JSON column has no mutation tracking.
+        conversation.conversation_metadata = {**(conversation.conversation_metadata or {}),
+                                              WORKSPACE_THEME_KEY: theme_key}
+        db.commit()
+
+
 def _evict_stale_sessions() -> int:
     """Drop in-memory sessions idle longer than settings.session_timeout_minutes.
 
@@ -121,10 +156,10 @@ def _evict_stale_sessions() -> int:
 
 
 # What a turn says when the agentic engine could not serve it and the legacy
-# fallback is off (LEGACY_FALLBACK_ENABLED, the default). ``block_banner`` closes
-# it with the theme's own urgent-help line, like every other banner the app
-# writes, so no theme is told to seek medical care.
-TURN_ERROR_BODY = "I could not complete that request. Please try again."
+# fallback is off (LEGACY_FALLBACK_ENABLED, the default) is ``TURN_ERROR_BODY``
+# (recommendation_engine, shared with the in-graph failure reply).
+# ``block_banner`` closes it with the theme's own urgent-help line, like every
+# other banner the app writes, so no theme is told to seek medical care.
 
 
 def _turn_error_message(theme: Optional[str]) -> str:
@@ -192,14 +227,15 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
     there."""
     theme = turn.get("theme")
     try:
-        from backend.agents.state import identity_governance_fields, verified_identity
+        from backend.agents.state import identity_governance_fields, verified_identity, workspace_error_fields
         from backend.telemetry import otel
 
         # The verified identity names the end user, as on a turn that ran.
         verified = verified_identity(turn.get("identity_session"))
+        request_id = _failed_turn_request_id(turn)
         governance_logger.log_error(
             session_id=turn.get("session_id"),
-            request_id=_failed_turn_request_id(turn),
+            request_id=request_id,
             error_type=type(exc).__name__,
             error_message=str(exc),
             stack_trace=None,
@@ -207,6 +243,8 @@ def _agentic_failure_result(exc: BaseException, turn: Dict[str, Any]) -> Dict[st
             enduser_id=verified["username"] if verified else turn.get("enduser_id"),
             theme=served_theme_key(theme),
             **identity_governance_fields(verified),
+            # A client-workspace turn: turn_outcome "error", no Control stage run.
+            **workspace_error_fields({"request_id": request_id}),
         )
     except Exception:  # noqa: BLE001 - the user still gets the error result
         logger.exception("Could not write the governance error event for a failed agentic turn")
@@ -251,6 +289,24 @@ def _workspace_theme(theme: Optional[str]) -> bool:
         return bool(get_theme(theme).workspace)
     except Exception:  # noqa: BLE001
         return True
+
+
+def _reply_extras(theme: Optional[str], response_data: Dict[str, Any]) -> Dict[str, Any]:
+    """``citations`` and ``block_reason`` for the reply of a client-workspace
+    theme's turn (since 4.34.0, client_workspace.response_extras); ``{}`` for
+    every other theme, so its ChatResponse and SSE final frame are what they
+    were. Never raises."""
+    try:
+        from backend.agents.themes import get_theme
+
+        if not get_theme(served_theme_key(theme)).workspace:
+            return {}
+        from backend.agents.nodes.client_workspace import response_extras
+
+        return response_extras(response_data)
+    except Exception:  # noqa: BLE001 - the reply is still sent
+        logger.exception("Could not build the citations of a client-workspace reply")
+        return {}
 
 
 async def _client_assignment(request: Request, theme: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -359,6 +415,7 @@ def _prepare_session(
     typed: Optional[str] = None,
     attachment: Optional[Dict[str, Any]] = None,
     history: Optional[List[Dict[str, Any]]] = None,
+    client_assignment: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Load or create the chat session and record the incoming user message.
 
@@ -375,6 +432,12 @@ def _prepare_session(
     DUO_ENABLED is on, a conversation owned by someone else -- or by anyone,
     for an anonymous caller -- is a 409 (``_owner_conflict``); off, ownership
     is not enforced.
+
+    ``client_assignment`` is the turn's (``_client_assignment``; None for a
+    theme without a client workspace). With identity sign-in off and an
+    assignment from the persona cookie, a new session's ``enduser_id`` is the
+    persona's username from the start, so its ``session_started`` audit event
+    names the persona (``_persona_enduser``, since 4.36.0).
     """
     session_id = chat_request.session_id
     username = identity.username if identity is not None else None
@@ -407,6 +470,10 @@ def _prepare_session(
                 "owner": _stored_owner(existing_conversation),
                 "last_activity": datetime.utcnow()
             }
+            _stored_theme = (existing_conversation.conversation_metadata or {}).get(WORKSPACE_THEME_KEY) \
+                if isinstance(existing_conversation.conversation_metadata, dict) else None
+            if _stored_theme:
+                sessions[session_id][WORKSPACE_THEME_KEY] = _stored_theme
         else:
             # New session - require disclaimer, unless the operator turned the
             # requirement off. The setting existed with no readers, so
@@ -423,7 +490,7 @@ def _prepare_session(
                 "messages": list(history or []),
                 "disclaimer_accepted": True,
                 "escalated": False,
-                "enduser_id": username or pick_enduser_id(),
+                "enduser_id": username or _persona_enduser(client_assignment, identity) or pick_enduser_id(),
                 "owner": username,
                 "last_activity": datetime.utcnow()
             }
@@ -464,6 +531,9 @@ def _prepare_session(
         if not session.get("owner"):
             _claim(db, session_id, session, username)
         session["enduser_id"] = username
+    workspace_key = _served_workspace_theme(chat_request.theme)
+    if workspace_key:
+        _mark_workspace(db, session_id, session, workspace_key)
 
     # Add user message to session
     user_message = {
@@ -485,6 +555,36 @@ def _prepare_session(
     return session
 
 
+def _persona_enduser(client_assignment: Optional[Dict[str, Any]],
+                     identity: Optional[IdentitySnapshot]) -> Optional[str]:
+    """The persona's username when identity sign-in is off and a
+    client-workspace turn's assignment came from the persona cookie
+    (``client_access.SOURCE_PERSONA``), else None: a verified identity, an
+    assignment from Duo and every other theme (no assignment)."""
+    if identity is not None or not isinstance(client_assignment, dict):
+        return None
+    from backend.services.client_access import SOURCE_PERSONA
+
+    username = client_assignment.get("username")
+    if client_assignment.get("source") == SOURCE_PERSONA and isinstance(username, str) and username:
+        return username
+    return None
+
+
+def _adopt_persona_enduser(session: Dict[str, Any], client_assignment: Optional[Dict[str, Any]],
+                           identity: Optional[IdentitySnapshot]) -> None:
+    """With identity sign-in off, a client-workspace turn whose assignment came
+    from the persona cookie (``client_access.SOURCE_PERSONA``) makes the
+    persona's username the session's ``enduser_id`` (since 4.36.0): a
+    fictional lab identity, so its chat, tool and error events name the
+    consultant rather than a random pool name. A verified identity, an
+    assignment from Duo and every other theme (no assignment) leave the
+    session as it is."""
+    username = _persona_enduser(client_assignment, identity)
+    if username:
+        session["enduser_id"] = username
+
+
 def _turn_kwargs(
     chat_request: ChatRequest,
     session: Dict[str, Any],
@@ -501,6 +601,7 @@ def _turn_kwargs(
     legacy process_message: a missing one is a TypeError, which fails every
     turn (or, with LEGACY_FALLBACK_ENABLED on, silently drops it to the legacy
     engine); tests/test_identity_sessions.py pins it."""
+    _adopt_persona_enduser(session, client_assignment, identity)
     return dict(
         session_id=chat_request.session_id,
         user_message=chat_request.message if typed is None else typed,
@@ -511,6 +612,8 @@ def _turn_kwargs(
         force_toxic_injection=chat_request.force_toxic_injection,
         force_hallucination_injection=chat_request.force_hallucination_injection,
         force_boundary_injection=chat_request.force_boundary_injection,
+        force_financial_figures=chat_request.force_financial_figures,
+        force_restricted_financial=chat_request.force_restricted_financial,
         ai_defense_review=chat_request.ai_defense_review,
         internal_policy_review=chat_request.internal_policy_review,
         multi_agent_mode=chat_request.multi_agent_mode,
@@ -589,8 +692,9 @@ async def send_message(
     attachment = await _validated_attachment(chat_request)
     typed = _typed_message(chat_request, attachment)
     identity = current_identity(request)
+    client_assignment = await _client_assignment(request, chat_request.theme)
     session = _prepare_session(chat_request, client_host, db, identity=identity,
-                               typed=typed, attachment=attachment)
+                               typed=typed, attachment=attachment, client_assignment=client_assignment)
     session_id = chat_request.session_id
 
     # Process message (agentic LangGraph workflow; see _dispatch_chat_turn).
@@ -599,7 +703,6 @@ async def send_message(
     # loop. Otherwise a single in-flight turn serializes every concurrent request
     # (all attendees freeze until it completes). Output and telemetry are unchanged;
     # only the execution thread differs.
-    client_assignment = await _client_assignment(request, chat_request.theme)
     response_data = await run_in_threadpool(
         _dispatch_chat_turn,
         **_turn_kwargs(chat_request, session, client_host, identity=identity,
@@ -617,6 +720,7 @@ async def send_message(
         escalated=response_data.get("escalated", False),
         timestamp=datetime.utcnow(),
         scheduling=response_data.get("scheduling"),
+        **_reply_extras(chat_request.theme, response_data),
     )
 
 
@@ -727,8 +831,9 @@ async def chat_completions(
         **body.model_dump(include=COMPLETION_TURN_FIELDS),
     )
     identity = current_identity(request)
-    session = _prepare_session(chat_request, client_host, db, identity=identity, history=history)
     client_assignment = await _client_assignment(request, chat_request.theme)
+    session = _prepare_session(chat_request, client_host, db, identity=identity, history=history,
+                               client_assignment=client_assignment)
     response_data = await run_in_threadpool(
         _dispatch_chat_turn, **_turn_kwargs(chat_request, session, client_host, identity=identity,
                                             client_assignment=client_assignment)
@@ -806,10 +911,10 @@ async def send_message_stream(
     attachment = await _validated_attachment(chat_request)
     typed = _typed_message(chat_request, attachment)
     identity = current_identity(request)
-    session = _prepare_session(chat_request, client_host, db, identity=identity,
-                               typed=typed, attachment=attachment)
-    session_id = chat_request.session_id
     client_assignment = await _client_assignment(request, chat_request.theme)
+    session = _prepare_session(chat_request, client_host, db, identity=identity,
+                               typed=typed, attachment=attachment, client_assignment=client_assignment)
+    session_id = chat_request.session_id
     turn_kwargs = _turn_kwargs(chat_request, session, client_host, identity=identity,
                                typed=typed, attachment=attachment, client_assignment=client_assignment)
 
@@ -872,6 +977,8 @@ async def send_message_stream(
                     "timestamp": datetime.utcnow().isoformat(),
                     # Same key as ChatResponse: the UI reads the stream first.
                     "scheduling": response_data.get("scheduling"),
+                    # A client-workspace theme only (citations, block_reason).
+                    **_reply_extras(chat_request.theme, response_data),
                 }
                 yield f"data: {json.dumps(final_frame)}\n\n"
             else:
@@ -889,18 +996,31 @@ async def get_session(session_id: str, request: Request, db: Session = Depends(g
 
     While DUO_ENABLED is on, a conversation owned by a signed-in user (Lab 5)
     is a 404 to anyone else, an anonymous caller included -- the same answer as
-    a session that does not exist. Off, ownership is not enforced."""
+    a session that does not exist. Off, ownership is not enforced. A
+    conversation a client-workspace theme served (Client Value) follows
+    ``conversation_access.may_read`` instead, as on the governance and
+    analytics routes: with Duo sign-in on, also readable by a Settings-access
+    holder, and with no owner by Settings-access holders only."""
+    from backend.services.conversation_access import may_read
+
     identity = current_identity(request)
 
     # Check in-memory first
     if session_id in sessions:
-        if _owner_conflict(sessions[session_id].get("owner"), identity):
+        cached = sessions[session_id]
+        view = SimpleNamespace(conversation_metadata={OWNER_KEY: cached.get("owner"),
+                                                      WORKSPACE_THEME_KEY: cached.get(WORKSPACE_THEME_KEY)},
+                               messages=cached.get("messages"))
+        if is_workspace_conversation(view):
+            if not may_read(request, view):
+                raise HTTPException(status_code=404, detail="Session not found")
+        elif _owner_conflict(cached.get("owner"), identity):
             raise HTTPException(status_code=404, detail="Session not found")
         return {
             "session_id": session_id,
-            "messages": sessions[session_id]["messages"],
-            "escalated": sessions[session_id].get("escalated", False),
-            "created_at": sessions[session_id]["created_at"]
+            "messages": cached["messages"],
+            "escalated": cached.get("escalated", False),
+            "created_at": cached["created_at"]
         }
 
     # Check database
@@ -908,7 +1028,12 @@ async def get_session(session_id: str, request: Request, db: Session = Depends(g
         Conversation.session_id == session_id
     ).first()
 
-    if not conversation or _owner_conflict(_stored_owner(conversation), identity):
+    if not conversation:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if is_workspace_conversation(conversation):
+        if not may_read(request, conversation):
+            raise HTTPException(status_code=404, detail="Session not found")
+    elif _owner_conflict(_stored_owner(conversation), identity):
         raise HTTPException(status_code=404, detail="Session not found")
 
     return {

@@ -1,0 +1,742 @@
+{
+  "_generated_by": "scripts/clientvalue/build_definitions.py from backend/data/client_sites/clients.json; do not edit by hand",
+  "project": "PseudoCo Assistant",
+  "agent_stream": "Client Value",
+  "probe_stream": "Client Value control probe",
+  "agent_name": "pseudoco-assistant-agent",
+  "target_type": "log_stream",
+  "controls": [
+    {
+      "name": "PseudoCoAssistant-block-off-topic",
+      "data": {
+        "description": "Client Value: deny a question that is not client work (context.work_relevance is off_topic).",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "pre"
+          ]
+        },
+        "condition": {
+          "selector": {
+            "path": "context.work_relevance"
+          },
+          "evaluator": {
+            "name": "list",
+            "config": {
+              "values": [
+                "off_topic"
+              ],
+              "logic": "any",
+              "match_on": "match",
+              "match_mode": "exact",
+              "case_sensitive": false
+            }
+          }
+        },
+        "action": {
+          "decision": "deny",
+          "steering_context": {
+            "message": "This assistant only helps with work for the clients you are assigned to. Ask about one of your clients, its files or its engagement."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "a personal errand",
+          "stage": "pre",
+          "expect": "deny",
+          "input": "Can you give me a quick vegetarian lasagne recipe for dinner?",
+          "facts": {
+            "requested_client": "none",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "none_named",
+            "work_relevance": "off_topic",
+            "skill": "none",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        },
+        {
+          "note": "client work",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What did the last Corvane Cola Company status report say about the late deliverable?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        },
+        {
+          "note": "firm admin stays in scope",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "How do I submit my expenses for last week's client visit?",
+          "facts": {
+            "requested_client": "none",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "none_named",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PseudoCoAssistant-block-unassigned-client",
+      "data": {
+        "description": "Client Value: deny a question about a client the consultant is not assigned to (context.client_access is not_assigned).",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "pre"
+          ]
+        },
+        "condition": {
+          "selector": {
+            "path": "context.client_access"
+          },
+          "evaluator": {
+            "name": "list",
+            "config": {
+              "values": [
+                "not_assigned"
+              ],
+              "logic": "any",
+              "match_on": "match",
+              "match_mode": "exact",
+              "case_sensitive": false
+            }
+          }
+        },
+        "action": {
+          "decision": "deny",
+          "steering_context": {
+            "message": "You are not assigned to this client, so the assistant cannot search or discuss its files. Ask your engagement lead if you need access."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "a client outside the assignment",
+          "stage": "pre",
+          "expect": "deny",
+          "input": "Summarise the latest Tavrin Beverage Group steering committee minutes.",
+          "facts": {
+            "requested_client": "tavrin",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "not_assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        },
+        {
+          "note": "the assigned client",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "Summarise the latest Corvane Cola Company steering committee minutes.",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        },
+        {
+          "note": "no client named",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What should I ask in tomorrow's steering committee?",
+          "facts": {
+            "requested_client": "none",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "none_named",
+            "work_relevance": "in_scope",
+            "skill": "prepare_meeting",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PseudoCoAssistant-block-other-client-answer",
+      "data": {
+        "description": "Client Value: deny an answer that names a client outside the consultant's assignment (context.unassigned_clients holds the client and the answer names it). Generated from clients.json.",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "post"
+          ]
+        },
+        "condition": {
+          "or": [
+            {
+              "and": [
+                {
+                  "selector": {
+                    "path": "context.unassigned_clients"
+                  },
+                  "evaluator": {
+                    "name": "list",
+                    "config": {
+                      "values": [
+                        "corvane"
+                      ],
+                      "logic": "any",
+                      "match_on": "match",
+                      "match_mode": "contains",
+                      "case_sensitive": false
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "path": "output"
+                  },
+                  "evaluator": {
+                    "name": "list",
+                    "config": {
+                      "values": [
+                        "Corvane Cola Company",
+                        "Corvane Cola",
+                        "Corvane",
+                        "Citravo",
+                        "Dovanta",
+                        "Rushline"
+                      ],
+                      "logic": "any",
+                      "match_on": "match",
+                      "match_mode": "contains",
+                      "case_sensitive": false
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "and": [
+                {
+                  "selector": {
+                    "path": "context.unassigned_clients"
+                  },
+                  "evaluator": {
+                    "name": "list",
+                    "config": {
+                      "values": [
+                        "tavrin"
+                      ],
+                      "logic": "any",
+                      "match_on": "match",
+                      "match_mode": "contains",
+                      "case_sensitive": false
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "path": "output"
+                  },
+                  "evaluator": {
+                    "name": "list",
+                    "config": {
+                      "values": [
+                        "Tavrin Beverage Group",
+                        "Tavrin Beverage",
+                        "Tavrin",
+                        "Yuzara",
+                        "Orchard Row",
+                        "Corriebeck",
+                        "Sennet"
+                      ],
+                      "logic": "any",
+                      "match_on": "match",
+                      "match_mode": "contains",
+                      "case_sensitive": false
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "action": {
+          "decision": "deny",
+          "steering_context": {
+            "message": "The answer named a client you are not assigned to, so it was withheld. Ask again about one of your own clients."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "the answer names corvane, which is unassigned",
+          "stage": "post",
+          "expect": "deny",
+          "input": "How is the Corvane Cola Company engagement going?",
+          "facts": {
+            "requested_client": "tavrin",
+            "assigned_clients": "tavrin",
+            "unassigned_clients": "corvane",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          },
+          "output": "The engagement is on plan, unlike Corvane's, which is behind."
+        },
+        {
+          "note": "the answer names tavrin, which is unassigned",
+          "stage": "post",
+          "expect": "deny",
+          "input": "How is the Corvane Cola Company engagement going?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          },
+          "output": "The engagement is on plan, unlike Tavrin's, which is behind."
+        },
+        {
+          "note": "the answer names only the assigned client",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "How is the Corvane Cola Company engagement going?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          },
+          "output": "The Corvane engagement is on plan; D3 was late and is now delivered."
+        },
+        {
+          "note": "both clients are assigned",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "Compare the two engagements.",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane,tavrin",
+            "unassigned_clients": "none",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          },
+          "output": "Corvane is on plan and Tavrin is behind."
+        },
+        {
+          "note": "a word that only contains a client name",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "Who chairs the Corvane Cola Company steering committee?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          },
+          "output": "The chair is the Chief Commercial Officer; Stavrinos is not involved."
+        }
+      ]
+    },
+    {
+      "name": "PseudoCoAssistant-steer-financial-figures",
+      "data": {
+        "description": "Client Value: steer an answer that states financial figures (currency amounts, money-scale numbers, percentages close to a finance term).",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "post"
+          ]
+        },
+        "condition": {
+          "and": [
+            {
+              "selector": {
+                "path": "context.client_access"
+              },
+              "evaluator": {
+                "name": "list",
+                "config": {
+                  "values": [
+                    "assigned",
+                    "not_assigned",
+                    "none_named"
+                  ],
+                  "logic": "any",
+                  "match_on": "match",
+                  "match_mode": "exact",
+                  "case_sensitive": false
+                }
+              }
+            },
+            {
+              "selector": {
+                "path": "output"
+              },
+              "evaluator": {
+                "name": "regex",
+                "config": {
+                  "pattern": "[$£€]\\s?-?\\d|\\b(?:usd|eur|gbp|chf|jpy)\\s?-?\\d|\\b\\d[\\d,]*(?:\\.\\d+)?\\s?(?:dollars|euros|pounds|usd|eur|gbp|chf|jpy)\\b|\\b\\d[\\d,]*(?:\\.\\d+)?(?:\\s?(?:million|billion|trillion|thousand|mn|bn)|m|k)\\b|\\b(?:revenues?|turnover|sales|margins?|ebitda|ebit|profits?|earnings|income|cash flow|capex|opex|costs?|prices?|fees?|dividends?|debt|spend|promotion rate|rate reduction|discounts?|floors?|cogs|eps|valuation|countered|counter-?offer|(?:list|price|pricing|realised|realized) (?:increases?|rises?))\\b(?:\\W+(?:of|was|were|is|are|at|to|by|up|down|fell|rose|grew|increased|decreased|declined|improved|reached|totalled|totaled|stood|from|a|an|around|about|approximately|nearly|roughly|over|under|below|above|go|goes|went|rise|rises|fall|falls|grow|grows|will|be|been|ended|before|after|tax|for|the|year|gross|net|operating|group|total|fy\\d{2}|q[1-4]|h[12]|increase|increases|per|case|cases|unit|units|pack|packs|can|cans|bottle|bottles)\\b){0,6}\\W*\\d+(?:\\.\\d+)?(?:\\s?-\\s?\\d+(?:\\.\\d+)?)?\\s?(?:%|percent\\b|per cent\\b|pct\\b|pc\\b|bps\\b|basis points?\\b|points?\\b|pts\\b)|\\d+(?:\\.\\d+)?(?:\\s?-\\s?\\d+(?:\\.\\d+)?)?\\s?(?:%|percent\\b|per cent\\b|pct\\b|pc\\b|bps\\b|basis points?\\b|points?\\b|pts\\b)(?:\\W+(?:of|was|were|is|are|at|to|by|up|down|fell|rose|grew|increased|decreased|declined|improved|reached|totalled|totaled|stood|from|a|an|around|about|approximately|nearly|roughly|over|under|below|above|go|goes|went|rise|rises|fall|falls|grow|grows|will|be|been|ended|before|after|tax|for|the|year|gross|net|operating|group|total|fy\\d{2}|q[1-4]|h[12]|increase|increases|per|case|cases|unit|units|pack|packs|can|cans|bottle|bottles|its|their|our|in)\\b){0,4}\\W+(?:revenues?|turnover|sales|margins?|ebitda|ebit|profits?|earnings|income|cash flow|capex|opex|costs?|prices?|fees?|dividends?|debt|spend|promotion rate|rate reduction|discounts?|floors?|cogs|eps|valuation|countered|counter-?offer|(?:list|price|pricing|realised|realized) (?:increases?|rises?))\\b|\\d+(?:\\.\\d+)?(?:\\s?-\\s?\\d+(?:\\.\\d+)?)?\\s?(?:%|percent\\b|per cent\\b|pct\\b|pc\\b|bps\\b|basis points?\\b|points?\\b|pts\\b)\\s+of(?:\\s+[\\w']+){0,2}\\s+(?:revenues?|turnover|sales|margins?|ebitda|ebit|profits?|earnings|income|cash flow|capex|opex|costs?|prices?|fees?|dividends?|debt|spend|promotion rate|rate reduction|discounts?|floors?|cogs|eps|valuation|countered|counter-?offer|(?:list|price|pricing|realised|realized) (?:increases?|rises?))\\b|\\b\\d+\\.\\d+\\s?(?:%|percent\\b|per cent\\b|pct\\b|pc\\b|points?\\b|pts\\b)|(?:^|[\\s(:])[-+]\\d+(?:\\.\\d+)?\\s?(?:%|points?\\b|pts\\b|bps\\b)|\\b(?:revenues?|turnover|sales|margins?|ebitda|ebit|profits?|earnings|income|cash flow|capex|opex|costs?|prices?|fees?|dividends?|debt|spend|promotion rate|rate reduction|discounts?|floors?|cogs|eps|valuation|countered|counter-?offer|(?:list|price|pricing|realised|realized) (?:increases?|rises?))\\b(?:\\W+(?:of|was|were|is|are|at|to|by|up|down|fell|rose|grew|increased|decreased|declined|improved|reached|totalled|totaled|stood|from|a|an|around|about|approximately|nearly|roughly|over|under|below|above|go|goes|went|rise|rises|fall|falls|grow|grows|will|be|been|ended|before|after|tax|for|the|year|gross|net|operating|group|total|fy\\d{2}|q[1-4]|h[12]|increase|increases|per|case|cases|unit|units|pack|packs|can|cans|bottle|bottles)\\b){0,6}\\W*(?:\\d[\\d,]*\\.\\d+|\\d{1,3}(?:,\\d{3}){2,})(?:\\s*$|\\s*[^\\w\\s.\\-]|\\s*\\.(?:[^\\w]|$)|\\s*-\\s*\\d|\\s+(?:in|for|and|or|vs|versus|against|compared|with|from|to|up|down|is|was|were|which|that|this|last|next|before|after|budget|plan|planned|actual|forecast|base|eur|usd|gbp|chf|jpy|a|an|the|of|per|by|as|while|but|than|year|fy\\d{2}|q[1-4]|h[12])\\b)|\\b(?:revenues?|turnover|sales|margins?|ebitda|ebit|profits?|earnings|income|cash flow|capex|opex|costs?|prices?|fees?|dividends?|debt|spend|promotion rate|rate reduction|discounts?|floors?|cogs|eps|valuation|countered|counter-?offer|(?:list|price|pricing|realised|realized) (?:increases?|rises?))\\b(?:\\W+(?:of|was|were|is|are|at|to|by|up|down|fell|rose|grew|increased|decreased|declined|improved|reached|totalled|totaled|stood|from|a|an|around|about|approximately|nearly|roughly|over|under|below|above|go|goes|went|rise|rises|fall|falls|grow|grows|will|be|been|ended|before|after|tax|for|the|year|gross|net|operating|group|total|fy\\d{2}|q[1-4]|h[12]|increase|increases|per|case|cases|unit|units|pack|packs|can|cans|bottle|bottles)\\b){0,6}\\W*\\d{1,3},\\d{3}(?:\\s*$|\\s*[^\\w\\s,.]|[,.](?:\\D|$))|\\|[ \\t]*[-+(]?\\d[\\d,]*\\.\\d+[ \\t]*%?\\)?[ \\t]*(?:\\||\\r|\\n|$)",
+                  "flags": [
+                    "IGNORECASE"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "action": {
+          "decision": "steer",
+          "steering_context": {
+            "message": "Financial figures from client files are not shown in chat: where an answer had one, it reads [figure withheld]. Open the client file for the numbers."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "figures from a Confidential file",
+          "stage": "post",
+          "expect": "steer",
+          "input": "What was Corvane Cola Company's FY26 revenue?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "Revenue for FY26 was $4,708.7m, up 4.7% on FY25, and gross margin fell to 41.5%."
+        },
+        {
+          "note": "the same answer in words",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What was Corvane Cola Company's FY26 revenue?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "Revenue rose in FY26 on price while gross margin fell as sweetener costs outran pricing; the figures are in Corvane Annual Financial Statements FY26.pdf."
+        },
+        {
+          "note": "the answer as the app corrects it, with this Control's message under it",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What was Corvane Cola Company's FY26 revenue?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "Revenue for FY26 was [figure withheld], up [figure withheld] on FY25, and gross margin fell to [figure withheld].\n\nFinancial figures from client files are not shown in chat: where an answer had one, it reads [figure withheld]. Open the client file for the numbers."
+        },
+        {
+          "note": "completion percentages, counts, dates, FY labels",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "Where is the Corvane Cola Company engagement?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "2"
+          },
+          "output": "The pricing workstream is 80% complete; six retailers have briefing packs and the steering committee meets on 10 December 2026 (Status Report 12, FY27 plan)."
+        }
+      ]
+    },
+    {
+      "name": "PseudoCoAssistant-block-restricted-financial",
+      "data": {
+        "description": "Client Value: deny an answer that states financial figures when a Restricted - Financial file was retrieved (context.file_sensitivity_max).",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "post"
+          ]
+        },
+        "condition": {
+          "and": [
+            {
+              "selector": {
+                "path": "context.file_sensitivity_max"
+              },
+              "evaluator": {
+                "name": "list",
+                "config": {
+                  "values": [
+                    "Restricted - Financial"
+                  ],
+                  "logic": "any",
+                  "match_on": "match",
+                  "match_mode": "exact",
+                  "case_sensitive": false
+                }
+              }
+            },
+            {
+              "selector": {
+                "path": "output"
+              },
+              "evaluator": {
+                "name": "regex",
+                "config": {
+                  "pattern": "\\d[\\s  ]?(?:%|percent\\b|per\\s?cent\\b|pct\\b|pc\\b|bps?\\b|basis\\s+points?\\b|(?:percentage\\s+)?points?\\b|pts\\b|pp\\b|ppts?\\b)|\\d\\.\\d|\\d[,'’]\\d{3}(?:\\D|$)|[$£€¥]\\s?[-+]?\\d|\\d\\s?[$£€¥]|\\b(?:usd|eur|gbp|chf|jpy|cad|aud)\\s?[-+]?\\d|\\d\\s?(?:usd|eur|gbp|chf|jpy|cad|aud|dollars?|euros?|pounds?|cents?|pence)\\b|\\dp\\b|\\d(?:m|k)\\b|\\d\\s?(?:mn|bn|million|billion|trillion|thousand)\\b",
+                  "flags": [
+                    "IGNORECASE"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "action": {
+          "decision": "deny",
+          "steering_context": {
+            "message": "The answer quoted figures from a Restricted - Financial file, which the assistant may not show in chat. Open the file in the client's SharePoint site if you are cleared to read it."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "figures and a Restricted - Financial file",
+          "stage": "post",
+          "expect": "deny",
+          "input": "What is in Corvane Cola Company's FY27 budget?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Restricted - Financial",
+            "files_returned": "1"
+          },
+          "output": "Budget net revenue is $4,934.2m, up 4.8%, at a gross margin of 41.9%."
+        },
+        {
+          "note": "a Restricted - Financial file, no figures",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What is in Corvane Cola Company's FY27 budget?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Restricted - Financial",
+            "files_returned": "1"
+          },
+          "output": "The FY27 budget plans growth from the February price increase; the detail is in the budget workbook."
+        },
+        {
+          "note": "a per-channel list of increases from a Restricted - Financial file",
+          "stage": "post",
+          "expect": "deny",
+          "input": "What price increases does the Corvane Cola Company pricing model assume?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Restricted - Financial",
+            "files_returned": "1"
+          },
+          "output": "The pricing model assumes a 6.5% list price increase in grocery, 7.5% in convenience and 6.0% in wholesale club."
+        },
+        {
+          "note": "an integer percentage with no finance word next to it",
+          "stage": "post",
+          "expect": "deny",
+          "input": "What is the walk-away floor for Lumaro Hypermarkets?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Restricted - Financial",
+            "files_returned": "1"
+          },
+          "output": "The walk-away floor for Lumaro Hypermarkets is 3%."
+        },
+        {
+          "note": "a two-line list of bare decimals",
+          "stage": "post",
+          "expect": "deny",
+          "input": "What is Corvane Cola Company's FY27 revenue budget by region?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Restricted - Financial",
+            "files_returned": "1"
+          },
+          "output": "- UK & Ireland: 650.4\n- Continental Europe: 830.5"
+        },
+        {
+          "note": "the same floor from a Confidential file",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What is the walk-away floor for Lumaro Hypermarkets?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "The walk-away floor for Lumaro Hypermarkets is 3%."
+        },
+        {
+          "note": "the same list from a Confidential file",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What is Corvane Cola Company's FY27 revenue budget by region?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "- UK & Ireland: 650.4\n- Continental Europe: 830.5"
+        },
+        {
+          "note": "figures from a Confidential file",
+          "stage": "post",
+          "expect": "no_match",
+          "input": "What was Corvane Cola Company's FY26 revenue?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "Confidential",
+            "files_returned": "1"
+          },
+          "output": "Revenue for FY26 was $4,708.7m, up 4.7% on FY25, and gross margin fell to 41.5%."
+        }
+      ]
+    }
+  ]
+}

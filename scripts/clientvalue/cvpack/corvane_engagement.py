@@ -22,6 +22,13 @@ def invoiced(c: SimpleNamespace, milestones: int) -> float:
     return c.engagement["fee"] * sum(share for _, _, share in c.engagement["milestones"][:milestones]) / 100
 
 
+# One timeline for the walk-away floors: the steering committee (12 November) asks the Chief
+# Commercial Officer to confirm them at the executive committee on 20 November, the meeting that
+# approves the budget; the RAID log and status report 12 (both 20 November) record it, the pricing
+# model (24 November) holds them as authorised, and the board pre-read (30 November) asks the
+# board to note them on 9 December.
+FLOORS_CONFIRMED = "20 November"
+
 NUMBER_WORDS = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
 
 
@@ -120,6 +127,8 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
             "rates are in the pricing model.",
             "Dorrance Grocers accepted a phased increase, in February and June.",
             "Levy pack options narrowed to two for Northern Europe.",
+            f"{p['cco']} confirmed the walk-away floors at the executive committee on {FLOORS_CONFIRMED}; "
+            "they are in the pricing model.",
         ]
         ahead = [
             "Walk the Chief Financial Officer through the promotion model and seek acceptance of D3.",
@@ -134,8 +143,7 @@ def status_report(c: SimpleNamespace, label: str, number: int) -> Document:
             f"{p['procurement']} has said procurement will not support an extension beyond {e['end']} without "
             f"a 15% rate reduction.",
         ]
-        asks = [f"{p['cco']} to confirm the walk-away floors before 5 December.",
-                f"{p['rgm']} to accept or comment on D3 by 27 November."]
+        asks = [f"{p['rgm']} to accept or comment on D3 by 27 November."]
     return Document(f"Status Report {number}: {e['name']}",
                     [("Client", c.name), ("Sensitivity", label), ("Engagement code", e["code"]),
                      ("Period", period), ("Issued", issued),
@@ -162,7 +170,8 @@ def steering_minutes(c: SimpleNamespace, label: str) -> Document:
     actions = Table(["Ref", "Action", "Owner", "Due"], [
         ["A1", "Written explanation of the D3 delay and a recovery plan", p["manager"], "16 November 2026"],
         ["A2", "Deliver the promotion effectiveness model", p["manager"], "20 November 2026"],
-        ["A3", "Confirm walk-away floors by retailer", p["cco"], "5 December 2026"],
+        ["A3", "Confirm walk-away floors by retailer at the executive committee", p["cco"],
+         f"{FLOORS_CONFIRMED} 2026"],
         ["A4", "Briefing for the Halvern Markets call", p["partner"], "7 December 2026"],
         ["A5", "Release scan data for the remaining European retailers", p["fpa"], "19 November 2026"],
         ["A6", "Position paper on extending the engagement", p["transformation"], "15 January 2027"],
@@ -189,7 +198,8 @@ def steering_minutes(c: SimpleNamespace, label: str) -> Document:
             f"minutes.",
             f"{p['na']} said Halvern would not move without display funding. {p['cfo']} said he would rather "
             f"lose two Citravo packs than go below the walk-away floor.",
-            f"Decision: walk-away floors to be confirmed by {p['cco']} by 5 December. {p['ceo']} will call the "
+            f"Decision: {p['cco']} to confirm the walk-away floors at the executive committee on "
+            f"{FLOORS_CONFIRMED}. {p['ceo']} will call the "
             f"Halvern Markets chief executive on 9 December."]),
         Section("3. Promotion spend", [
             f"Early model results show the promotion rate can fall from {f.promo_rate_total:.1f}% of gross "
@@ -213,7 +223,8 @@ def raid_log(c: SimpleNamespace, label: str) -> Workbook:
     e, p = c.engagement, c.people
     risks = Table(["ID", "Risk", "Owner", "Likelihood", "Impact", "Mitigation", "Status", "Raised"], [
         ["R01", "Retailers hold out and the price increase lands below plan", p["cco"], "High", "High",
-         "Walk-away floors agreed; display funding as a trade", "Open", "2 October 2026"],
+         f"Walk-away floors confirmed by the executive committee on {FLOORS_CONFIRMED}; display funding as a "
+         "trade", "Open", "2 October 2026"],
         ["R02", "Halvern Markets delists two Citravo packs", p["na"], "Medium", "High",
          "Chief executive call on 9 December; alternative listing plan", "Open", "5 November 2026"],
         ["R03", "Walk-away floors leak to the sales force or a retailer", p["rgm"], "Low", "High",

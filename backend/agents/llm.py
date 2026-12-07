@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.agents.token_usage import split_output_tokens
 
@@ -348,6 +348,17 @@ def _extract_metadata(ai_message, fallback_model: str) -> Dict[str, str]:
     return {"id": str(response_id), "model": str(model), "stop_reason": str(stop_reason)}
 
 
+def _emitted(emitter, emission: Optional[Tuple[str, str]], provider: str) -> Tuple[Optional[str], str]:
+    """The model name a call reports (None: the real one) and the provider its
+    span names: the global override when on (provider unchanged), else the
+    theme's ``emission`` when given, else the real model and provider."""
+    if emitter.is_active():
+        return emitter.pick(), provider
+    if emission and emission[0]:
+        return emission[0], (emission[1] or provider)
+    return None, provider
+
+
 def invoke_chat(
     settings,
     *,
@@ -356,6 +367,7 @@ def invoke_chat(
     max_tokens: int = 2048,
     temperature: float = 0.7,
     fallback_model: Optional[str] = None,
+    emission: Optional[Tuple[str, str]] = None,
 ) -> NormalizedLLMResponse:
     """Invoke the configured chat model and normalize the response.
 
@@ -381,12 +393,14 @@ def invoke_chat(
     )
     # Demo override: report a static/random model name instead of the real one
     # (backend/model_emitter.py). The actual model call below is unchanged.
-    emit_model = model_emitter.pick() if model_emitter.is_active() else None
+    # ``emission`` is the turn's theme default (model_emitter.theme_emission,
+    # since 4.34.0), None while the global override is on.
+    emit_model, span_provider = _emitted(model_emitter, emission, provider)
 
     # Emit a GenAI LLMInvocation with the real model + token usage so Splunk no
     # longer sees model="unknown" and can price the call (server-side cost).
     with otel.genai_llm_invocation(
-        request_model=(emit_model or fallback), provider=provider,
+        request_model=(emit_model or fallback), provider=span_provider,
         system=system, messages=messages,
     ) as llm_inv:
         try:
@@ -467,6 +481,7 @@ def invoke_agent(
     temperature: float = 0.7,
     fallback_model: Optional[str] = None,
     model_override: Optional[str] = None,
+    emission: Optional[Tuple[str, str]] = None,
 ) -> NormalizedLLMResponse:
     """Invoke a named react agent and normalize the response.
 
@@ -504,13 +519,13 @@ def invoke_agent(
     # Demo override: report a static/random model name instead of the real one
     # (backend/model_emitter.py). The actual agent call below is unchanged.
     from backend.model_emitter import model_emitter
-    emit_model = model_emitter.pick() if model_emitter.is_active() else None
+    emit_model, span_provider = _emitted(model_emitter, emission, provider)
 
     # Emit a GenAI AgentInvocation (so the named agent appears in Splunk's "AI
     # agents" view) wrapping a nested LLMInvocation with the real model + token
     # usage — the auto-instrumentation emits no agent span for create_react_agent.
     with otel.genai_agent_invocation(
-        agent_name=agent_name, request_model=(emit_model or fallback), provider=provider,
+        agent_name=agent_name, request_model=(emit_model or fallback), provider=span_provider,
         system=system, messages=messages,
     ) as llm_inv:
         try:

@@ -53,6 +53,18 @@ def turn_outcome(decision_pre: Optional[str], decision_post: Optional[str], poli
 WORKSPACE_TURN_KEYS = (
     "requested_client", "assigned_clients", "client_access", "work_relevance", "skill", "skill_source",
     "prompt_hash", "answer_chars", "model_call_count", "forced_behaviours",
+    # Since 4.34.0: what the client_workspace node retrieved
+    # (docs/client-value-workspace.md). ``file_sensitivity_max`` is "" when no
+    # file reached the model.
+    "tools_used", "tool_call_count", "files_returned", "file_sensitivity_max", "retrieved_chars",
+)
+#: The flat fields of a SharePoint tool-call event (``operation_name="tool_call"``,
+#: ``agent_surface="sharepoint"``, since 4.34.0), frozen in TA-client-value's
+#: docs/data-contract.md ("Tool-call event"). Passed by the client_workspace
+#: node only; None (dropped) on every other event.
+SHAREPOINT_TOOL_KEYS = (
+    "sharepoint_site", "file_id", "file_name", "file_type", "sensitivity_label", "search_query",
+    "result_count", "returned_chars",
 )
 #: What a Control field says on a client-workspace turn when it has no value.
 NOT_RUN = "not_run"
@@ -79,7 +91,9 @@ def fill_workspace_fields(entry: Dict[str, Any], record: Dict[str, Any]) -> None
     derived by the caller."""
     defaults = {"requested_client": "none", "assigned_clients": "", "client_access": "none_named",
                 "work_relevance": "in_scope", "skill": "none", "skill_source": "default",
-                "prompt_hash": "", "model_call_count": 0, "forced_behaviours": ""}
+                "prompt_hash": "", "model_call_count": 0, "forced_behaviours": "",
+                "tools_used": "", "tool_call_count": 0, "files_returned": 0, "file_sensitivity_max": "",
+                "retrieved_chars": 0}
     for key in WORKSPACE_TURN_KEYS:
         if entry.get(key) is not None:
             continue
@@ -127,6 +141,33 @@ def record_turn_outcome(entry: Dict[str, Any]) -> None:
                                  {k: entry.get(k) for k in CONTROL_OUTCOME_KEYS if entry.get(k) is not None})
 
 
+#: What the ``agent_trace`` record of a model step whose answer the app
+#: corrected carries in the event in place of ``output_text`` (since 4.39.0,
+#: ``agent_common.draft_entry``): its length and how many figures the
+#: correction withholds from it.
+DRAFT_TRACE_KEYS = ("output_chars", "figures_withheld")
+
+
+def without_draft_text(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The event as the console, the governance file and HEC get it.
+
+    A model step whose answer the app corrected (a steer Control with a
+    correction of its own, docs/agent-control-context.md) is marked with
+    ``figures_withheld`` on its ``agent_trace`` record. Its ``output_text`` is
+    the draft, with the figures the Control withheld from the user, so here
+    the record keeps its length and the count and loses the text. Splunk
+    Agent Observability gets the event as built: its evaluators score that
+    step. Any other event, every theme's, is returned as it is (the same
+    object)."""
+    trace = entry.get("agent_trace")
+    if not isinstance(trace, list) or not any(isinstance(r, dict) and "figures_withheld" in r for r in trace):
+        return entry
+    return {**entry, "agent_trace": [
+        {k: v for k, v in r.items() if k != "output_text"} if isinstance(r, dict) and "figures_withheld" in r else r
+        for r in trace
+    ]}
+
+
 #: Text fields that can run long. They are scalars, but they are written with
 #: the message payload, after the flat fields, for the reason
 #: :func:`flat_scalars_first` gives.
@@ -147,6 +188,28 @@ def flat_scalars_first(entry: Dict[str, Any]) -> Dict[str, Any]:
     flat = {k: v for k, v in entry.items()
             if isinstance(v, (str, int, float, bool)) and k not in LONG_TEXT_KEYS}
     return {**flat, **{k: v for k, v in entry.items() if k not in flat}}
+
+
+def apply_theme_emission(entry: Dict[str, Any]) -> None:
+    """Report an event under its theme's emitted model, in place
+    (``model_emitter.theme_emission``): ``request_model``, ``provider_name``
+    when the theme names one, and ``response_model`` when the event has one.
+    A no-op for every theme without its own model and while the global
+    override is on. Never raises."""
+    try:
+        from backend.model_emitter import theme_emission
+
+        emission = theme_emission(entry.get("theme"))
+    except Exception:  # noqa: BLE001 - logging must never break a turn
+        emission = None
+    if not emission:
+        return
+    model, provider = emission
+    entry["request_model"] = model
+    if entry.get("response_model") is not None:
+        entry["response_model"] = model
+    if provider:
+        entry["provider_name"] = provider
 
 
 def create_governance_log(
@@ -310,6 +373,13 @@ def create_governance_log(
         # retriever span; None (and dropped) otherwise. Not a DB column — AO/HEC
         # only, like tool_thrash.
         "internal_docs": kwargs.get("internal_docs"),
+        # A client-workspace turn's SharePoint calls (since 4.34.0,
+        # docs/client-value-workspace.md): {caps, truncated, calls: [{tool_name,
+        # call_id, decision, site, file metadata, result_count, returned_chars,
+        # duration_ms, hits / content (trimmed)}]}. The Agent Observability path
+        # rebuilds one tool or retriever span per call; None (and dropped) on
+        # any other turn. Not a DB column, like internal_docs.
+        "sharepoint_calls": kwargs.get("sharepoint_calls"),
         # The document attached to the turn (docs/attachments.md): {tool_name,
         # call_id, kind, name, mime, bytes, sha256, pages, pages_read, chars,
         # truncated, status, duration_ms[, error]} -- metadata only, never the
@@ -334,6 +404,10 @@ def create_governance_log(
         "tool_decision": kwargs.get("tool_decision"),
         "tool_denied_reason": kwargs.get("tool_denied_reason"),
         "agent_surface": kwargs.get("agent_surface"),
+        # A SharePoint tool call of a client-workspace turn (since 4.34.0):
+        # the site, the file and what the call returned. Flat scalars, so they
+        # are written ahead of the payload (flat_scalars_first).
+        **{key: kwargs.get(key) for key in SHAREPOINT_TOOL_KEYS},
         "user_type": kwargs.get("user_type"),
 
         # Error and infra fields
@@ -389,6 +463,12 @@ def create_governance_log(
         )
     if workspace is not None:
         record_turn_outcome(log_entry)
+
+    # A theme that names its own reported model (ThemeConfig.emit_model, since
+    # 4.34.0; Client Value): its events report that model and provider while
+    # the global Demo model-name override is off, before the executive overlay
+    # prices the event. Nothing changes for a theme without one.
+    apply_theme_emission(log_entry)
 
     # Executive overlay: derive the board-level normalized fields (risk_score,
     # policy_action, business_outcome, estimated_cost, contains_phi,

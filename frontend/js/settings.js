@@ -505,7 +505,7 @@ function cardHTML(d) {
       ${field('Sourcetype', 'sourcetype', d.sourcetype || '')}
       ${field('Source', 'source', d.source || '')}
       ${field('Host', 'host', d.host || '')}
-      ${field('Index by theme (optional: theme=index, comma-separated; e.g. clientvalue=client_value; theme=- sends that theme nowhere here)', 'theme_index_map', themeIndexText(d.theme_index_map))}
+      ${field('Index by theme (optional: theme=index, comma-separated; e.g. clientvalue=client_value; theme=- sends that theme nowhere here; Client Value is sent here only when this field names clientvalue)', 'theme_index_map', themeIndexText(d.theme_index_map))}
     </div>
     <label class="flex items-center gap-2 text-sm text-gray-700 mb-3">
       <input data-field="verify_tls" type="checkbox" ${d.verify_tls ? 'checked' : ''}> Verify TLS certificate</label>

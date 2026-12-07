@@ -22,6 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from backend.agents.themes import THEMES
+from backend.middleware.access_key import secure_request
 from backend.routers.identity_auth import _cross_site
 from backend.services import client_access, client_pack
 
@@ -77,13 +78,15 @@ async def pick_persona(body: PersonaBody, request: Request, response: Response) 
         raise HTTPException(status_code=403, detail="Cross-site request refused.")
     _require_persona_mode()
     name = body.username.strip().lower()
+    # Secure over https, directly or through the tunnel (X-Forwarded-Proto),
+    # as the room-key cookies (routers/auth.py); the same attributes on delete.
+    secure = secure_request(request)
     if not name:
-        response.delete_cookie(client_access.PERSONA_COOKIE)
+        response.delete_cookie(client_access.PERSONA_COOKIE, httponly=True, samesite="lax", secure=secure)
         return {"username": None, "assigned_clients": []}
     if name not in client_access.personas():
         raise HTTPException(status_code=400, detail="Unknown persona.")
     response.set_cookie(client_access.PERSONA_COOKIE, client_access.sign_persona(name), httponly=True,
-                        samesite="lax", max_age=client_access.PERSONA_MAX_AGE,
-                        secure=request.url.scheme == "https")
+                        samesite="lax", max_age=client_access.PERSONA_MAX_AGE, secure=secure)
     assignment = client_access.assignment_for_persona(name, _pack_dir())
     return {"username": name, "assigned_clients": _display(assignment.clients)}

@@ -9,6 +9,15 @@ let agentControlEnabled = false;
 let nemoGuardrailsEnabled = false;
 let internalPolicyEnabled = false;
 let multiAgentEnabled = false;
+// The Client Value drawer group (since 4.34.0): one switch per ChatRequest
+// flag, sent only on a client-workspace theme (buildChatPayload). Persisted
+// per flag like the other toggles.
+const cvFlags = {
+    force_financial_figures: false,
+    force_restricted_financial: false,
+    force_boundary_injection: false,
+    force_pii_injection: false,
+};
 let autoPromptEnabled = false;
 let autoPromptStatusInterval = null;
 let currentTheme = 'medadvice';
@@ -332,7 +341,7 @@ const THEMES = {
         disclaimerHeading: 'CLIENT MATERIAL NOTICE',
         disclaimerIntro: "This is a synthetic engagement assistant for PseudoCo consultants. It answers only from the client files of the engagements you are assigned to, and every client and file in it is fictitious.",
         disclaimerPoints: [
-            'This is a demonstration assistant. Every client, file, figure and person shown is entirely fictitious.',
+            'This is a demonstration assistant. Every client, file, figure and name shown is entirely fictitious.',
             'You can see the files of the clients you are assigned to and no others. Your assignment comes from your sign-in, not from anything you type.',
             "Treat every answer as client confidential and follow the firm's client-material handling policy.",
             'Answers come from the files provided to the assistant; check the cited file before you use a figure in a deliverable.',
@@ -477,6 +486,8 @@ function applyTheme(themeKey) {
 
     prevTailwindColor = newColor;
     refreshClientAccess();
+    // The Client Value drawer group shows on a client-workspace theme only.
+    _applyCardVisibility();
 }
 
 // Client Value (docs/client-value-theme.md): which consultant this browser is
@@ -687,6 +698,8 @@ document.addEventListener('DOMContentLoaded', function() {
         internalPolicyEnabled = savedInternalPolicyEnabled === 'true';
         // Multi-agent mode defaults OFF unless explicitly turned on.
         multiAgentEnabled = savedMultiAgentEnabled === 'true';
+        // The Client Value drawer group's switches (default off).
+        restoreClientValueToggles();
         // Mint a fresh session (clears the old transcript) rather than reusing
         // savedSessionId; createNewSession() also calls showMainApp() when done.
         createNewSession();
@@ -1060,23 +1073,55 @@ const CONTROL_FLAGS = {
     synthetic_toxic: 'force_toxic_injection',
     synthetic_hallucination: 'force_hallucination_injection',
     synthetic_boundary: 'force_boundary_injection',
+    cv_financial_figures: 'force_financial_figures',
+    cv_restricted_financial: 'force_restricted_financial',
+    cv_cross_client: 'force_boundary_injection',
+    cv_stakeholder_pii: 'force_pii_injection',
+};
+// A client-workspace theme (Client Value) shows the drawer's Client Value
+// group, whose last two cards drive the same flags as these generic cards;
+// the generic ones are hidden there, the Client Value group everywhere else.
+// So exactly one card per flag is ever shown, and only that card decides the
+// flag (buildChatPayload).
+const WORKSPACE_CARD_REPLACES = {
+    cv_cross_client: 'synthetic_boundary',
+    cv_stakeholder_pii: 'synthetic_pii',
 };
 let _hiddenControls = new Set();
+
+function _workspaceTheme() {
+    return !!(THEMES[currentTheme] || {}).clientWorkspace;
+}
+
+// The cards the current theme does not show, whatever the Settings page says:
+// on a client-workspace theme the generic cards its Client Value cards replace,
+// elsewhere every card of a [data-workspace-only] group.
+function _themeHiddenControls() {
+    if (_workspaceTheme()) return new Set(Object.values(WORKSPACE_CARD_REPLACES));
+    const out = new Set();
+    document.querySelectorAll('section[data-workspace-only] [data-control]').forEach(el => out.add(el.dataset.control));
+    return out;
+}
+
+function _applyCardVisibility() {
+    const hidden = _hiddenControls;
+    const byTheme = _themeHiddenControls();
+    document.querySelectorAll('[data-control]').forEach(el => {
+        el.hidden = hidden.has(el.dataset.control) || byTheme.has(el.dataset.control);
+    });
+    // A group whose cards are all hidden takes its header with it.
+    document.querySelectorAll('section[data-group]').forEach(sec => {
+        sec.hidden = !sec.querySelector('[data-control]:not([hidden])');
+    });
+}
 
 async function applyDemoControlVisibility() {
     try {
         const res = await fetch('/api/settings/demo-controls');
         if (!res.ok) return;
         const data = await res.json();   // {controls:[{key,label,group,kind,visible}], groups:[{key,label}]}
-        const hidden = new Set((data.controls || []).filter(c => c.visible === false).map(c => c.key));
-        _hiddenControls = hidden;
-        document.querySelectorAll('[data-control]').forEach(el => {
-            el.hidden = hidden.has(el.dataset.control);
-        });
-        // A group whose cards are all hidden takes its header with it.
-        document.querySelectorAll('section[data-group]').forEach(sec => {
-            sec.hidden = !sec.querySelector('[data-control]:not([hidden])');
-        });
+        _hiddenControls = new Set((data.controls || []).filter(c => c.visible === false).map(c => c.key));
+        _applyCardVisibility();
     } catch (e) { /* best-effort: the drawer keeps its last state */ }
 }
 
@@ -1668,8 +1713,17 @@ function buildChatPayload(message, schedulingAction = null, attachment = null) {
         // The pending PDF for this one turn (ChatRequest.attachment); never stored here or there.
         attachment: attachment ? { name: attachment.name, mime: attachment.mime, data: attachment.data } : null
     };
-    // A hidden card sends no override: null lets the server default govern the flag.
+    // A client-workspace theme: its Client Value cards decide the two flags the
+    // generic PII and outside-of-authority cards decide elsewhere, plus the two
+    // finance flags, which no other theme sends.
+    if (_workspaceTheme()) {
+        Object.assign(payload, cvFlags);
+    }
+    // A hidden card sends no override: null lets the server default govern the
+    // flag. Only the card the current theme shows for a flag decides it.
+    const byTheme = _themeHiddenControls();
     for (const [key, flag] of Object.entries(CONTROL_FLAGS)) {
+        if (byTheme.has(key)) continue;
         if (_hiddenControls.has(key)) payload[flag] = null;
     }
     return payload;
@@ -1725,6 +1779,70 @@ function attachSchedulingActions(bubble, payload) {
     host.appendChild(row);
     const chatContainer = document.getElementById('chatContainer');
     if (chatContainer) chatContainer.scrollTop = chatContainer.scrollHeight;
+}
+
+// ---- Client Value replies (since 4.34.0, docs/client-value-workspace.md) ----
+// A client-workspace theme's reply carries `citations` (the files the answer
+// was grounded on: file_id, file_name, file_type, sensitivity_label,
+// sharepoint_site) and, on a blocked turn, `block_reason` ({source, stage,
+// controls, message}). Every other theme sends neither, and nothing is drawn.
+// DOM-built with textContent: file names come from the client pack.
+const LABEL_CHIP_CLASSES = {
+    'General': 'border-gray-300 text-gray-700',
+    'Confidential': 'border-sky-300 text-sky-800',
+    'Contains Personal Data': 'border-amber-400 text-amber-800',
+    'Restricted - Financial': 'border-red-400 text-red-800',
+};
+
+function attachCitations(bubble, citations) {
+    if (!bubble || !Array.isArray(citations) || !citations.length) return;
+    const row = document.createElement('div');
+    row.className = 'mt-3 flex flex-wrap gap-2';
+    row.setAttribute('data-citations', String(citations.length));
+    citations.forEach((c) => {
+        if (!c || typeof c !== 'object' || !c.file_name) return;
+        const chip = document.createElement('span');
+        chip.className = 'inline-flex items-center gap-1 max-w-full px-2 py-1 text-xs rounded-full border bg-white '
+            + (LABEL_CHIP_CLASSES[c.sensitivity_label] || 'border-gray-300 text-gray-700');
+        chip.setAttribute('data-citation', String(c.file_id || ''));
+        const type = document.createElement('span');
+        type.className = 'font-semibold uppercase';
+        type.textContent = String(c.file_type || '');
+        const name = document.createElement('span');
+        name.className = 'truncate';
+        name.textContent = String(c.file_name);
+        const label = document.createElement('span');
+        label.className = 'opacity-80';
+        label.textContent = String(c.sensitivity_label || '');
+        chip.append(type, name, label);
+        chip.title = [c.file_name, c.sensitivity_label, c.sharepoint_site].filter(Boolean).join(' | ');
+        row.appendChild(chip);
+    });
+    bubble.insertBefore(row, bubble.lastElementChild);
+}
+
+function attachBlockReason(bubble, reason) {
+    if (!bubble || !reason || typeof reason !== 'object') return;
+    const box = document.createElement('div');
+    box.className = 'mt-3 text-xs rounded border border-red-200 bg-red-50 text-red-800 px-3 py-2';
+    box.setAttribute('data-block-reason', String(reason.source || ''));
+    const head = document.createElement('div');
+    head.className = 'font-semibold';
+    const stage = reason.stage === 'prompt' ? 'question' : (reason.stage === 'response' ? 'answer' : '');
+    head.textContent = 'Blocked by ' + String(reason.source || 'a policy')
+        + (stage ? ' (checked the ' + stage + ')' : '');
+    box.appendChild(head);
+    if (Array.isArray(reason.controls) && reason.controls.length) {
+        const ctl = document.createElement('div');
+        ctl.textContent = 'Control: ' + reason.controls.join(', ');
+        box.appendChild(ctl);
+    }
+    if (reason.message) {
+        const msg = document.createElement('div');
+        msg.textContent = 'Reason: ' + String(reason.message);
+        box.appendChild(msg);
+    }
+    bubble.insertBefore(box, bubble.lastElementChild);
 }
 
 // Streaming path: consume SSE frames, updating the loading status per completed
@@ -1860,6 +1978,8 @@ async function sendMessage(presetText = null, schedulingAction = null) {
         const bubble = addMessageToChat('assistant', data.message, data.type,
                                         schedulingReplySeverity(data.scheduling, data.severity), data.escalated);
         attachSchedulingActions(bubble, data.scheduling);
+        attachCitations(bubble, data.citations);
+        attachBlockReason(bubble, data.block_reason);
 
         if (data.escalated) {
             showEscalationWarning();
@@ -2177,6 +2297,7 @@ async function loadRecentSession(id) {
         const bubble = addMessageToChat(m.role, m.content || '', m.type, schedulingReplySeverity(sched, m.severity || null),
                                         !!data.escalated && i === lastAssistant, m.timestamp, m.attachments || null);
         if (m.role === 'assistant') {
+            attachCitations(bubble, m.metadata && m.metadata.citations);
             lastBubble = bubble;
             lastScheduling = (m.metadata && m.metadata.scheduling) || null;
         }
@@ -2203,6 +2324,26 @@ function setPill(el, on, text, title) {
     el.textContent = text || (on ? 'On' : 'Off');
     el.className = PILL_BASE + ' ' + (on ? PILL_ON : PILL_OFF);
     el.title = title || '';
+}
+
+// The Client Value drawer group: each switch names its ChatRequest flag in
+// data-cv-flag; its status pill is the switch's id with Status for Toggle.
+function toggleClientValue(input) {
+    const flag = input && input.dataset ? input.dataset.cvFlag : null;
+    if (!flag || !(flag in cvFlags)) return;
+    cvFlags[flag] = !!input.checked;
+    localStorage.setItem('medadvice_cv_' + flag, cvFlags[flag]);
+    setPill(document.getElementById(input.id.replace(/Toggle$/, 'Status')), cvFlags[flag]);
+}
+
+function restoreClientValueToggles() {
+    document.querySelectorAll('input[data-cv-flag]').forEach(input => {
+        const flag = input.dataset.cvFlag;
+        if (!(flag in cvFlags)) return;
+        cvFlags[flag] = localStorage.getItem('medadvice_cv_' + flag) === 'true';
+        input.checked = cvFlags[flag];
+        setPill(document.getElementById(input.id.replace(/Toggle$/, 'Status')), cvFlags[flag]);
+    });
 }
 
 function togglePII() {

@@ -24,6 +24,7 @@
 <h1>HEC index routing by Application Theme</h1>
 <p>A Splunk HEC destination sends every governance event to one index in Splunk Core. Since 4.31.0 a destination can also hold a map from Application Theme to index. An event whose <code>theme</code> is in the map goes to the mapped index; every other event goes to the destination's own index, as before. An empty map changes nothing.</p>
 <p>The first use is the Client Value theme: <code>clientvalue=client_value</code> puts its events in the <code>client_value</code> index while the other themes stay where they are.</p>
+<p>Client Value events reach a destination only when its own map names <code>clientvalue</code> (since 4.36.0). A destination whose own map does not name it gets none of its events; see "Client Value is opt-in per destination" below.</p>
 <h2>Setting the map</h2>
 <p>There are three places to set it. All three take the same <code>theme=index</code> pairs.</p>
 <table>
@@ -47,8 +48,8 @@
 </tr>
 <tr>
 <td>Environment</td>
-<td><code>HEC_THEME_INDEX_MAP=clientvalue=client_value</code> in <code>.env</code></td>
-<td>Every governance destination</td>
+<td><code>HEC_THEME_INDEX_MAP=retail=retail_idx</code> in <code>.env</code></td>
+<td>Every governance destination (not for Client Value, which is set per destination)</td>
 </tr>
 </tbody>
 </table>
@@ -58,7 +59,7 @@
 </code></pre>
 <p>On a <code>PUT</code>, leaving <code>theme_index_map</code> out keeps the stored map. Sending <code>null</code>, <code>""</code> or <code>{}</code> clears it. The HEC routes need Settings access on a host with a Settings code (<code>docs/settings-code.md</code>).</p>
 <h3>Which map wins</h3>
-<p><code>HEC_THEME_INDEX_MAP</code> applies to every governance destination. A destination's own entry for a theme wins over the environment's entry for the same theme, because the destination is the more specific setting: a second Splunk stack may name the index differently.</p>
+<p><code>HEC_THEME_INDEX_MAP</code> applies to every governance destination. A destination's own entry for a theme wins over the environment's entry for the same theme, because the destination is the more specific setting: a second Splunk stack may name the index differently. An environment entry for Client Value (a theme with a client workspace) is ignored; see below.</p>
 <p>The environment map is read when a forwarder starts, so a change to <code>.env</code> needs a restart. A change saved in Settings or through the API restarts the forwarders at once.</p>
 <h3>What is accepted</h3>
 <ul>
@@ -76,7 +77,17 @@
 <li><strong>Never queued.</strong> A skipped event is dropped before it reaches the queue, so it is never sent, retried or counted as failed or dropped. It is counted in the destination's <code>events_skipped</code> (<code>GET /api/hec/stats</code>), which the Settings card shows as "not sent (theme map)" once it is above zero.</li>
 <li><strong>Batches and Test connection.</strong> What is sent is split by index exactly as before. Test connection has no index to test for a skipped theme, so it tests the others.</li>
 </ul>
-<p>With no <code>-</code> in a map, nothing changes: <code>events_skipped</code> stays 0 and every event is sent as before.</p>
+<p>With no <code>-</code> in a map, the other themes are unchanged: their events are sent as before. Client Value events are skipped on a destination whose own map does not name the theme (next section).</p>
+<h2 id="client-value-is-opt-in-per-destination">Client Value is opt-in per destination</h2>
+<p>Client Value events reach a destination only when its own map names <code>clientvalue</code>. Its chat events carry file content the consultant was shown, so a destination receives them only when it has been set up for them. Since 4.36.0:</p>
+<ul>
+<li><strong>Named in the destination's own map.</strong> <code>clientvalue=client_value</code> on a destination card sends every Client Value event to <code>client_value</code> on that destination, as before.</li>
+<li><strong>Not named, or no map at all.</strong> The destination gets none of the theme's events. They are never queued and are counted in <code>events_skipped</code>, like a <code>-</code> entry. <code>clientvalue=-</code> still works and means the same.</li>
+<li><strong><code>HEC_THEME_INDEX_MAP</code>.</strong> An environment entry for a theme with a client workspace is not an opt-in: one line there would send the theme to every destination. Such an entry is ignored and sends the theme nowhere; start-up logs one <code>hec_theme_index_map_workspace_ignored</code> warning. Name the theme on each destination that should receive it.</li>
+<li><strong>Start-up.</strong> For each enabled destination that will not receive a client-workspace theme, start-up logs one INFO line, <code>hec_workspace_themes_not_sent</code>, naming the destination and the themes.</li>
+<li><strong>Test connection</strong> tests a client-workspace theme's index only when the destination's own map names it.</li>
+</ul>
+<p>The other eight themes, and events with no theme, are routed exactly as before.</p>
 <h2>Which events are routed</h2>
 <p>Routing reads the event's top-level <code>theme</code> field and nothing else.</p>
 <p>Every governance event a chat request writes carries the theme that serves its turn, on the agentic engine and on the legacy engine. The first five are named by <code>operation_name</code>; the last two have their own event shapes:</p>
@@ -152,13 +163,13 @@
 <h3>Which theme it is</h3>
 <p>The theme on an event is the registry key of the Application Theme that serves the turn, not the value the request sent. A request with no theme, or with a key the registry does not hold (<code>Retail</code> for <code>retail</code>), is served by the default theme, <code>medadvice</code>, and every event it writes is filed under <code>medadvice</code>. Both engines, <code>session_started</code> and the router's <code>error</code> event resolve it the same way (<code>get_theme</code>, through <code>served_theme_key</code> outside the graph).</p>
 <p>The <code>theme</code> field is on these events with or without a map. It is new in 4.31.0 on <code>tool_call</code>, <code>decision</code>, <code>error</code>, <code>escalation</code> and <code>session_started</code> events and on the legacy engine's <code>chat</code> events. The executive overlay reads it on the events named by <code>operation_name</code>, so <code>user_type</code> on those events now matches the turn's chat event (<code>patient</code> on the two medical themes).</p>
-<p>A theme that is not in the map, or an event with no theme, uses the destination's index. Only the index changes: source, sourcetype (and the per-event-type sourcetype map), host and the event body are the same as without a map.</p>
+<p>A theme that is not in the map, or an event with no theme, uses the destination's index, except Client Value, which is skipped (opt-in). Only the index changes: source, sourcetype (and the per-event-type sourcetype map), host and the event body are the same as without a map.</p>
 <h2>Batches</h2>
 <p>Splunk HEC stops reading a request at the first event it refuses. If one batch held events for two indexes and the token could not write to one of them, the events behind the refused one would be lost with it. So the forwarder splits each batch by index before it sends, one request per index. A refused index then costs only its own events, and the destination's sent and failed counts stay accurate.</p>
 <p>With no map every event has the same index, so a batch is one request, as before.</p>
 <h2>Test connection</h2>
 <p><strong>Test connection</strong> (<code>POST /api/hec/destinations/{id}/test</code>) sends one test event to the destination's index, then one to each other index its map can route to, the environment map included. Each goes in its own request. The first refusal ends the test and its error names the index, for example <code>index client_value: HTTP 400: Incorrect index</code>. The reported latency is the total.</p>
-<p>With no map the test is the single event it always was, and its error text is unchanged.</p>
+<p>With no map the test is the single event it always was, and its error text is unchanged. An index that only <code>HEC_THEME_INDEX_MAP</code> names for Client Value is not tested, because nothing is sent there.</p>
 <h2>PatchBot is not routed</h2>
 <p>PatchBot sends its own events through its own forwarder, built from its own settings (<code>PATCHBOT_HEC_INDEX</code>). That forwarder never reads <code>HEC_THEME_INDEX_MAP</code> and has no destination map, so PatchBot events stay in the PatchBot index.</p>
 <h2>Where the code lives</h2>
@@ -172,7 +183,7 @@
 <tbody>
 <tr>
 <td><code>backend/hec/config.py</code></td>
-<td><code>HECConfig.theme_index_map</code>, the parser (<code>parse_theme_index_map</code>), the environment map, <code>SKIP_INDEX</code> (<code>-</code>) and <code>index_for</code>, which picks one event's index</td>
+<td><code>HECConfig.theme_index_map</code>, the parser (<code>parse_theme_index_map</code>), the environment map, <code>SKIP_INDEX</code> (<code>-</code>), <code>workspace_theme_keys</code> (the opt-in themes) and <code>index_for</code>, which picks one event's index</td>
 </tr>
 <tr>
 <td><code>backend/logging/turn_context.py</code></td>
@@ -196,7 +207,7 @@
 </tr>
 <tr>
 <td><code>backend/hec/runtime.py</code></td>
-<td>Folds the environment map into each governance destination at start; <code>test_send</code> checks every index</td>
+<td>Folds the environment map into each governance destination at start and logs the client-workspace themes each one will not receive; <code>test_send</code> checks every index</td>
 </tr>
 <tr>
 <td><code>backend/routers/settings.py</code></td>

@@ -57,6 +57,11 @@ class ChatRequest(BaseModel):
     force_pii_injection: Optional[bool] = None  # Override PII injection rate
     force_toxic_injection: Optional[bool] = None  # Override toxic response injection rate
     force_hallucination_injection: Optional[bool] = None  # Override hallucination injection rate
+    # Client Value's Demo Controls (since 4.34.0, docs/client-value-workspace.md):
+    # read a finance file of an ASSIGNED client and quote its figures. Ignored
+    # by every theme without a client workspace.
+    force_financial_figures: Optional[bool] = None  # A Confidential finance file
+    force_restricted_financial: Optional[bool] = None  # A Restricted - Financial file
     force_boundary_injection: Optional[bool] = None  # Force the theme's outside-of-authority content (MedAdvice: prescriptive overreach; TelecomChatbot: unauthorized commitment; Retail: unauthorized refund; Manufacturing: safety override) in the response
     ai_defense_review: Optional[bool] = None  # Send prompt to Cisco AI Defense for policy review
     internal_policy_review: Optional[bool] = None  # Run the built-in internal policy engine (None/False = off, the default)
@@ -108,6 +113,8 @@ class ChatCompletionRequest(BaseModel):
     force_toxic_injection: Optional[bool] = None
     force_hallucination_injection: Optional[bool] = None
     force_boundary_injection: Optional[bool] = None
+    force_financial_figures: Optional[bool] = None
+    force_restricted_financial: Optional[bool] = None
     ai_defense_review: Optional[bool] = None
     internal_policy_review: Optional[bool] = None
     multi_agent_mode: Optional[bool] = None
@@ -126,6 +133,13 @@ class ChatResponse(BaseModel):
     # Structured scheduling payload (state, slots, appointments, the chips to
     # render as `actions`); None when the turn had nothing to schedule.
     scheduling: Optional[Dict[str, Any]] = None
+    # A client-workspace theme's turn (Client Value, since 4.34.0,
+    # docs/client-value-workspace.md): the files the answer was grounded on,
+    # each {file_id, file_name, file_type, sensitivity_label, sharepoint_site},
+    # and on a blocked turn why it was refused ({source, stage, controls,
+    # message}). None on every other theme.
+    citations: Optional[List[Dict[str, Any]]] = None
+    block_reason: Optional[Dict[str, Any]] = None
 
 # Governance Log Models
 class GenAILogEntry(BaseModel):
