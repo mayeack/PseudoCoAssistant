@@ -735,27 +735,39 @@ for _ in names:
 want.append(("POST", AC + "/auth/runtime-token-exchange"))
 for c in CONTROLS["controls"]:
     want += [("POST", AC + "/evaluation")] * len(c["probes"]) + [("PATCH", AC + "/control-bindings/N")]
-check("push_controls --apply: probe stream, create+bind x5, token, probes then enable, in order", w == want,
-      str(w[:6]))
-probe = fake.sid("Client Value control probe")
+want += [("DELETE", AC + "/control-bindings/N")] * len(names) + [("DELETE", "/ao/api/projects/proj-1/log_streams/stream-N")]
+w = [(m, re.sub(r"stream-\d+", "stream-N", p)) for m, p in w]
+check("push_controls --apply: probe stream, create+bind x5, token, probes then enable, unbind and delete the "
+      "probe stream, in order", w == want, str(w[-8:]))
+probe = next(j["target_id"] for m, p_, j in fake.requests[mark:] if p_.endswith("/evaluation"))
 for nm in names:
     c = fake.control_named(nm)
     check(f"{nm}: enabled on Client Value after its probes passed", fake.binding_of(c["id"], cv)["enabled"])
-    check(f"{nm}: bound to the probe stream", fake.binding_of(c["id"], probe)["enabled"])
+check("push_controls --apply: the probe stream is gone after the run", not fake.sid("Client Value control probe")
+      and probe not in fake.streams and fake.sid("Client Value"))
+check("push_controls --apply: no binding is left on a stream that no longer exists",
+      all(b["target_id"] in fake.streams for b in fake.bindings.values()))
 foreign = fake.control_named("PseudoCoAssistant-someone-elses")
 check("push_controls never touches another Control", foreign and foreign["data"] == {"x": 1}
       and all(b["enabled"] for b in fake.bindings.values() if b["control_id"] == foreign["id"]))
 probes_sent = [j for m, p, j in fake.requests[mark:] if p.endswith("/evaluation")]
 check("probes go to the probe stream, never the Client Value stream",
-      probes_sent and all(j["target_id"] == probe for j in probes_sent))
+      probes_sent and all(j["target_id"] == probe != cv for j in probes_sent))
 
 # a clean re-run: the data already equals the definitions, the bindings are enabled
 mark = len(fake.requests)
 d, out = deps(fake)
 rc = push_controls.main(["--apply"], d)
-w = [m + " " + re.sub(r"/\d+", "/N", p_) for m, p_, _ in fake.requests[mark:] if m != "GET"]
-check("push_controls clean re-run: exit 0, probes only", rc == 0 and set(w) <= {
-    "POST /ao/agent-control/api/v1/auth/runtime-token-exchange", "POST /ao/agent-control/api/v1/evaluation"}, str(w))
+w = [m + " " + re.sub(r"stream-\d+", "stream-N", re.sub(r"/\d+", "/N", p_)) for m, p_, _ in fake.requests[mark:]
+     if m != "GET"]
+check("push_controls clean re-run: exit 0, a probe stream for the run, probes, then it is deleted", rc == 0
+      and set(w) == {"POST /ao/api/projects/proj-1/log_streams", "PUT /ao/agent-control/api/v1/control-bindings",
+                     "POST /ao/agent-control/api/v1/auth/runtime-token-exchange",
+                     "POST /ao/agent-control/api/v1/evaluation", "DELETE /ao/agent-control/api/v1/control-bindings/N",
+                     "DELETE /ao/api/projects/proj-1/log_streams/stream-N"}
+      and not fake.sid("Client Value control probe"), str(w))
+check("push_controls clean re-run: every binding it made is on the probe stream",
+      all(j["target_id"] != cv for m, p_, j in fake.requests[mark:] if m == "PUT" and p_.endswith("/control-bindings")))
 check("push_controls clean re-run: no PATCH of a binding and no PUT of data",
       not [x for x in w if x.startswith("PATCH") or x.endswith("/data")], str(w))
 check("push_controls clean re-run: every binding still enabled",
@@ -772,6 +784,8 @@ check("push_controls: a refused data update stops the run (exit 2)", rc == 2, ou
 check("push_controls: the RESULT line names every binding left disabled on Client Value",
       len(result) == 1 and "stopped" in result[0] and D.OFF_TOPIC in result[0] and D.UNASSIGNED in result[0]
       and all(nm not in result[0] for nm in names if nm not in (D.OFF_TOPIC, D.UNASSIGNED)), str(result))
+check("push_controls: a run that stops on an error still deletes the probe stream",
+      not fake.sid("Client Value control probe") and "deleted    the probe stream" in out.getvalue())
 check("push_controls: the bindings it names are the ones disabled",
       sorted(nm for nm in names if not fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"])
       == sorted([D.OFF_TOPIC, D.UNASSIGNED]))
@@ -794,10 +808,11 @@ check("push_controls: the others are enabled again",
       all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names if nm != D.STEER_FIGURES))
 w = [m + " " + p for m, p, _ in fake.requests[mark:] if m != "GET"]
 check("push_controls update: held off (PATCH) before the data is replaced, no new Control",
-      w[0].startswith("PATCH") and "PUT /ao/agent-control/api/v1/controls" not in w
-      and any(x.endswith("/data") for x in w))
-check("push_controls update: no second binding is created", not any(x.endswith("/control-bindings") and
-                                                                    x.startswith("PUT") for x in w))
+      w[0].endswith("/log_streams") and w[1].startswith("PATCH") and "PUT /ao/agent-control/api/v1/controls" not in w
+      and any(x.endswith("/data") for x in w), str(w[:3]))
+check("push_controls update: no second binding is created on Client Value",
+      not any(m == "PUT" and p_.endswith("/control-bindings") and j["target_id"] == cv
+              for m, p_, j in fake.requests[mark:]))
 check("push_controls: FAIL is reported", "FAIL" in out.getvalue())
 check("push_controls: the RESULT line names the binding a failed probe left disabled",
       any(l.startswith("RESULT:") and D.STEER_FIGURES in l for l in out.getvalue().splitlines()))
@@ -822,8 +837,13 @@ check("push_controls: a stopped run names exactly the bindings disabled on Clien
       len(result) == 1 and sorted(nm for nm in names if nm in result[0]) == disabled_now,
       f"{result} vs {disabled_now}")
 fake.refuse_data = set()
-# ... also when the run stops on the very next read, the probe stream's bindings
-fake.refuse_bindings = {fake.sid("Client Value control probe")}
+# ... also when the run stops on the very next read, the bindings of a probe stream an
+# earlier run could not delete
+leftover = fake.add_stream("Client Value control probe")
+for nm in names:
+    fake.bindings[next(fake._ids)] = {"control_id": fake.control_named(nm)["id"], "target_id": leftover,
+                                      "enabled": True}
+fake.refuse_bindings = {leftover}
 d, out = deps(fake)
 rc = push_controls.main(["--apply"], d)
 result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
@@ -832,8 +852,25 @@ check("push_controls: a run that stops reading the probe stream's bindings still
       and sorted(nm for nm in names if nm in result[0]) == disabled_now, f"{result} vs {disabled_now}")
 fake.refuse_bindings = set()
 d, out = deps(fake)
+check("push_controls: the dry run says a probe stream is left from an earlier run",
+      push_controls.main([], d) == 0 and "left from an earlier run" in out.getvalue(), out.getvalue()[-300:])
+mark = len(fake.requests)
+d, out = deps(fake)
 check("push_controls: the next run enables all five", push_controls.main(["--apply"], d) == 0
       and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
+check("push_controls: the next run probes on the leftover probe stream, then deletes it",
+      leftover not in fake.streams and not [m for m, p_, _ in fake.requests[mark:] if p_.endswith("/log_streams")]
+      and not [b for b in fake.bindings.values() if b["target_id"] == leftover])
+# a probe stream that holds another Control's binding is kept, ours are removed from it
+shared = fake.add_stream("Client Value control probe")
+fake.bindings[next(fake._ids)] = {"control_id": foreign["id"], "target_id": shared, "enabled": True}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+check("push_controls: a probe stream with another Control's binding is kept, ours are removed", rc == 0
+      and shared in fake.streams and [b["control_id"] for b in fake.bindings.values() if b["target_id"] == shared]
+      == [foreign["id"]] and "kept       the probe stream" in out.getvalue(), out.getvalue()[-300:])
+fake.bindings = {i: b for i, b in fake.bindings.items() if b["target_id"] != shared}
+fake.streams.pop(shared); fake.metric.pop(shared)
 # a first run that stops at the first create names all five (none is bound yet)
 
 
@@ -855,7 +892,11 @@ result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
 check("push_controls: a first run that stops at once names all five as not enabled",
       rc == 2 and len(result) == 1 and all(nm in result[0] for nm in names), str(result))
 
-# rollback
+# rollback (a probe stream an earlier run left behind, with our bindings on it)
+leftover = fake.add_stream("Client Value control probe")
+for nm in names:
+    fake.bindings[next(fake._ids)] = {"control_id": fake.control_named(nm)["id"], "target_id": leftover,
+                                      "enabled": True}
 before = fake.snapshot()
 d, out = deps(fake)
 push_controls.main(["--delete"], d)
