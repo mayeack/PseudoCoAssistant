@@ -299,6 +299,10 @@ check("the node module calls no model", "invoke_agent" not in Path(scope_node.__
 # ====================================================================== 3. contract fields
 print("\n[3] contract fields on every event")
 _llm = []
+_PLAIN_REPLY = "The minutes record the decision and the figure (Source: minutes.docx)."
+_FIGURE_REPLY = "Net revenue was $4,708.7m, up 4.7% (Source: accounts.xlsx)."
+#: What the fake model answers; a test that needs a figure in the answer swaps it.
+_REPLY = [_PLAIN_REPLY]
 
 
 def fake_llm(settings_, *, agent_name, system, messages, **kw):
@@ -306,8 +310,7 @@ def fake_llm(settings_, *, agent_name, system, messages, **kw):
     if agent_name.endswith("_agent_control_steer_agent"):
         content = "The minutes record the decision (Source: minutes.docx)."
     else:
-        content = json.dumps({"reply": "The minutes record the decision and the figure (Source: minutes.docx).",
-                              "severity": "LOW", "confidence": 0.8})
+        content = json.dumps({"reply": _REPLY[0], "severity": "LOW", "confidence": 0.8})
     return NormalizedLLMResponse(id="r", content=content, model="fake-model", input_tokens=11,
                                  output_tokens=7, stop_reason="end_turn")
 
@@ -438,16 +441,31 @@ try:
     check("the prompt stage received the scope facts", _ctx.get("client_access") == "not_assigned"
           and _ctx.get("requested_client") == B and _ctx.get("assigned_clients") == A, str(_ctx))
 
+    # The figures steer is corrected by the app itself (backend/services/steer_corrections):
+    # the figures are withheld, the Control's message goes under the answer, no second model call.
+    _notice = "Financial figures are not shown in chat."
     _steer = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-steer-financial-figures"], decisions=["steer"],
-                               stage="post", steering=["Remove every financial figure."])
+                               stage="post", steering=[_notice],
+                               guidance_by_control={"PseudoCoAssistant-steer-financial-figures": _notice})
     stub = _Stub(post=_steer, recheck=ac.ControlVerdict(stage="post"))
     ac_node.agent_control_client = stub
-    res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
+    _REPLY[0] = _FIGURE_REPLY
+    try:
+        res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
+    finally:
+        _REPLY[0] = _PLAIN_REPLY
     chat = [e for e in evs if e.get("operation_name") == "chat"][-1]
-    check("steered: two model calls, steer outcome applied", not contract_ok(chat)
-          and chat["model_call_count"] == 2 and chat["steer_outcome"] == "applied" and chat["turn_outcome"] == "steer"
+    check("steered: one model call, steer outcome applied", not contract_ok(chat)
+          and chat["model_call_count"] == 1 and chat["steer_outcome"] == "applied" and chat["turn_outcome"] == "steer"
           and chat["control_decision_pre"] == "allow" and chat["control_decision_post"] == "steer",
           str({k: chat.get(k) for k in CONTRACT}))
+    check("steered: the consultant gets the answer with each figure withheld and the Control's message under it",
+          "$4,708.7m" not in res["message"] and "4.7%" not in res["message"]
+          and "Net revenue was [figure withheld], up [figure withheld] (Source: accounts.xlsx)." in res["message"]
+          and res["message"].rstrip().endswith(_notice), res["message"])
+    check("steered: answer_chars is the length of what was delivered",
+          chat["answer_chars"] == len("Net revenue was [figure withheld], up [figure withheld] (Source: accounts.xlsx)."
+                                      "\n\n" + _notice), str(chat["answer_chars"]))
     _post_ctx = [c[1].get("context") for c in stub.calls if c[0] == "post"]
     check("the response stage and the steer re-check received the facts",
           len(_post_ctx) == 2 and all(c and c.get("skill") == "summarise_document" for c in _post_ctx), str(_post_ctx))
@@ -866,8 +884,9 @@ def _lr_boom(*_a, **_k):
 governance_logger.log_response = _lr_boom
 try:
     for _stream in (False, True):
-        stub = _Stub(pre=_observe, post=_steer_post)
+        stub = _Stub(pre=_observe, post=_steer_post, recheck=ac.ControlVerdict(stage="post"))
         ac_node.agent_control_client = stub
+        _REPLY[0] = _FIGURE_REPLY
         try:
             if _stream:
                 _events.clear()
@@ -882,13 +901,14 @@ try:
                 res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
         finally:
             ac_node.agent_control_client = _saved
+            _REPLY[0] = _PLAIN_REPLY
         _err = [e for t, e in _all if t == "error"]
         check(f"the graph fails after the response stage{' (stream)' if _stream else ''}: "
               "both stages' decisions on the error event, turn_outcome error",
               len(_err) == 1 and labels(_err[0]) == {
                   "operation_name": "error", "control_decision_pre": "allow", "control_decision_post": "steer",
                   "controls_matched": "PseudoCoAssistant-observe-client-access,PseudoCoAssistant-steer-financial-figures",
-                  "steer_outcome": "", "turn_outcome": "error"},
+                  "steer_outcome": "applied", "turn_outcome": "error"},
               str(labels(_err[0])) if _err else str([labels(e) for _t, e in _all]))
 finally:
     governance_logger.log_response = _orig_lr

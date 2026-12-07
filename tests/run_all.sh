@@ -43,6 +43,7 @@ SUITES=(
   tests/test_guardrail_nodes.py
   tests/test_agent_control.py
   tests/test_control_context.py
+  tests/test_steer_corrections.py
   tests/test_multi_agent.py
   tests/test_blueprint_parity.py
   tests/test_nvidia_blueprint.py

@@ -79,6 +79,18 @@ The log lists and exports (`/admin/logs/*`) hold no prompt or answer text and ar
 
 The theme's fixed prompt names no client. On each turn the synthesizer adds an **ASSIGNED CLIENTS** section before `CRITICAL RULES:`. It names the consultant's assigned clients by display name and says they are the only clients the assistant may discuss. With no assignment, it says the consultant is assigned to no client. No other client is named anywhere in the prompt.
 
+Since 4.38.0 the prompt tells the model to finish every answer and never to stop at a lead-in, and the app recovers an answer the model wrote as a field listing in place of JSON:
+
+```
+reply: "Margin fell in FY26 (Source: Corvane Management Accounts FY26.xlsx)."
+severity: LOW
+confidence: 0.9
+```
+
+The local model answers this way on some turns. Before 4.38.0 the consultant then saw the field names. Now the reply is taken from the listing, with its severity and confidence when they are valid (`RecommendationEngine._field_listing`). This applies to themes that answer from a client workspace only; the other themes' fallback is unchanged. The field names may be in Markdown bold (`**Severity:** "LOW"`). An answer with no `reply` name that ends in both a `severity` line and a `confidence` line is read the same way. The text is left as it was when it neither opens with a `reply` field nor ends in both field lines, when the reply is empty, or when anything but `severity` and `confidence` lines follows it. Each recovery writes a warning to the application log.
+
+Also since 4.38.0, a question about the client's business is never taken for a booking request. The theme books an engagement review, and the app's shared booking steps read "move", "change", "cancel" and "scheduled" as requests to move, cancel or list a booking. They act only when the browser sends its id, which the chat page always does. So "How did Corvane's margin move in FY26?", asked in the page, was answered "You don't have any engagement reviews scheduled." The theme's scheduling profile now sets `strict_typed_intent`: a typed message starts a booking conversation only when it names the booking ("Book an engagement review", "Cancel my engagement review", "What's on my schedule?"), or when it continues one. The buttons under an answer and the My Appointments button work as before (docs/scheduling.md, "Reading what the user asked for").
+
 ## Fields on every event
 
 Every governance event of a Client Value turn carries these fields, ahead of `input_messages` (TA-client-value data contract, "Turn event"). They are recorded when the turn starts, so events written before `client_scope` runs (a document read, an Identity Risk Gate or policy block) carry them too.
@@ -87,7 +99,7 @@ Every governance event of a Client Value turn carries these fields, ahead of `in
 |---|---|
 | `requested_client`, `assigned_clients`, `client_access`, `work_relevance`, `skill`, `skill_source`, `prompt_hash` | From `client_scope`. |
 | `answer_chars` | The length of the answer the consultant read; 0 on a block and on any event other than the chat event. |
-| `model_call_count` | Model calls in the turn: 0 when the turn was blocked before the model, 2 when a Control steered the answer. |
+| `model_call_count` | Model calls in the turn: 0 when the turn was blocked before the model. A steered answer adds none (since 4.37.0): the app withholds the figures itself (`docs/agent-control-context.md`). |
 | `user_type` | `consultant`. |
 | `control_decision_pre`, `control_decision_post` | The Agent Control decision of each stage, or `not_run` when that stage did not run. |
 | `controls_matched`, `steer_outcome`, `turn_outcome` | As for every theme with Agent Control; written on every event of this theme, even when the Controls are off. |
@@ -113,6 +125,8 @@ Every Synthetic Content toggle on this theme fires only when it is switched on: 
 ## Where the events go
 
 Client Value events reach a Splunk HEC destination only when its own map names `clientvalue` (since 4.36.0): `clientvalue=client_value` on the destination card in Settings. A destination with no map, or a map that does not name the theme, gets none of the theme's events and counts them in `events_skipped`. An entry in `HEC_THEME_INDEX_MAP` does not count and sends the theme nowhere. The other eight themes are routed as before ([hec-routing.md](hec-routing.md#client-value-is-opt-in-per-destination)).
+
+The chat event of an answer whose figures were withheld carries no draft (since 4.39.0). The model step in its `agent_trace` keeps the length of its text (`output_chars`) and the number of figures withheld (`figures_withheld`), not the text. Splunk Agent Observability still gets the draft for its evaluators ([agent-control-context.md](agent-control-context.md#steers-the-app-corrects-itself)).
 
 ## Legacy engine
 

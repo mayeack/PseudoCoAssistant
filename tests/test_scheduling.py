@@ -160,6 +160,54 @@ check("'no' to the resolved check -> not_resolved", P("No, not really", checked,
 check("'still' to the resolved check -> not_resolved", P("still hurts", checked, []) == {"action": "not_resolved", "page": 0})
 check("'yes' to the resolved check -> resolved", P("Yes, that helped, thanks", checked, []) == {"action": "resolved"})
 check("a new question after the check is not scheduling", P("What about my headache?", checked, []) is None)
+# A theme whose work questions use scheduling words (Client Value): a typed
+# intent that would START a booking conversation stands only when the message
+# names the booking or continues a booking exchange. Other profiles: unchanged.
+cv = THEMES["clientvalue"].scheduling
+stands = sched.typed_intent_stands
+check("clientvalue asks for the booking to be named; medadvice does not",
+      cv.strict_typed_intent is True and med.strict_typed_intent is False
+      and [k for k, t in THEMES.items() if t.scheduling.strict_typed_intent] == ["clientvalue"])
+for msg, act in (("How did Corvane's margin move in FY26, per the management accounts?", "reschedule"),
+                 ("What would change if Corvane delayed the price rise?", "reschedule"),
+                 ("Why did the committee postpone the decision?", "reschedule"),
+                 ("Should Corvane cancel the price rise?", "cancel"),
+                 ("What is scheduled for the next steering committee?", "list"),
+                 ("Set up a brief for tomorrow's meeting with the CFO.", "accept")):
+    a, after = P(msg, None, []), P(msg, checked, [])
+    check(f"a work question the parser reads as {act} does not stand on clientvalue: {msg[:38]!r}",
+          (a or {}).get("action") == act and stands(a, msg, None, cv) is False
+          and (after is None or stands(after, msg, checked, cv) is False), str(a))
+    check(f"... and still stands on a profile without the flag: {msg[:38]!r}", stands(a, msg, None, med) is True)
+for msg, act in (("Book an engagement review.", "accept"), ("Cancel my engagement review.", "cancel"),
+                 ("Move my engagement review to Friday.", "reschedule"), ("Reschedule my engagement reviews", "reschedule"),
+                 ("What's on my schedule?", "list"), ("cancel my appointment", "cancel"), ("move my booking", "reschedule")):
+    a = P(msg, None, [])
+    check(f"a message that names the booking stands on clientvalue: {msg!r}",
+          (a or {}).get("action") == act and stands(a, msg, None, cv) is True, str(a))
+listed_meta = {"state": "listed", "page": 0, "slots": [], "pending": None, "appointments": [{"id": "a1", "day": "Friday", "time": "9:00 AM"}]}
+slot_meta = {"state": "rescheduling", "page": 0, "slots": sd, "pending": {"awaiting": "slot", "reschedule_id": "a1"}, "appointments": []}
+check("inside a booking exchange the short forms stand on clientvalue",
+      stands(P("cancel the first one", listed_meta, []), "cancel the first one", listed_meta, cv) is True
+      and stands(P("move it to Friday", listed_meta, []), "move it to Friday", listed_meta, cv) is True
+      and stands(P("change it", slot_meta, []), "change it", slot_meta, cv) is True
+      and stands(P("yes please", offered, []), "yes please", offered, cv) is True)
+check("an intent that only continues an exchange always stands on clientvalue",
+      stands({"action": "not_resolved", "page": 0}, "No, I need more", checked, cv) is True
+      and stands({"action": "resolved"}, "Yes, that covers it", checked, cv) is True
+      and stands({"action": "book", "slot_id": "x"}, "the second one", offered, cv) is True
+      and stands({"action": "decline"}, "no thanks", offered, cv) is True
+      and stands(None, "anything", None, cv) is True)
+check("after a booking is made or closed, a work question does not reopen it",
+      all(stands(P("How did the margin move?", {"state": st_}, []), "How did the margin move?", {"state": st_}, cv) is False
+          for st_ in ("booked", "rescheduled", "cancelled", "declined", "resolved", "check_resolved")))
+check("names_booking reads the theme's own noun, singular and plural, and generic booking words",
+      sched.names_booking("my Engagement  Reviews", cv) and sched.names_booking("an engagement review", cv)
+      and sched.names_booking("my appointments", cv) and sched.names_booking("my calendar", cv)
+      and not sched.names_booking("the last status review", cv) and not sched.names_booking("the engagement letter", cv)
+      and sched.names_booking("my consultation", THEMES["taxadvice"].scheduling) == (
+          THEMES["taxadvice"].scheduling.appointment_noun == "consultation"))
+
 pending_name = {"state": "awaiting_name", "page": 0, "slots": [], "appointments": [],
                 "pending": {"awaiting": "name", "slot_id": slots[0].slot_id}}
 check("bare name while awaiting one", P("Alex Rivera", pending_name, []) == {"action": "book", "slot_id": slots[0].slot_id, "name": "Alex Rivera"})
