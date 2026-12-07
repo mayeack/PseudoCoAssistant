@@ -92,6 +92,12 @@ the control span carries `agent_control_steer_outcome` and
 and its tokens count toward the turn. The Synthetic Content `*_detected` flags
 are re-read from the rewrite, because they describe what was delivered.
 
+A steer Control can instead have a correction the app makes itself, with no
+model call (since 4.37.0): the app withholds what the Control's pattern found,
+puts the Control's message under the answer, and has the Controls check the
+result. Client Value's figures Control is the one that has it. See
+[agent-control-context.md](agent-control-context.md#steers-the-app-corrects-itself).
+
 ## Configuration
 
 ```

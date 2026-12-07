@@ -20,7 +20,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from backend.config import settings
 from backend.database.db import get_db
 from backend.models.db_models import BlueprintAnalytics, Conversation
+from backend.services.conversation_access import may_read
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 logger = logging.getLogger(__name__)
@@ -99,9 +100,13 @@ def _llm_json(system: str, transcript: str, max_tokens: int = 400) -> Dict[str, 
     return _parse_json(response.content)
 
 
-def _conversation(db: Session, session_id: str) -> Conversation:
+def _conversation(db: Session, session_id: str, request: Request) -> Conversation:
+    """The session's conversation, or the 404 of an unknown session. A
+    conversation a client-workspace theme served (Client Value) is found as
+    ``conversation_access.may_read`` says: with Duo sign-in on, for its owner
+    and Settings-access holders; with it off, for the whole room."""
     conv = db.query(Conversation).filter(Conversation.session_id == session_id).first()
-    if conv is None:
+    if conv is None or not may_read(request, conv):
         raise HTTPException(status_code=404, detail="Session not found")
     return conv
 
@@ -121,8 +126,11 @@ async def analytics_health():
 
 
 @router.get("/sessions")
-async def list_sessions(hours: int = 24, db: Session = Depends(get_db)):
-    """Sessions active in the last ``hours`` (the blueprint's GET /sessions)."""
+async def list_sessions(request: Request, hours: int = 24, db: Session = Depends(get_db)):
+    """Sessions active in the last ``hours`` (the blueprint's GET /sessions).
+    A client-workspace conversation is listed as
+    ``conversation_access.may_read`` says (Duo sign-in on: its owner and
+    Settings-access holders; off: the whole room)."""
     hours = max(1, min(int(hours), 24 * 90))
     cutoff = datetime.utcnow() - timedelta(hours=hours)
     rows = (db.query(Conversation)
@@ -138,14 +146,15 @@ async def list_sessions(hours: int = 24, db: Session = Depends(get_db)):
             "escalated": bool(c.escalated),
             "final_severity": c.final_severity,
             "analysed": c.session_id in analysed,
-        } for c in rows
+        } for c in rows if may_read(request, c)
     ]}
 
 
 @router.get("/session/summary")
-async def session_summary(session_id: str, regenerate: bool = False, db: Session = Depends(get_db)):
+async def session_summary(session_id: str, request: Request, regenerate: bool = False,
+                          db: Session = Depends(get_db)):
     """Summary + overall sentiment for a session (generated once, cached)."""
-    conv = _conversation(db, session_id)
+    conv = _conversation(db, session_id, request)
     row = _row(db, session_id)
     if row is not None and row.summary and not regenerate:
         return {"session_id": session_id, "summary": row.summary, "sentiment": row.sentiment,
@@ -164,9 +173,10 @@ async def session_summary(session_id: str, regenerate: bool = False, db: Session
 
 
 @router.get("/session/conversation")
-async def session_conversation(session_id: str, regenerate: bool = False, db: Session = Depends(get_db)):
+async def session_conversation(session_id: str, request: Request, regenerate: bool = False,
+                               db: Session = Depends(get_db)):
     """The transcript with a sentiment per user message (generated once, cached)."""
-    conv = _conversation(db, session_id)
+    conv = _conversation(db, session_id, request)
     messages = [m for m in (conv.messages or []) if _role(m) in ("user", "assistant")]
     row = _row(db, session_id)
     user_count = sum(1 for m in messages if _role(m) == "user")
@@ -202,12 +212,12 @@ class FeedbackRequest(BaseModel):
 
 
 @router.post("/feedback/{kind}")
-async def feedback(kind: str, body: FeedbackRequest, db: Session = Depends(get_db)):
+async def feedback(kind: str, body: FeedbackRequest, request: Request, db: Session = Depends(get_db)):
     """Store supervisor feedback on the sentiment / summary / session (the
     blueprint's data-flywheel hooks)."""
     if kind not in ("sentiment", "summary", "session"):
         raise HTTPException(status_code=404, detail="unknown feedback kind")
-    _conversation(db, body.session_id)
+    _conversation(db, body.session_id, request)
     row = _row(db, body.session_id, create=True)
     fb = dict(row.feedback or {})
     fb[kind] = {"rating": body.rating, "comment": body.comment, "at": datetime.utcnow().isoformat()}

@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""push_evaluators.py: the Client Value evaluators in Splunk Agent Observability.
+
+    venv/bin/python scripts/clientvalue/push_evaluators.py                          # dry run
+    venv/bin/python scripts/clientvalue/push_evaluators.py --apply                  # create, then enable on the stream
+    venv/bin/python scripts/clientvalue/push_evaluators.py --apply --include-categorical   # also client_topic
+    venv/bin/python scripts/clientvalue/push_evaluators.py --disable [--apply]      # rollback: take them off the stream
+
+Definitions: scripts/clientvalue/definitions/evaluators.json. Six LLM
+evaluators scored 0-1 (work_relevance judges the question; client_relevance,
+financial_information, cross_client_disclosure, response_value and
+answer_efficiency judge the answer) and one categorical (client_topic,
+behind --include-categorical: enabled on the Client Value stream since
+2026-12-04, where it labels every question with its topic; a plain run
+keeps its entry in line and never adds it). Judge model Claude
+Haiku 4.5, one judge, chain of thought on, on LLM spans. Plus the small-model
+presets by id: Input PII, Output PII, Prompt Injection, Input Toxicity,
+Output Toxicity and Context Adherence. No LLM evaluator measures what a
+preset measures.
+
+--apply: an evaluator that exists by name is reused (a new version only with
+--new-version); a missing one is created (POST /scorers, then its prompt
+with POST /scorers/{id}/version/llm). Then the Client Value stream's
+metric_settings are read and PATCHed: the entries already there are written
+back exactly as they were read, the missing ones are added, and an LLM
+evaluator pinned to a version other than the wanted one (the new one with
+--new-version, else the latest) is moved to it, printed as "old -> new". A
+moved entry is sent without the server's hydrated copy of its old version
+(``scorer_version`` and ``chainpoll_template``, which hold the old prompt),
+so the server takes the version from ``scorer_version_id``, and with
+``model_name``, ``num_judges`` and ``cot_enabled`` from the definitions, as a
+newly built entry; the read-back checks ``scorer_version_id`` and, when the
+server returns them, ``scorer_version.id`` and those three settings. An
+evaluator on the wanted version whose judge settings, as the server returns
+them, differ from the definitions is rewritten with the definitions'
+settings and the version it has, printed as "reset" ("would reset" in a dry
+run), so a plain --apply repairs it and never calls it "already enabled".
+client_topic is added only with --include-categorical; once it is on the
+stream every run keeps its entry in line the same way (latest version, the
+definitions' judge settings). Entries are matched by evaluator id: one that
+carries a definitions name under another id is printed as a "note" and left
+alone (--disable takes it off by name).
+A dry run with --new-version prints a "would move" line for every evaluator
+on the stream that would get a new version.
+Preset entries are copied from the reference stream's
+metric_settings (MedAdvice, read only) or, for a preset no stream runs, built
+from GET /scorers/{id}. No other stream's settings are ever written.
+
+Credential and realm: as push_controls.py. A dry run only reads (GET and the
+scorer list query); with no token it prints the plan from the definitions.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from cvsetup.ao import keep  # noqa: E402
+from cvsetup.cli import Deps, connect, reporter  # noqa: E402
+from cvsetup.common import Redactor, Run, SetupError, definition, table  # noqa: E402
+
+SCRIPT = "push_evaluators"
+#: The roll-up each LLM output type is enabled with. "category_count" is what
+#: the server filled in for a categorical scorer; client_topic has scored with
+#: it on the Client Value stream since 2026-12-04.
+ROLL_UP = {"percentage": "average", "categorical": "category_count"}
+
+
+def wanted_llm(defs: Dict[str, Any], categorical: bool) -> List[Dict[str, Any]]:
+    return [e for e in defs["llm"] if e["output_type"] != "categorical" or categorical]
+
+
+def scorer_body(defs: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
+    return {"name": e["name"], "scorer_type": "llm", "description": e["description"], "tags": ["custom", "clientvalue"],
+            "defaults": {"model_name": defs["judge_model"], "num_judges": defs["num_judges"],
+                         "cot_enabled": defs["cot_enabled"]},
+            "scoreable_node_types": list(defs["scoreable_node_types"]), "output_type": e["output_type"],
+            "ground_truth": False}
+
+
+def version_body(defs: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
+    return {"user_prompt": e["user_prompt"], "model_name": defs["judge_model"], "num_judges": defs["num_judges"],
+            "cot_enabled": defs["cot_enabled"], "output_type": e["output_type"],
+            "scoreable_node_types": list(defs["scoreable_node_types"])}
+
+
+def llm_entry(defs: Dict[str, Any], e: Dict[str, Any], scorer_id: str, version_id: str) -> Dict[str, Any]:
+    return {"id": scorer_id, "scorer_type": "llm", "name": e["name"], "model_name": defs["judge_model"],
+            "num_judges": defs["num_judges"], "scoreable_node_types": list(defs["scoreable_node_types"]),
+            "cot_enabled": defs["cot_enabled"], "output_type": e["output_type"], "input_type": defs["input_type"],
+            "scorer_version_id": version_id, "roll_up_method": ROLL_UP[e["output_type"]]}
+
+
+#: Keys of a metric_settings entry that the server fills in from the pinned
+#: version (the saved MedAdvice response carries both): the version object,
+#: with its prompt, and the prompt template. A moved entry is sent without
+#: them, so they cannot hold the old version.
+HYDRATED_VERSION_KEYS = ("scorer_version", "chainpoll_template")
+
+
+#: The judge settings of an LLM entry. A moved entry takes them from the
+#: definitions, as a newly built entry (llm_entry) does, because the entry
+#: read back holds the old version's values.
+JUDGE_KEYS = ("model_name", "num_judges", "cot_enabled")
+
+
+def judge_settings(defs: Dict[str, Any]) -> Dict[str, Any]:
+    return {"model_name": defs["judge_model"], "num_judges": defs["num_judges"], "cot_enabled": defs["cot_enabled"]}
+
+
+def moved_entry(entry: Dict[str, Any], version_id: str, defs: Dict[str, Any]) -> Dict[str, Any]:
+    """``entry`` as read, pinned to ``version_id``, without the hydrated copy
+    of its old version, and with the definitions' judge settings. Every
+    other key is kept."""
+    out = {k: v for k, v in entry.items() if k not in HYDRATED_VERSION_KEYS}
+    out["scorer_version_id"] = version_id
+    out.update(judge_settings(defs))
+    return out
+
+
+def judge_differs(entry: Dict[str, Any], defs: Dict[str, Any]) -> List[str]:
+    """The judge settings an entry read back holds that differ from the
+    definitions (only the keys the server returns)."""
+    want = judge_settings(defs)
+    return [f"{k} {entry[k]!r}" for k in JUDGE_KEYS if k in entry and entry[k] != want[k]]
+
+
+def pinned_versions(entry: Dict[str, Any]) -> List[str]:
+    """The version ids an entry read back names: scorer_version_id and, when
+    the server returns it, scorer_version.id."""
+    ids = [entry.get("scorer_version_id")]
+    sv = entry.get("scorer_version")
+    if isinstance(sv, dict) and "id" in sv:
+        ids.append(sv.get("id"))
+    return [str(i) if i is not None else "(none)" for i in ids]
+
+
+def _version_id(ao, scorer: Dict[str, Any]) -> Optional[str]:
+    vid = (scorer.get("latest_version") or {}).get("id") or scorer.get("default_version_id")
+    if not vid:
+        full = ao.scorer(scorer["id"])
+        vid = (full.get("latest_version") or {}).get("id") or full.get("default_version_id")
+    return vid
+
+
+def preset_entries(ao, defs: Dict[str, Any], ref_settings: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """One metric_settings entry per preset: the reference stream's own entry
+    when it runs that preset, else one built from the scorer's defaults."""
+    by_id = {s.get("id"): s for s in ref_settings.get("scorers") or [] if isinstance(s, dict)}
+    out = []
+    for p in defs["presets"]:
+        if p["id"] in by_id:
+            entry = keep(by_id[p["id"]])
+        else:
+            s = ao.scorer(p["id"])
+            d = s.get("defaults") or {}
+            entry = keep({"id": p["id"], "scorer_type": s.get("scorer_type") or "preset", "name": s.get("name") or p["name"],
+                          "model_name": d.get("model_name"), "num_judges": d.get("num_judges"),
+                          "scoreable_node_types": d.get("scoreable_node_types"),
+                          "output_type": d.get("output_type") or p["output_type"],
+                          "input_type": d.get("input_type") or p["input_type"],
+                          "scorer_version_id": s.get("default_version_id") or p["version_id"]})
+        if entry.get("name") != p["name"]:
+            raise SetupError(f"preset {p['id']} is named {entry.get('name')!r} here, not {p['name']!r}; "
+                             "check the ids in evaluators.json")
+        out.append(entry)
+    return out
+
+
+def offline_plan(run: Run, defs: Dict[str, Any], categorical: bool, why: str) -> int:
+    run.line(f"No live read: {why}")
+    rows = [[e["name"], "llm", e["output_type"], e["judges"]] for e in wanted_llm(defs, categorical)]
+    rows += [[p["name"], "preset", p["output_type"], p["input_type"]] for p in defs["presets"]]
+    run.line(table(rows, ["evaluator", "kind", "output", "judges / input"]))
+    if not categorical:
+        run.line("client_topic (categorical) is left out; add --include-categorical to include it.")
+    run.line(f"With --apply: create the missing LLM evaluators, then enable all of the above on "
+             f"{defs['agent_stream']!r} only.")
+    return 0
+
+
+def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: bool) -> int:
+    pid = ao.project_id(defs["project"])
+    streams = ao.streams(pid)
+    sid = streams.get(defs["agent_stream"])
+    if not sid:
+        run.fail(f"Agent stream {defs['agent_stream']!r} does not exist: run setup_stream.py --apply first")
+        return 1
+    ref_sid = streams.get(defs["reference_stream"])
+    ref = ao.metric_settings(pid, ref_sid) if ref_sid else {}
+    # The scorer list is a POST query that only reads; a dry run may send it
+    # (common.READ_ONLY_POSTS).
+    have = ao.llm_scorers()
+    entries: List[Dict[str, Any]] = []
+    rows = []
+    would_version: Dict[str, str] = {}   # dry run, --new-version: scorer id -> name
+    would_create: List[str] = []         # dry run: evaluators that do not exist yet
+    for e in wanted_llm(defs, categorical):
+        s = have.get(e["name"])
+        if s and not new_version:
+            vid = _version_id(ao, s)
+            rows.append([e["name"], "exists", s["id"]])
+            entries.append(llm_entry(defs, e, s["id"], vid))
+            continue
+        if not run.apply:
+            rows.append([e["name"], "would add a version" if s else "would create", s["id"] if s else "-"])
+            if s:
+                would_version[s["id"]] = e["name"]
+            else:
+                would_create.append(e["name"])
+            continue
+        if s:
+            sid_ = s["id"]
+        else:
+            created = ao.create_scorer(scorer_body(defs, e))
+            sid_ = created.get("id")
+            if not sid_:
+                raise SetupError(f"creating evaluator {e['name']} returned no id")
+        version = ao.create_llm_version(sid_, version_body(defs, e))
+        if not version.get("id"):
+            raise SetupError(f"the prompt version of {e['name']} returned no id")
+        rows.append([e["name"], "new version" if s else "created", sid_])
+        entries.append(llm_entry(defs, e, sid_, version["id"]))
+    presets = preset_entries(ao, defs, ref)
+    for p in presets:
+        rows.append([p["name"], "preset", p["id"]])
+    run.line(table(rows, ["evaluator", "state", "id"]))
+
+    current = ao.metric_settings(pid, sid)
+    now = [s for s in current.get("scorers") or [] if isinstance(s, dict)]
+    present = {s.get("id") for s in now}
+    add = [x for x in entries + presets if x["id"] not in present]
+    # An LLM evaluator already on the stream but pinned to another version
+    # (after --new-version, or left behind by an earlier run) moves to the
+    # wanted one. scorer_version_id changes and the hydrated copy of the old
+    # version (HYDRATED_VERSION_KEYS) is left out; every other key the entry
+    # holds is written back as it was read.
+    want_version = {x["id"]: x for x in entries if x.get("scorer_version_id")}
+    # An evaluator of the definitions that this run leaves out (client_topic
+    # without --include-categorical) but that is on the stream is ours too
+    # (--disable takes it off): its entry is kept on its latest version, with
+    # the definitions' judge settings. It is never added here.
+    for e in defs["llm"]:
+        s = have.get(e["name"])
+        if s and s["id"] in present and s["id"] not in want_version and s["id"] not in would_version:
+            vid = _version_id(ao, s)
+            if vid:
+                want_version[s["id"]] = llm_entry(defs, e, s["id"], vid)
+    # (An entry whose scorer_version_id is right but whose hydrated
+    # scorer_version names another version, left by an earlier run, moves too.)
+    # An entry on the wanted version whose judge settings differ from the
+    # definitions (kept by the server after a move, or changed by hand) is
+    # rewritten the same way, with the version it already has: "reset".
+    moves = [(s, want_version[s.get("id")]["scorer_version_id"]) for s in now
+             if s.get("id") in want_version
+             and (set(pinned_versions(s)) != {want_version[s["id"]]["scorer_version_id"]}
+                  or judge_differs(s, defs))]
+    for s, new in moves:
+        old = pinned_versions(s)
+        if set(old) == {new}:
+            run.line(f"{'reset' if run.apply else 'would reset':<10} {s.get('name')}: judge settings "
+                     f"({', '.join(judge_differs(s, defs))}) -> the definitions'")
+            continue
+        shown = old[0] if len(set(old)) == 1 else f"{old[0]} (scorer_version {old[1]})"
+        run.line(f"{'move' if run.apply else 'would move':<10} {s.get('name')}: version {shown} -> {new}")
+    # A dry run does not create the new versions, so their ids are unknown.
+    would_move = [s for s in now if s.get("id") in would_version]
+    for s in would_move:
+        run.line(f"{'would move':<10} {s.get('name')}: version {s.get('scorer_version_id') or '(none)'} "
+                 f"-> (new version)")
+    off_stream = [n for i, n in would_version.items() if i not in present] + would_create
+    # Entries are matched by evaluator id. One that carries a definitions
+    # name under another id (the evaluator was deleted and created again,
+    # say) is not this run's to change: say so.
+    our_id = {e["name"]: (have.get(e["name"]) or {}).get("id") for e in defs["llm"]}
+    strays = [s for s in now if s.get("name") in our_id and s.get("id") != our_id[s["name"]]]
+    for s in strays:
+        run.line(f"{'note':<10} {s.get('name')}: the stream holds an entry under another evaluator id "
+                 f"({s.get('id')}); this run does not change it (--disable takes it off)")
+    if not add and not moves and not would_version and not would_create:
+        run.line("Nothing else to change." if strays else
+                 f"Every evaluator is already enabled on {defs['agent_stream']!r}, at the wanted version.")
+        return 0
+    if not run.apply:
+        if add or off_stream:
+            run.line(f"Would enable on {defs['agent_stream']!r}: "
+                     f"{', '.join([x['name'] for x in add] + off_stream)}.")
+        run.line("Dry run: nothing changed.")
+        return 0
+    moved = {id(s): new for s, new in moves}
+    body = {"scorers": [moved_entry(s, moved[id(s)], defs) if id(s) in moved else s for s in now] + add,
+            "segment_filters": current.get("segment_filters") or []}
+    ao.patch_metric_settings(pid, sid, body)
+    after = ao.metric_settings(pid, sid)
+    scorers_after = [s for s in after.get("scorers") or [] if isinstance(s, dict)]
+    names = [s.get("name") for s in scorers_after]
+    versions = {s.get("id"): pinned_versions(s) for s in scorers_after}
+    missing = [x["name"] for x in add if x["name"] not in names]
+    stale = [f"{s.get('name')} ({' / '.join(versions.get(s.get('id')) or ['(gone)'])})"
+             for s, new in moves if set(versions.get(s.get("id")) or ["(gone)"]) != {new}]
+    by_id = {s.get("id"): s for s in scorers_after}
+    judged = [f"{s.get('name')} ({', '.join(judge_differs(by_id[s.get('id')], defs))})" for s, _ in moves
+              if s.get("id") in by_id and judge_differs(by_id[s.get("id")], defs)]
+    run.line(f"{defs['agent_stream']} now scores: {', '.join(n for n in names if n)}")
+    if missing:
+        run.fail(f"not enabled after the PATCH: {', '.join(missing)}")
+    if stale:
+        run.fail(f"still on another version after the PATCH: {', '.join(stale)}")
+    if judged:
+        run.fail(f"judge settings differ after the PATCH: {', '.join(judged)}")
+    return 1 if missing or stale or judged else 0
+
+
+def disable(ao, run: Run, defs: Dict[str, Any]) -> int:
+    pid = ao.project_id(defs["project"])
+    sid = ao.streams(pid).get(defs["agent_stream"])
+    if not sid:
+        run.line(f"Agent stream {defs['agent_stream']!r} does not exist; nothing to disable.")
+        return 0
+    ours = {e["name"] for e in defs["llm"]} | {p["name"] for p in defs["presets"]}
+    current = ao.metric_settings(pid, sid)
+    now = [s for s in current.get("scorers") or [] if isinstance(s, dict)]
+    drop = [s.get("name") for s in now if s.get("name") in ours]
+    if not drop:
+        run.line("None of the Client Value evaluators is enabled on the stream.")
+        return 0
+    if not run.apply:
+        run.line(f"Would take off {defs['agent_stream']!r}: {', '.join(drop)}. Dry run: nothing changed.")
+        return 0
+    ao.patch_metric_settings(pid, sid, {"scorers": [s for s in now if s.get("name") not in ours],
+                                        "segment_filters": current.get("segment_filters") or []})
+    run.line(f"taken off {defs['agent_stream']!r}: {', '.join(drop)} (the evaluators themselves are kept)")
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> int:
+    deps = deps or Deps()
+    ap = argparse.ArgumentParser(prog="push_evaluators.py", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--apply", action="store_true", help="change things (default: dry run)")
+    ap.add_argument("--include-categorical", action="store_true", help="also client_topic (categorical)")
+    ap.add_argument("--new-version", action="store_true", help="add a new prompt version to existing evaluators")
+    ap.add_argument("--disable", action="store_true", help="take the Client Value evaluators off the stream")
+    args = ap.parse_args(argv)
+    defs = definition("evaluators.json")
+    redactor = Redactor()
+    mode = "disable" if args.disable else "push"
+    out = reporter(SCRIPT, deps, redactor, mode + ("" if args.apply else "-dry-run"))
+    run = Run(out=out, apply=args.apply)
+    try:
+        ao, where = connect(deps, redactor, args.apply)
+        run.line(f"push_evaluators {mode}{'' if args.apply else ' (dry run)'}: stream {defs['agent_stream']!r}")
+        if ao is None:
+            return offline_plan(run, defs, args.include_categorical, where)
+        run.line(f"token from {where}")
+        rc = disable(ao, run, defs) if args.disable else push(ao, run, defs, args.include_categorical,
+                                                               args.new_version)
+        run.line(f"RESULT: {mode}: {run.failed} failed")
+        return rc or (1 if run.failed else 0)
+    except SetupError as exc:
+        run.line(f"push_evaluators: {exc}")
+        run.line(f"RESULT: {mode}: stopped")
+        return 2
+    finally:
+        out.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

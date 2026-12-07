@@ -43,13 +43,13 @@ from langgraph.graph import END, START, StateGraph
 
 from backend.agents.blueprints import DEFAULT_BLUEPRINT, get_blueprint
 from backend.agents.blueprints.guardrails import wire_guardrails
-from backend.agents.state import PseudoCoAssistantState, build_initial_state, identity_turn_fields
+from backend.agents.state import (PseudoCoAssistantState, build_initial_state, identity_turn_fields,
+                                  workspace_error_fields)
 from backend.agents.supervisor import route_to_theme, router_node
 from backend.agents.themes import THEMES, get_theme
 from backend.config import settings
 from backend.logging import turn_context
 from backend.logging.governance_logger import governance_logger
-from backend.models.schemas import MessageType, SeverityLevel
 from backend.telemetry import otel
 
 logger = logging.getLogger(__name__)
@@ -118,16 +118,12 @@ def clear_compiled() -> None:
     _COMPILED.clear()
 
 
-def _generic_error_result() -> Dict[str, Any]:
-    return {
-        "message": (
-            "I apologize, but I encountered an error. Please try again or seek "
-            "immediate medical care if this is urgent."
-        ),
-        "type": MessageType.SAFETY_WARNING,
-        "severity": SeverityLevel.MEDIUM,
-        "escalated": True,
-    }
+def _generic_error_result(theme: Optional[str]) -> Dict[str, Any]:
+    """The theme's failure reply (``recommendation_engine.generation_error_result``):
+    only a medical theme is told to seek medical care."""
+    from backend.services.recommendation_engine import generation_error_result
+
+    return generation_error_result(theme)
 
 
 def _build_turn_state(
@@ -161,6 +157,16 @@ def _build_turn_state(
 ) -> Dict[str, Any]:
     """Build the initial workflow state shared by run_turn / run_turn_stream."""
     bp = get_blueprint(blueprint or active_blueprint_key())
+    if get_theme(theme).workspace:
+        # A client-workspace theme (since 4.36.0): every model call of the
+        # turn sees only the earlier exchanges whose clients the consultant
+        # is still assigned to (backend/agents/client_history.py). The
+        # stored conversation is not changed.
+        from backend.agents import client_history
+        from backend.services import client_access
+
+        conversation_history = client_history.history_for_turn(
+            conversation_history, client_access.assignment_from_state(client_assignment).clients)
     state = build_initial_state(
         session_id=session_id,
         user_message=user_message,
@@ -213,6 +219,19 @@ def _build_turn_state(
     state["blueprint"] = bp.key
     state["workflow_name"] = bp.workflow_name
     return state
+
+
+def _recorded(result: Dict[str, Any], final_state: Dict[str, Any]) -> Dict[str, Any]:
+    """A client-workspace turn's result with the clients the exchange touched
+    on its metadata (``client_history.with_exchange_record``), which the chat
+    router stores on the assistant message; every other theme's result
+    unchanged. A turn that ends in the generic error result gets no record,
+    so a later turn drops it (fail closed)."""
+    if not get_theme(final_state.get("theme")).workspace:
+        return result
+    from backend.agents import client_history
+
+    return client_history.with_exchange_record(result, final_state)
 
 
 def _adopt_otel_trace_id(state: Dict[str, Any], span) -> None:
@@ -313,8 +332,8 @@ def run_turn(
         result = final_state.get("result")
         if result is None:
             logger.error("Agentic workflow returned no result; using generic reply")
-            return _generic_error_result()
-        return result
+            return _generic_error_result(theme)
+        return _recorded(result, final_state)
     except Exception as exc:  # noqa: BLE001 - mirror legacy top-level handler
         logger.exception("Agentic workflow failed: %s", exc)
         governance_logger.log_error(
@@ -325,8 +344,9 @@ def run_turn(
             stack_trace=None,
             enduser_id=state.get("enduser_id"),
             **identity_turn_fields(state),
+            **workspace_error_fields(state),
         )
-        return _generic_error_result()
+        return _generic_error_result(theme)
 
 
 def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
@@ -348,6 +368,9 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
     turn_start = state["start_time"]
 
     result: Optional[Dict[str, Any]] = None
+    # The state as the nodes left it, for _recorded: the initial state with
+    # every node's update applied in order.
+    final_state: Dict[str, Any] = dict(state)
     try:
         with otel.workflow_span(
             workflow_name=state["workflow_name"],
@@ -368,6 +391,8 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
                 if not isinstance(update, dict):
                     continue
                 for node_name, node_update in update.items():
+                    if isinstance(node_update, dict):
+                        final_state.update(node_update)
                     if isinstance(node_update, dict) and node_update.get("result"):
                         result = node_update["result"]
                     yield {
@@ -377,7 +402,9 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
                     }
         if result is None:
             logger.error("Agentic workflow stream returned no result; using generic reply")
-            result = _generic_error_result()
+            result = _generic_error_result(kwargs.get("theme"))
+        else:
+            result = _recorded(result, final_state)
     except Exception as exc:  # noqa: BLE001 - mirror run_turn's top-level handler
         logger.exception("Agentic workflow (stream) failed: %s", exc)
         governance_logger.log_error(
@@ -388,6 +415,7 @@ def run_turn_stream(**kwargs: Any) -> Iterator[Dict[str, Any]]:
             stack_trace=None,
             enduser_id=state.get("enduser_id"),
             **identity_turn_fields(state),
+            **workspace_error_fields(final_state),
         )
-        result = _generic_error_result()
+        result = _generic_error_result(kwargs.get("theme"))
     yield {"event": "final", "result": result}

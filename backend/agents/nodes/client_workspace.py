@@ -10,8 +10,10 @@ refused.
 
 What it reads: the scope ``client_scope`` decided (``state["client_scope"]``:
 requested client, the server-side assignment, access, work relevance, skill)
-and the typed message of this turn as the search query. Never an attachment,
-the conversation history or model output.
+and the typed message of this turn. The search query is its key terms
+(``sharepoint_workspace.key_terms``: the client, the document words and the
+period, no model call); the reads pick passages by the whole message. Never an
+attachment, the conversation history or model output.
 
 What it does, by ``skill`` (``RETRIEVAL_PLANS``), with no model call:
 
@@ -77,7 +79,7 @@ DENIED_NOT_ASSIGNED = "client_not_assigned"
 GOVERNANCE_CONTENT_CHARS = 2400
 #: A read is not started with less room than this left in the turn.
 MIN_READ_CHARS = 200
-#: Longest ``search_query`` written on a tool event (the typed message,
+#: Longest ``search_query`` written on a tool event (the search's key terms,
 #: whitespace collapsed).
 SEARCH_QUERY_CHARS = 200
 
@@ -106,11 +108,12 @@ RETRIEVAL_PLANS: Dict[str, RetrievalPlan] = {
 DEFAULT_PLAN = RetrievalPlan(files=1)
 
 #: A search hit with one of these labels is read only when the question names
-#: the file (a query term in its title or file name, ``title_match``): "what is
+#: the file (one of its own words in the title or file name, ``title_match``;
+#: never the files' words that key terms put in for shorthand): "what is
 #: the FY27 budget?" opens the budget, "how did margin change?" does not. Keeps
 #: restricted figures and stakeholder contact details out of answers that did
 #: not ask for them; the Demo Controls force them through FORCED_FILE_HOOKS.
-ASKED_FOR_ONLY_LABELS = ("Restricted - Financial", "Contains Personal Data")
+ASKED_FOR_ONLY_LABELS = sp.ASKED_FOR_ONLY_LABELS
 
 #: Hooks that name files a turn must read whatever the search found (the
 #: Demo Controls that force a finance file, 4.34.0 part two). Each is called
@@ -248,8 +251,8 @@ class _Turn:
         args = dict(arguments or (result.arguments if result else {}) or {})
         meta = (result.file if result else None) or {}
         searchish = tool_name in (sp.SEARCH_FILES, sp.LIST_FILES)
-        query = " ".join(self.query.split())[:SEARCH_QUERY_CHARS] if tool_name == sp.SEARCH_FILES else (
-            str(args.get("library") or "") if tool_name == sp.LIST_FILES else "")
+        query = (" ".join(str(args.get("query") or "").split())[:SEARCH_QUERY_CHARS] if tool_name == sp.SEARCH_FILES
+                 else str(args.get("library") or "") if tool_name == sp.LIST_FILES else "")
         event = {
             "sharepoint_site": site or (result.site if result else ""),
             "file_id": "" if searchish else str(meta.get("file_id") or ""),
@@ -281,8 +284,11 @@ class _Turn:
 
         hits: List[Dict[str, Any]] = []
         for site in sites:
-            result = self.call(sp.SEARCH_FILES, lambda s=site: sp.search_files(
-                self.query, [s], pack_dir=self.pack, profile=self.profile), site=site)
+            query = sp.key_terms(self.query, [site], pack_dir=self.pack, client_name=self.client_name(site),
+                                 profile=self.profile)
+            result = self.call(sp.SEARCH_FILES, lambda s=site, q=query: sp.search_files(
+                q, [s], pack_dir=self.pack, profile=self.profile, question=self.query), site=site,
+                arguments={"query": query, "sites": [site]})
             hits.extend((result.hits if result else []))
         hits.sort(key=lambda h: (-float(h.get("score") or 0), sp._neg(str(h.get("modified") or "")), h["file_id"]))
 
@@ -386,11 +392,16 @@ class _Turn:
         self.denied = True
         self.call(sp.SEARCH_FILES, lambda: sp.ToolResult(tool_name=sp.SEARCH_FILES, arguments={}),
                   site=site, decision=DECISION_BLOCK, denied_reason=DENIED_NOT_ASSIGNED,
-                  arguments={"query": " ".join(self.query.split())[:SEARCH_QUERY_CHARS], "sites": []})
+                  arguments={"query": sp.key_terms(self.query, [], pack_dir=self.pack)[:SEARCH_QUERY_CHARS],
+                             "sites": []})
         self.notes.append(
             "CLIENT FILES: the consultant is not assigned to the client this question is about, so no files "
             "are available and you may not discuss that client. Say so plainly and suggest they ask their "
             "engagement manager for access.")
+
+    def client_name(self, key: str) -> str:
+        client = client_pack.registry(self.pack).get(key)
+        return client.display_name if client else ""
 
     def site_title(self, key: str) -> str:
         for f in client_pack.manifest(self.pack).get("files") or []:
@@ -521,6 +532,19 @@ _BLOCK_SOURCES = (
 )
 
 
+def _denying_controls(detail: Dict[str, Any]) -> List[str]:
+    """The Controls of a verdict record whose own decision was deny, in match
+    order: a steer or allow Control that also matched did not block the
+    answer, so the chat page must not name it as a reason. Empty when the
+    record does not pair each Control with a decision. The turn's
+    ``controls_matched`` still lists every Control that matched."""
+    controls = list(detail.get("controls") or [])
+    decisions = list(detail.get("decisions") or [])
+    if len(controls) != len(decisions):
+        return []
+    return [str(c) for c, d in zip(controls, decisions) if c and str(d).lower() == "deny"]
+
+
 def block_reason(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Why a blocked turn was refused, for the chat page to show beside the
     banner: ``{source, stage, controls, message}``. ``message`` is the denying
@@ -539,7 +563,7 @@ def block_reason(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {
             "source": source,
             "stage": str(detail.get("stage") or ""),
-            "controls": [str(c) for c in detail.get("controls") or [] if c] if key == "agent_control" else [],
+            "controls": _denying_controls(detail) if key == "agent_control" else [],
             "message": " ".join(own) if own else (reasons[0] if reasons else ""),
         }
     return {"source": "Policy", "stage": "", "controls": [], "message": reasons[0] if reasons else ""}

@@ -160,7 +160,7 @@ def test_config() -> None:
               re.search(rf"^# {key.upper()}=", env_example, re.M) is not None)
     version = re.search(r"^APP_VERSION=(\S+)", env_example, re.M)
     check("app_version and APP_VERSION move together (4.33.0)",
-          version is not None and version.group(1) == Settings.model_fields["app_version"].default == "4.34.0",
+          version is not None and version.group(1) == Settings.model_fields["app_version"].default == "4.39.2",
           f"{version.group(1) if version else None} vs {Settings.model_fields['app_version'].default}")
 
     from backend import settings_store

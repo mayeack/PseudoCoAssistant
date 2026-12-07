@@ -279,6 +279,27 @@ def run(check, sched, THEMES, slots, NOW, TZ):
               and out["scheduling"]["state"] == "unavailable" and med.render("unavailable") in out["final_message"])
         node_mod.store = fake
 
+        # --- a theme whose work questions use scheduling words (clientvalue) ------
+        margin = "How did Corvane's margin move in FY26, per the management accounts?"
+        s, out = turn(theme="clientvalue", user_message=margin, final_message="Margin fell in FY26 (Source: Accounts.xlsx).")
+        cvp = THEMES["clientvalue"].scheduling
+        check("clientvalue: a work question with a scheduling word carries no booking intent",
+              s["scheduling_context"]["action"] is None and s["scheduling_directive"] == "")
+        check("clientvalue: ... and its answer is the answer, never 'none scheduled'",
+              cvp.render("none_scheduled") not in (out.get("final_message") or "")
+              and (out.get("scheduling") or {}).get("state") in (None, "check_resolved"), str(out.get("scheduling")))
+        s, out = turn(theme="clientvalue", user_message="Cancel my engagement review.")
+        check("clientvalue: naming the booking still reaches the booking steps",
+              (s["scheduling_context"]["action"] or {}).get("action") == "cancel"
+              and cvp.render("none_scheduled") in out["final_message"], out.get("final_message", "")[:120])
+        s, out = turn(theme="clientvalue", user_message=margin,
+                      scheduling_action={"action": "list"})
+        check("clientvalue: a chip's structured action is never filtered",
+              (s["scheduling_context"]["action"] or {}).get("action") == "list")
+        s, out = turn(user_message="How should I change my diet?")
+        check("medadvice: the typed-intent rules are unchanged",
+              (s["scheduling_context"]["action"] or {}).get("action") == "reschedule")
+
         # --- shared-chain touches -----------------------------------------------
         from backend.agents.nodes.safety import safety_node
         from backend.agents.nodes.clarify import intake_node

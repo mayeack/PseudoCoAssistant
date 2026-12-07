@@ -82,6 +82,9 @@ SCHEDULING = SchedulingProfile(
     lead_minutes=120,
     offer_on_severities=("HIGH",),
     first_offer_excludes=("EMERGENCY",),
+    # Consulting questions say "move", "change", "cancel" and "scheduled" about
+    # the client's business: only a message that names the review books one.
+    strict_typed_intent=True,
     check="Did that give you what you needed?",
     check_yes="Yes, that covers it",
     check_no="No, I need more",
@@ -174,7 +177,7 @@ THEME = ThemeConfig(
     workspace_profile=WORKSPACE,
     user_type="consultant",
     # Real turns are reported under one named hosted model (TA-client-value
-    # data contract, "Models"; plan decision D-07) unless the global emission
+    # data contract, "Models") unless the global emission
     # override is on: a Sonnet-class id the override offers and the price
     # table prices by its "claude-sonnet-4" prefix.
     emit_model="claude-sonnet-4-5-20250929",

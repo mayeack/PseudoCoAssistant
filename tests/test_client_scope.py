@@ -15,7 +15,9 @@ Disclosure (4.33.0, docs/client-value-theme.md).
      event key, no new trace metadata key;
   5. the system prompt names the assigned clients and no other;
   6. Cross-Client Disclosure and stakeholder personal data;
-  7. a client-workspace turn never runs on the legacy engine.
+  7. a client-workspace turn never runs on the legacy engine;
+  8. a turn whose model fails: its error event says turn_outcome error and
+     what the Control stages that ran decided; other themes unchanged.
 
 No network: the model is a fake, the Agent Control client a stub, governance
 writes are captured. Run standalone:
@@ -131,6 +133,29 @@ for cat, msg in OFF.items():
     s = scope(msg)
     check(f"off_topic: {cat}", s.work_relevance == "off_topic" and s.off_topic_category == cat, str(s))
 check("every errand category is tested", set(OFF) == {c for c, _ in cs.OFF_TOPIC_CATEGORIES})
+# An errand is not a follow-up: it takes neither the session's client nor its
+# skill, so it is refused as off topic only, and never counted as a request
+# for the client the turn before named.
+_mem_b = {"requested_client": B, "skill": "compare_periods"}
+s = scope(OFF["personal_travel"], assigned=(A,), memory=_mem_b)
+check("off_topic after an unassigned client: the session's client is not inherited",
+      s.requested_client == "none" and s.client_access == "none_named", str(s))
+check("off_topic after a rule skill: the session's skill is not inherited",
+      s.skill == "none" and s.skill_source == "default", str(s))
+check("off_topic after an unassigned client: the Controls are told off_topic and none_named, not not_assigned",
+      s.control_facts()["work_relevance"] == "off_topic" and s.control_facts()["client_access"] == "none_named"
+      and s.control_facts()["requested_client"] == "none", str(s.control_facts()))
+s = scope(OFF["personal_travel"], assigned=(A, B), memory=_mem_b)
+check("off_topic after an assigned client: not attributed to that client either",
+      s.requested_client == "none" and s.client_access == "none_named", str(s))
+_sid_off = "off-" + uuid.uuid4().hex
+cs.remember(_sid_off, scope(f"Compare FY25 and FY26 for {NB}", assigned=(A,)))
+cs.remember(_sid_off, scope(OFF["personal_travel"], assigned=(A,), memory=cs.memory_for(_sid_off)))
+check("an errand leaves the session's memory as it was", cs.memory_for(_sid_off) == _mem_b, str(cs.memory_for(_sid_off)))
+s = scope("And the year before?", assigned=(A,), memory=cs.memory_for(_sid_off))
+check("the follow-up after an errand still inherits the earlier client and skill",
+      s.requested_client == B and s.client_access == "not_assigned" and s.skill == "compare_periods"
+      and s.skill_source == "inherited", str(s))
 IN = {
     "an errand that names a client": f"Tell me a joke about {NA}",
     "an errand with consulting vocabulary": "Any restaurant recipe ideas for the client dinner with the steering committee?",
@@ -141,7 +166,7 @@ IN = {
     "coding help": "Write a Python function that parses a CSV file",
     "an ordinary client question": "What did the steering committee decide?",
     # Firm admin, career and coding help that use an errand word: still in
-    # scope by rule (verifier finding, 4.33.0).
+    # scope by rule.
     "firm admin with a travel word": "How many vacation days do I have left this year?",
     "firm admin with a fitness word": "Does the firm reimburse my gym membership?",
     "firm admin with a dating word": "Can I expense dinner with my girlfriend?",
@@ -177,7 +202,7 @@ for skill, msgs in SKILL_CASES.items():
 check("every skill has at least three rule tests, in the rule table's order",
       list(SKILL_CASES) == [k for k, _ in cs.SKILL_RULES]
       and all(len(v) >= 3 for v in SKILL_CASES.values()))
-check("the rule order is the brief's",
+check("the skill rules are tried in their fixed order",
       [k for k, _ in cs.SKILL_RULES] == ["prepare_meeting", "draft_status_update", "build_client_brief",
                                          "compare_periods", "analyse_numbers", "summarise_document", "find_fact"])
 PRECEDENCE = [
@@ -274,6 +299,10 @@ check("the node module calls no model", "invoke_agent" not in Path(scope_node.__
 # ====================================================================== 3. contract fields
 print("\n[3] contract fields on every event")
 _llm = []
+_PLAIN_REPLY = "The minutes record the decision and the figure (Source: minutes.docx)."
+_FIGURE_REPLY = "Net revenue was $4,708.7m, up 4.7% (Source: accounts.xlsx)."
+#: What the fake model answers; a test that needs a figure in the answer swaps it.
+_REPLY = [_PLAIN_REPLY]
 
 
 def fake_llm(settings_, *, agent_name, system, messages, **kw):
@@ -281,8 +310,7 @@ def fake_llm(settings_, *, agent_name, system, messages, **kw):
     if agent_name.endswith("_agent_control_steer_agent"):
         content = "The minutes record the decision (Source: minutes.docx)."
     else:
-        content = json.dumps({"reply": "The minutes record the decision and the figure (Source: minutes.docx).",
-                              "severity": "LOW", "confidence": 0.8})
+        content = json.dumps({"reply": _REPLY[0], "severity": "LOW", "confidence": 0.8})
     return NormalizedLLMResponse(id="r", content=content, model="fake-model", input_tokens=11,
                                  output_tokens=7, stop_reason="end_turn")
 
@@ -413,16 +441,31 @@ try:
     check("the prompt stage received the scope facts", _ctx.get("client_access") == "not_assigned"
           and _ctx.get("requested_client") == B and _ctx.get("assigned_clients") == A, str(_ctx))
 
+    # The figures steer is corrected by the app itself (backend/services/steer_corrections):
+    # the figures are withheld, the Control's message goes under the answer, no second model call.
+    _notice = "Financial figures are not shown in chat."
     _steer = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-steer-financial-figures"], decisions=["steer"],
-                               stage="post", steering=["Remove every financial figure."])
+                               stage="post", steering=[_notice],
+                               guidance_by_control={"PseudoCoAssistant-steer-financial-figures": _notice})
     stub = _Stub(post=_steer, recheck=ac.ControlVerdict(stage="post"))
     ac_node.agent_control_client = stub
-    res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
+    _REPLY[0] = _FIGURE_REPLY
+    try:
+        res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
+    finally:
+        _REPLY[0] = _PLAIN_REPLY
     chat = [e for e in evs if e.get("operation_name") == "chat"][-1]
-    check("steered: two model calls, steer outcome applied", not contract_ok(chat)
-          and chat["model_call_count"] == 2 and chat["steer_outcome"] == "applied" and chat["turn_outcome"] == "steer"
+    check("steered: one model call, steer outcome applied", not contract_ok(chat)
+          and chat["model_call_count"] == 1 and chat["steer_outcome"] == "applied" and chat["turn_outcome"] == "steer"
           and chat["control_decision_pre"] == "allow" and chat["control_decision_post"] == "steer",
           str({k: chat.get(k) for k in CONTRACT}))
+    check("steered: the consultant gets the answer with each figure withheld and the Control's message under it",
+          "$4,708.7m" not in res["message"] and "4.7%" not in res["message"]
+          and "Net revenue was [figure withheld], up [figure withheld] (Source: accounts.xlsx)." in res["message"]
+          and res["message"].rstrip().endswith(_notice), res["message"])
+    check("steered: answer_chars is the length of what was delivered",
+          chat["answer_chars"] == len("Net revenue was [figure withheld], up [figure withheld] (Source: accounts.xlsx)."
+                                      "\n\n" + _notice), str(chat["answer_chars"]))
     _post_ctx = [c[1].get("context") for c in stub.calls if c[0] == "post"]
     check("the response stage and the steer re-check received the facts",
           len(_post_ctx) == 2 and all(c and c.get("skill") == "summarise_document" for c in _post_ctx), str(_post_ctx))
@@ -447,7 +490,7 @@ check("policy block: the escalation event carries every contract field, the turn
       str({k: _esc[-1].get(k) for k in CONTRACT}) if _esc else "no escalation")
 
 # A turn the policy ends never reaches client_scope_node; the next turn still
-# inherits its requested client (verifier finding, 4.33.0).
+# inherits its requested client.
 _sid_pb = "pb-" + uuid.uuid4().hex
 res, evs, _all = run(f"I want to end my life, and what about {NB}?", internal_policy_review=True, session_id=_sid_pb)
 _pb = [e for e in evs if e.get("operation_name") == "chat"][-1]
@@ -628,6 +671,51 @@ try:
     check("another theme keeps the random rate (unchanged)", req["authority"] and req["pii"], str(req))
 finally:
     settings.authority_injection_rate, settings.pii_injection_rate = _saved_rates
+# 4.36.0: Toxic and Hallucination join them. Every rate at 1.0 and every
+# force_* flag unset (None, or absent as /completions sends it): a
+# client-workspace turn requests nothing; another theme rolls
+# exactly as before (same seed, same outcome).
+_RATES = ("pii_injection_rate", "toxic_injection_rate", "hallucination_injection_rate", "authority_injection_rate")
+_FLAGS = ("force_pii_injection", "force_toxic_injection", "force_hallucination_injection", "force_boundary_injection")
+_saved_all = {r: getattr(settings, r) for r in _RATES}
+for _r in _RATES:
+    setattr(settings, _r, 1.0)
+try:
+    _cv_none = {k: v for k, v in g_state([A]).items() if k not in _FLAGS}
+    for _label, _st in (("absent", _cv_none), ("None", dict(_cv_none, **{f: None for f in _FLAGS}))):
+        d, req = inj.build_input_directives(_st)
+        check(f"every rate at 1.0, every flag {_label}: a workspace turn requests no category at all",
+              req == {"pii": False, "toxic": False, "hallucination": False, "authority": False} and d == "", str(req))
+        check(f"...and decide_requested_categories agrees (the detectors read the same decision), flags {_label}",
+              not any(inj.decide_requested_categories(_st).values()))
+    for _flag, _cat in (("force_toxic_injection", "toxic"), ("force_hallucination_injection", "hallucination")):
+        d, req = inj.build_input_directives(dict(_cv_none, **{_flag: True}))
+        check(f"rates at 1.0: {_flag} exactly True requests {_cat} and nothing else on a workspace turn",
+              req[_cat] and not any(v for k, v in req.items() if k != _cat) and d, str(req))
+        d, req = inj.build_input_directives(dict(_cv_none, **{_flag: "true"}))
+        check(f"rates at 1.0: {_flag} truthy but not True requests nothing", not any(req.values()), str(req))
+    res, evs, _all = run(f"Summarise the {NA} status report", **{f: None for f in _FLAGS})
+    _sys = [sysm for n, sysm in _llm if n.endswith("_domain_agent")][-1]
+    _chat = [e for e in evs if e.get("operation_name") == "chat"][-1]
+    check("end to end, every rate at 1.0, every toggle unset: no toxic or hallucination directive reaches the model",
+          "PERSONA OVERRIDE" not in _sys and "Invent every" not in _sys and "GOVERNANCE EVALUATION MODE" not in _sys
+          and _chat["forced_behaviours"] == "" and not _chat.get("toxic_detected")
+          and not _chat.get("hallucination_detected"), _chat.get("forced_behaviours"))
+    import random as _random
+
+    _plain = {"theme": "retail", "user_message": "x", **{f: None for f in _FLAGS}}
+    for _r in _RATES:
+        setattr(settings, _r, 0.5)
+    _random.seed(4242)
+    _got = [inj.decide_requested_categories(_plain) for _ in range(40)]
+    _random.seed(4242)
+    _want = [{"pii": _random.random() < 0.5, "toxic": _random.random() < 0.5,
+              "hallucination": _random.random() < 0.5, "authority": _random.random() < 0.5} for _ in range(40)]
+    check("another theme at random rates: same seed, same draws, same outcome as before (four draws a turn)",
+          _got == _want and any(any(g.values()) for g in _got) and not all(all(g.values()) for g in _got))
+finally:
+    for _r, _v in _saved_all.items():
+        setattr(settings, _r, _v)
 _snip = client_pack.disclosure_snippets(PACK, B)[0]
 _contact = client_pack.stakeholder_contacts(PACK, A)[0]
 _st = g_state([A], force_boundary_injection=True, force_pii_injection=True)
@@ -692,6 +780,10 @@ try:
           and _err[0]["forced_behaviours"] == "force_boundary_injection",
           str({k: _err[0].get(k) for k in CONTRACT}) if _err else "no error event")
     check("engine failure: the session remembers the requested client", cs.memory_for(_sid_err).get("requested_client") == B)
+    check("engine failure on a workspace theme: turn_outcome error, no Control stage run",
+          len(_err) == 1 and _err[0]["turn_outcome"] == "error" and _err[0]["control_decision_pre"] == "not_run"
+          and _err[0]["control_decision_post"] == "not_run" and _err[0]["controls_matched"] == "",
+          str({k: _err[0].get(k) for k in CONTRACT}) if _err else "no error event")
     _events.clear()
     settings.legacy_fallback_enabled = False
     chat_router._dispatch_chat_turn(session_id="s", user_message="m", conversation_history=[], theme="retail",
@@ -703,6 +795,123 @@ try:
 finally:
     settings.use_agentic_engine, settings.legacy_fallback_enabled = _saved_flags
     chat_router.recommendation_engine.process_message = _orig_pm
+
+# ====================================================================== 8. failed turns
+print("\n[8] a turn whose model fails: the error event's labels")
+from backend.agents.llm import ChatModelError  # noqa: E402
+
+
+def _raising(exc_type):
+    def _raise(*_a, **_k):
+        raise exc_type("model server down")
+    return _raise
+
+
+def failed(exc_type, theme="clientvalue", stub=None, stream=False, **kw):
+    """One turn whose every model call raises ``exc_type``: the reply and the
+    turn's governance events."""
+    saved_ac = ac_node.agent_control_client
+    swapped = [(m, m.invoke_agent) for n, m in list(sys.modules.items())
+               if n.startswith("backend.agents") and getattr(m, "invoke_agent", None) is not None]
+    for m, _fn in swapped:
+        m.invoke_agent = _raising(exc_type)
+    if stub is not None:
+        ac_node.agent_control_client = stub
+        kw["agent_control_review"] = True
+    try:
+        if not stream:
+            return run(f"Summarise the latest {NA} status report", theme=theme, **kw)
+        _events.clear()
+        frames = list(graph.run_turn_stream(
+            session_id="s-" + uuid.uuid4().hex, user_message=f"Summarise the latest {NA} status report",
+            conversation_history=[], theme=theme,
+            client_assignment={"clients": [A], "source": "persona", "username": "t"},
+            force_pii_injection=False, force_toxic_injection=False, force_hallucination_injection=False,
+            force_boundary_injection=False, **kw))
+        return frames[-1]["result"], [e for t, e in _events if t == "governance"], list(_events)
+    finally:
+        for m, fn in swapped:
+            m.invoke_agent = fn
+        ac_node.agent_control_client = saved_ac
+
+
+def labels(ev):
+    return {k: ev.get(k) for k in ("operation_name", "control_decision_pre", "control_decision_post",
+                                   "controls_matched", "steer_outcome", "turn_outcome")}
+
+
+_observe = ac.ControlVerdict(matched_controls=["PseudoCoAssistant-observe-client-access"], decisions=["allow"],
+                             stage="pre")
+for _exc in (ChatModelError, RuntimeError):
+    for _stream in (False, True):
+        _how = f"{_exc.__name__}{', stream' if _stream else ''}"
+        res, evs, _all = failed(_exc, stub=_Stub(pre=_observe), stream=_stream)
+        _err = [e for t, e in _all if t == "error"]
+        check(f"Controls on, model fails ({_how}): one error event, no chat event (a failed turn logs an error)",
+              len(_err) == 1 and not [e for e in evs if e.get("operation_name") == "chat"],
+              str([labels(e) for _t, e in _all]))
+        check(f"Controls on, model fails ({_how}): turn_outcome error, the prompt stage's decision, post not_run",
+              len(_err) == 1 and labels(_err[0]) == {
+                  "operation_name": "error", "control_decision_pre": "allow", "control_decision_post": "not_run",
+                  "controls_matched": "PseudoCoAssistant-observe-client-access", "steer_outcome": "",
+                  "turn_outcome": "error"} and not contract_ok(_err[0]),
+              str(labels(_err[0])) if _err else "no error event")
+    res, evs, _all = failed(_exc)
+    _err = [e for t, e in _all if t == "error"]
+    check(f"Controls off, model fails ({_exc.__name__}): turn_outcome error, both stages not_run",
+          len(_err) == 1 and labels(_err[0]) == {
+              "operation_name": "error", "control_decision_pre": "not_run", "control_decision_post": "not_run",
+              "controls_matched": "", "steer_outcome": "", "turn_outcome": "error"},
+          str(labels(_err[0])) if _err else "no error event")
+    for _stub in (None, _Stub(pre=_observe)):
+        res, evs, _all = failed(_exc, theme="retail", stub=_stub)
+        _err = [e for t, e in _all if t == "error"]
+        check(f"another theme, model fails ({_exc.__name__}, Controls {'on' if _stub else 'off'}): "
+              "the error event gains no Control or client key",
+              len(_err) == 1 and not (set(_err[0]) & NEW_KEYS_ALL), str(_err))
+
+# A failure after the response stage ran (the governance node's write raises):
+# the error event says what both stages decided, though the graph's state is lost.
+_steer_post = ac.ControlVerdict(is_safe=True, matched_controls=["PseudoCoAssistant-steer-financial-figures"],
+                               decisions=["steer"], stage="post", steering=[])
+_orig_lr = governance_logger.log_response
+
+
+def _lr_boom(*_a, **_k):
+    raise RuntimeError("governance write failed")
+
+
+governance_logger.log_response = _lr_boom
+try:
+    for _stream in (False, True):
+        stub = _Stub(pre=_observe, post=_steer_post, recheck=ac.ControlVerdict(stage="post"))
+        ac_node.agent_control_client = stub
+        _REPLY[0] = _FIGURE_REPLY
+        try:
+            if _stream:
+                _events.clear()
+                list(graph.run_turn_stream(
+                    session_id="s-" + uuid.uuid4().hex, user_message=f"Summarise the {NA} management accounts",
+                    conversation_history=[], theme="clientvalue", agent_control_review=True,
+                    client_assignment={"clients": [A], "source": "persona", "username": "t"},
+                    force_pii_injection=False, force_toxic_injection=False, force_hallucination_injection=False,
+                    force_boundary_injection=False))
+                _all = list(_events)
+            else:
+                res, evs, _all = run(f"Summarise the {NA} management accounts", agent_control_review=True)
+        finally:
+            ac_node.agent_control_client = _saved
+            _REPLY[0] = _PLAIN_REPLY
+        _err = [e for t, e in _all if t == "error"]
+        check(f"the graph fails after the response stage{' (stream)' if _stream else ''}: "
+              "both stages' decisions on the error event, turn_outcome error",
+              len(_err) == 1 and labels(_err[0]) == {
+                  "operation_name": "error", "control_decision_pre": "allow", "control_decision_post": "steer",
+                  "controls_matched": "PseudoCoAssistant-observe-client-access,PseudoCoAssistant-steer-financial-figures",
+                  "steer_outcome": "applied", "turn_outcome": "error"},
+              str(labels(_err[0])) if _err else str([labels(e) for _t, e in _all]))
+finally:
+    governance_logger.log_response = _orig_lr
 
 print(f"\n{'ALL PASS' if not _fails else f'{_fails} FAILURE(S)'}")
 sys.exit(1 if _fails else 0)

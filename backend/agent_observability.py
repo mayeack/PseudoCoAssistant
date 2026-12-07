@@ -902,43 +902,164 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     if trace is None:                     # swallowed infrastructure error or SPLUNK_AO_LOGGING_DISABLED
         raise TurnEmitError("start_trace returned None")
 
+    # What the consultant received is also the root's redacted output on a
+    # client-workspace turn. A SharePoint read's span carries one (its document,
+    # see _add_sharepoint_spans), and Splunk Agent Observability takes a turn's
+    # own Output from a span that has one: with none on the root, the Agent
+    # Stream showed the retrieved file in place of the answer, figures included
+    # (seen on the stream, 2026-12-03). ``out`` is already the delivered text on
+    # every path: the answer, the answer with its figures withheld, the withheld
+    # line, the refusal, the error message. Other themes' turns are untouched.
+    root = {"redacted_output": out} if _is_workspace_turn(log_data) else {}
     lg.add_workflow_span(input=inp, output=out, name=_ROOT_SPAN_NAME, metadata=meta,
-                         created_at=turn_start, duration_ns=turn_ns)
+                         created_at=turn_start, duration_ns=turn_ns, **root)
     # The attached document was read first in the PRE chain, before every screen.
     _add_attachment_span(lg, log_data.get("attachment"), meta, turn_start)
     # The internal-document search ran in the PRE chain, before generation.
     _add_retriever_span(lg, log_data.get("internal_docs"), meta, turn_start)
     # A client-workspace turn's SharePoint calls ran in the PRE chain too.
     _add_sharepoint_spans(lg, log_data.get("sharepoint_calls"), meta, turn_start)
+    # The LLM step's input is what the model was given: on a client-workspace
+    # turn, the file excerpts and then the conversation (see _llm_input).
+    llm_inp = _llm_input(log_data, inp)
     if agent_trace:
-        _add_agent_spans(lg, agent_trace, inp, model, meta, turn_start)
+        _add_agent_spans(lg, agent_trace, inp, model, meta, turn_start, llm_inp=llm_inp)
     else:
-        lg.add_llm_span(input=inp, output=out, model=model, name="chat",
+        refused = _refused_by_input_control(log_data)
+        lg.add_llm_span(input=inp if refused else llm_inp, output=out, model=_REFUSAL_MODEL if refused else model,
+                        name="input_control_refusal" if refused else "chat",
                         num_input_tokens=log_data.get("usage_input_tokens"),
                         num_output_tokens=log_data.get("usage_output_tokens"),
                         total_tokens=log_data.get("usage_total_tokens"),
-                        duration_ns=turn_ns, created_at=turn_start, metadata=meta)
+                        duration_ns=turn_ns, created_at=turn_start,
+                        metadata={**meta, "agent_control_refusal": "true"} if refused else meta)
     _add_tool_spans(lg, log_data.get("tool_thrash"), inp, meta, turn_start, model)
     _add_control_spans(lg, log_data.get("agent_control_verdicts"), inp, out, meta, turn_start, turn_ns)
-    lg.conclude(output=out, duration_ns=turn_ns)      # pop the workflow span
-    lg.conclude(output=out, duration_ns=turn_ns)      # pop the trace envelope
+    lg.conclude(output=out, duration_ns=turn_ns, **root)      # pop the workflow span
+    lg.conclude(output=out, duration_ns=turn_ns, **root)      # pop the trace envelope
 
 
-def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any], turn_start) -> None:
+def _is_workspace_turn(log_data: Dict[str, Any]) -> bool:
+    """A turn of a theme with a client workspace (Client Value): it names a
+    requested client, even an empty one, or made SharePoint calls."""
+    return log_data.get("requested_client") is not None or bool(log_data.get("sharepoint_calls"))
+
+
+def _refused_by_input_control(log_data: Dict[str, Any]) -> bool:
+    """A Client Value turn the input Control refused before any model call."""
+    return (_is_workspace_turn(log_data)
+            and log_data.get("response_id") == "agent-control-prompt-blocked"
+            and int(log_data.get("model_call_count") or 0) == 0)
+
+
+#: Most characters of file excerpts an LLM step's input carries: the turn cap
+#: of the client workspace (``WorkspaceProfile.max_chars_per_turn``, 6000 on
+#: Client Value), so the step never holds more than the model was given.
+_LLM_FILES_CHARS = 6000
+
+
+def _site_titles(log_data: Dict[str, Any]) -> Dict[str, str]:
+    """Client key -> site title of the turn's client pack, as the model's file
+    headers name a site (client_workspace.site_title). ``{}`` when the theme
+    has no pack or it cannot be read: a header then falls back to the key."""
+    try:
+        from backend.agents.themes import THEMES   # lazy: keeps this module importable standalone
+        from backend.services import client_pack
+        cfg = THEMES.get(str(log_data.get("theme") or "").strip().lower())
+        files = client_pack.manifest(cfg.workspace_dir).get("files") if cfg is not None else None
+    except Exception:  # noqa: BLE001 - a pack fault must never break the trace
+        return {}
+    titles: Dict[str, str] = {}
+    for f in files or []:
+        if isinstance(f, dict) and f.get("client") and f.get("site"):
+            titles.setdefault(str(f["client"]), str(f["site"]))
+    return titles
+
+
+def _llm_input(log_data: Dict[str, Any], inp: str) -> Any:
+    """A client-workspace turn's LLM step input: a system message holding the
+    client files block the model was given (the excerpts and, on a brief, the
+    site listing, each under the header the model saw; never the rest of the
+    system prompt), then the conversation. The Context Adherence preset scores
+    an LLM step's output against that step's own input, so with the
+    conversation alone every fact taken from a file counted as unsupported.
+    A call the app refused, or one that returned nothing, adds nothing; a turn
+    with no block (a search only, a refusal, another theme) keeps ``inp``."""
+    record = log_data.get("sharepoint_calls")
+    calls = (record.get("calls") if isinstance(record, dict) else None) or []
+    blocks, used, titles = [], 0, None
+    for c in calls:
+        if not isinstance(c, dict) or c.get("decision") == "block" or not c.get("content"):
+            continue
+        tool = c.get("tool_name")
+        listing = tool == _SHAREPOINT_LISTING and c.get("found")
+        if tool not in _SHAREPOINT_READS and not listing:
+            continue
+        content = str(c["content"])[:_LLM_FILES_CHARS - used]
+        if not content:
+            break
+        used += len(content)
+        if titles is None:
+            titles = _site_titles(log_data)
+        site = titles.get(str(c.get("sharepoint_site") or "")) or c.get("sharepoint_site")
+        header = (f"[Site listing: {site}]" if listing else
+                  f"[File: {c.get('file_name')} | Type: {c.get('file_type')} | "
+                  f"Label: {c.get('sensitivity_label')} | Site: {site}]")
+        blocks.append(f"{header}\n{content}")
+    if not blocks:
+        return inp
+    return [{"role": "system", "content": "CLIENT FILES (retrieved for this question):\n\n" + "\n\n".join(blocks)},
+            {"role": "user", "content": inp}]
+
+
+# The SDK names every LLM step "chat " plus its model field (splunk_ao
+# converter/span_converter.py) and drops the span's own name, so the model
+# field is what tells a step that called no model from a model call. The step
+# stays an LLM step: the stream's evaluators and the TA read LLM steps only.
+#: The agent_trace roles whose LLM step takes the client files: the one model
+#: call that was given them (the synthesizer, which is also the single agent of
+#: a single-agent turn) and the app's own correction of that answer. A
+#: coordinator, a specialist, a scheduling call and a steer rewrite were given
+#: no file, so their steps keep the conversation: the trace never says a model
+#: read a file it did not get.
+_FILES_ROLES = frozenset({"synthesizer", "correction"})
+#: What the LLM span of a turn the input Control refused names in place of a model.
+_REFUSAL_MODEL = "no-model-input-refusal"
+#: What the LLM span of an app-made correction names in place of a model.
+_CORRECTION_MODEL = "no-model-app-correction"
+
+
+def _add_agent_spans(lg, agent_trace, inp: str, model: str, meta: Dict[str, Any], turn_start,
+                     llm_inp: Any = None) -> None:
     """Rebuild the multi-agent turn as nested spans under the current workflow:
     one agent span per coordinator / specialist / synthesizer call, each wrapping
     one LLM span with that agent's real token usage, back-dated sequentially by
-    ``duration_ms`` so the waterfall shows the real turn timeline."""
+    ``duration_ms`` so the waterfall shows the real turn timeline. The LLM span
+    of a call that was given the client files (see _FILES_ROLES) takes
+    ``llm_inp`` (the files and the conversation, see _llm_input) when given;
+    every other LLM span, and every agent span, keeps ``inp``."""
     cursor = turn_start
     for rec in agent_trace:
         agent_out = rec.get("output_text") or "(empty)"
         dur_ns = _ms_to_ns(rec.get("duration_ms"))
         name = rec.get("name") or "agent"
+        span_meta = meta
+        span_model = rec.get("model") or model
+        if rec.get("role") == "correction":
+            # Not a model call: the answer as delivered after a correction the
+            # app made itself (backend/services/steer_corrections), with no
+            # tokens. It gets a span like a model call so that the stream's
+            # evaluators, which score LLM spans, score what the user was given
+            # and not the draft the correction replaced. It names no model of
+            # the turn, so the stream does not count one more call to it.
+            span_meta = {**meta, "agent_control_correction": "true"}
+            span_model = _CORRECTION_MODEL
         lg.add_agent_span(input=inp, output=agent_out, name=name, agent_type=_agent_type(rec.get("role")),
-                          metadata=meta, created_at=cursor, duration_ns=dur_ns)
-        lg.add_llm_span(input=inp, output=agent_out, model=rec.get("model") or model, name=name,
+                          metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
+        step_inp = llm_inp if llm_inp is not None and rec.get("role") in _FILES_ROLES else inp
+        lg.add_llm_span(input=step_inp, output=agent_out, model=span_model, name=name,
                         num_input_tokens=rec.get("input_tokens"), num_output_tokens=rec.get("output_tokens"),
-                        metadata=meta, created_at=cursor, duration_ns=dur_ns)
+                        metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         lg.conclude(output=agent_out, duration_ns=dur_ns)      # pop the agent span
         if cursor is not None and dur_ns:
             cursor = cursor + timedelta(microseconds=dur_ns / 1000)
@@ -1025,6 +1146,8 @@ def _add_retriever_span(lg, record: Any, meta: Dict[str, Any], turn_start) -> No
 
 
 _SHAREPOINT_READS = ("sharepoint.get_file", "sharepoint.read_workbook_table", "sharepoint.read_slide_notes")
+#: The listing of a site: on a client brief its content is part of the files block the model gets.
+_SHAREPOINT_LISTING = "sharepoint.list_files"
 _SHAREPOINT_SPAN_KEYS = ("sharepoint_site", "file_id", "file_name", "file_type", "sensitivity_label",
                          "search_query", "result_count", "returned_chars")
 
@@ -1037,8 +1160,8 @@ def _add_sharepoint_spans(lg, record: Any, meta: Dict[str, Any], turn_start) -> 
 
     - a read (``get_file``, ``read_workbook_table``, ``read_slide_notes``) is a
       retriever span whose one document is the excerpt the model was given,
-      with the file's name, type, label and site as its metadata, so the
-      context-adherence evaluator can score the answer against it;
+      with the file's name, type, label and site as its metadata (the LLM
+      step's input carries the excerpts too, see _llm_input);
     - a search or a listing is a tool span: the arguments in, the hits or the
       listing out; a refused call (``client_not_assigned``) has status 403 and
       no output.
@@ -1069,8 +1192,15 @@ def _add_sharepoint_spans(lg, record: Any, meta: Dict[str, Any], turn_start) -> 
                         "metadata": {k: _coerce(call.get(k)) for k in
                                      ("file_id", "file_name", "file_type", "sensitivity_label", "sharepoint_site")
                                      if call.get(k) is not None}}
-            lg.add_retriever_span(input=arguments, output=[document], name=name, metadata=span_meta,
-                                  created_at=cursor, duration_ns=dur_ns)
+            # The same document goes in as the redacted output. Given none, the
+            # SDK (splunk-ao 0.8.0) writes one empty document there, and Splunk
+            # Agent Observability shows that in place of the excerpt: the span
+            # arrives with no documents (seen on the stream, 2026-12-03).
+            # Nothing on a turn's trace is redacted: the answer and the search
+            # hits carry no redacted form either, so this shows no more than
+            # the span's own output already holds.
+            lg.add_retriever_span(input=arguments, output=[document], redacted_output=[document], name=name,
+                                  metadata=span_meta, created_at=cursor, duration_ns=dur_ns)
         else:
             if call.get("decision") == "block":
                 output, status = f"Refused: {call.get('denied_reason') or 'not allowed'}", 403
@@ -1244,6 +1374,9 @@ def _add_control_spans(lg, records: Any, inp: str, out: str, meta: Dict[str, Any
         if isinstance(steer, dict):
             span_meta["agent_control_steer_outcome"] = str(steer.get("outcome") or "")
             span_meta["agent_control_steer_attempts"] = int(steer.get("attempts") or 0)
+            # A correction the app made itself (backend/services/steer_corrections).
+            if steer.get("corrections"):
+                span_meta["agent_control_steer_withheld"] = int(steer.get("withheld") or 0)
         confidence = rec.get("confidence")
         try:
             confidence = float(confidence) if confidence is not None else None

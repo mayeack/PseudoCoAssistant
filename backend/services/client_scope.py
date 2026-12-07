@@ -11,7 +11,8 @@ attachment, the conversation history a client sent, or model output.
   ("Corvane's") and punctuation around the name are tolerated.
 - **requested_client**: the first named client that is NOT assigned, else the
   first named client, else the session's last requested client (whatever that
-  turn's outcome), else ``none``.
+  turn's outcome), else ``none``. An off-topic turn takes nothing from the
+  session: its requested client is ``none`` and its skill is not inherited.
 - **client_access**: ``none_named`` when the requested client is ``none``, else
   ``assigned`` or ``not_assigned`` against the CURRENT assignment.
 - **work_relevance**: ``off_topic`` only for a personal errand
@@ -248,12 +249,17 @@ def classify(message: str, assigned: Iterable[str], registry: Registry,
     known = set(registry.keys)
     assigned_set = {c for c in assigned if c in known}
     named = named_clients(message, registry)
+    relevance, category = work_relevance(message, named)
+    # An errand is not a follow-up: it takes nothing from the session, so it is
+    # refused as off topic only and never counted against the client the turn
+    # before named.
+    follow_up = relevance == IN_SCOPE
     unassigned_named = [c for c in named if c not in assigned_set]
     if unassigned_named:
         requested = unassigned_named[0]
     elif named:
         requested = named[0]
-    elif memory.get("requested_client") in known:
+    elif follow_up and memory.get("requested_client") in known:
         requested = memory["requested_client"]
     else:
         requested = NONE
@@ -261,11 +267,10 @@ def classify(message: str, assigned: Iterable[str], registry: Registry,
         access = ACCESS_NONE_NAMED
     else:
         access = ACCESS_ASSIGNED if requested in assigned_set else ACCESS_NOT_ASSIGNED
-    relevance, category = work_relevance(message, named)
     skill = rule_skill(message)
     if skill:
         source = SOURCE_RULE
-    elif memory.get("skill") in SKILLS:
+    elif follow_up and memory.get("skill") in SKILLS:
         skill, source = memory["skill"], SOURCE_INHERITED
     else:
         skill, source = (SKILLS[0] if relevance == IN_SCOPE else NONE), SOURCE_DEFAULT
