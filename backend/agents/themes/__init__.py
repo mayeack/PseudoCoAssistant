@@ -11,6 +11,7 @@ from typing import Dict, List
 
 from backend.agents.themes import (
     benefitsadvice,
+    clientvalue,
     financeadvice,
     legaladvice,
     manufacturing,
@@ -32,6 +33,7 @@ _THEME_MODULES = [
     telecomchatbot,
     retail,
     manufacturing,
+    clientvalue,
 ]
 
 THEMES: Dict[str, ThemeConfig] = {m.THEME.key: m.THEME for m in _THEME_MODULES}

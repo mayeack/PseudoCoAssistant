@@ -11,7 +11,7 @@ configured from ``settings_store`` at startup and updated by the settings API.
 from __future__ import annotations
 
 import random
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 # Common models, with the ones Splunk O11y Cloud prices (OpenAI) first so the
 # Cost KPI lights up. The actual model called by the app is unchanged.
@@ -71,3 +71,28 @@ class ModelEmitter:
 
 # Module-level singleton.
 model_emitter = ModelEmitter()
+
+
+def theme_emission(theme: Any) -> Optional[Tuple[str, str]]:
+    """``(model, provider)`` a theme's events and spans report instead of the
+    real model, or None to report what they report today.
+
+    The theme's own default (``ThemeConfig.emit_model``, since 4.34.0) applies
+    only while the global override above is off: when it is on it wins for
+    every theme, as before. ``theme`` is a registry key or a ThemeConfig; an
+    unknown key, None, or a theme with no default gives None, so every theme
+    without one is unchanged. Never raises."""
+    try:
+        if model_emitter.is_active():
+            return None
+        cfg = theme
+        if isinstance(theme, str):
+            from backend.agents.themes import THEMES
+
+            cfg = THEMES.get(theme)
+        model = str(getattr(cfg, "emit_model", "") or "")
+        if not model:
+            return None
+        return model, str(getattr(cfg, "emit_provider", "") or "")
+    except Exception:  # noqa: BLE001 - reporting must never break a turn
+        return None

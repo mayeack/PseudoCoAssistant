@@ -2,7 +2,7 @@
 
 A macOS-compatible advice web application built with Python, FastAPI, and configurable AI providers. It serves six configurable **Application Themes** (medical, tax, benefits, legal, finance, and a telecom support bot) through a **LangChain + LangGraph multi-agent architecture**, with strict safety guardrails, comprehensive AI governance logging, and code-based **OpenTelemetry GenAI** instrumentation for agentic observability in Splunk.
 
-> **Architecture note:** As of the agentic rebuild, chat turns are served by a supervisor-routed LangGraph workflow (`backend/agents/`). The original hand-rolled `RecommendationEngine` is retained as a content/patterns library (theme prompts, synthetic injection, formatting) and as a transparent fallback. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design.
+> **Architecture note:** As of the agentic rebuild, chat turns are served by a supervisor-routed LangGraph workflow (`backend/agents/`). The original hand-rolled `RecommendationEngine` is retained as a content/patterns library (theme prompts, synthetic injection, formatting) and as the legacy engine (`USE_AGENTIC_ENGINE=False`). Since 4.31.0 a turn the agentic graph cannot serve returns an error instead of falling back to it; `LEGACY_FALLBACK_ENABLED=True` restores the fallback, and `GET /health` reports the graph's startup check as `agentic_engine`. See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design.
 
 ## Features
 
@@ -113,7 +113,9 @@ Splunk governance-log contract are preserved unchanged.
 
 **Application Themes** (`backend/agents/themes/`): `medadvice` (default),
 `taxadvice`, `benefitsadvice`, `legaladvice`, `financeadvice`, `telecomchatbot`,
-`retail`, `manufacturing`. The chat page's large app title is the theme picker.
+`retail`, `manufacturing`, `clientvalue` (Client Value: PseudoCo's engagement
+assistant for consultants, scoped to the clients each consultant is assigned to;
+`docs/client-value-theme.md`). The chat page's large app title is the theme picker.
 Adding a theme is a new module plus a registry entry, and a row in every per-theme
 table (prompt, Synthetic Content directives, `blueprint_data/`, the UI's theme
 maps); `tests/test_themes.py` fails on any table that misses one.
@@ -466,11 +468,11 @@ medadvice_v3/
 │   ├── telemetry/
 │   │   └── otel.py          # OpenTelemetry GenAI init + span helpers
 │   ├── routers/
-│   │   ├── chat.py          # Chat endpoints (agentic dispatch + fallback)
+│   │   ├── chat.py          # Chat endpoints (agentic dispatch; legacy fallback is opt-in)
 │   │   └── admin.py         # Admin endpoints
 │   ├── services/            # Content/business library (reused by nodes)
 │   │   ├── recommendation_engine.py
-│   │   ├── ai_client.py     # Legacy provider abstraction (fallback path)
+│   │   ├── ai_client.py     # Legacy provider abstraction (legacy engine)
 │   │   ├── ai_defense.py    # Cisco AI Defense guardrail client
 │   │   ├── clarifying_questions.py
 │   │   ├── escalation_rules.py
@@ -650,6 +652,8 @@ For issues or questions:
 - **[Testing Guide](TESTING_GUIDE.md)** - Comprehensive testing procedures, including the synthetic PII/PHI injection reference
 - **[Quickstart](QUICKSTART.md)** - Fast setup and run instructions
 - **[OpenShift deployment](deploy/openshift/README.md)** - In-cluster build, remote NIM via `provider=openai`, AI Defense CA chain
+- **[Facts for the Controls](docs/agent-control-context.md)** - Facts a theme hands to the Agent Observability Controls (`control_context`), the Control's own refusal message, the flat Control outcome fields on the turn's event
+- **[HEC index routing](docs/hec-routing.md)** - Per-theme Splunk index map on a HEC destination (`HEC_THEME_INDEX_MAP`), batch split by index, what Test connection checks
 - **[PDF attachments](docs/attachments.md)** - Document-borne prompt injection: request contract, pipeline placement, what is logged where, sample documents, the live probe
 - **[System Policies](SYSTEM_POLICIES.md)** - Internal policy / guardrail reference
 - **[Project Summary](PROJECT_SUMMARY.md)** - High-level project overview

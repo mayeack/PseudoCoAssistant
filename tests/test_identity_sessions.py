@@ -88,6 +88,11 @@ from backend.services.recommendation_engine import RecommendationEngine  # noqa:
 from backend.telemetry import otel  # noqa: E402
 
 governance_logger.set_logs_directory(os.path.join(_TMP, "logs"))
+# The audit-row checks read this suite's throwaway database, so database
+# logging stays on here whatever LOG_TO_DATABASE says (the documented test
+# environment exports it false, to keep other suites off the app's database).
+if _TMP in str(dbmod.engine.url):
+    governance_logger.db_logging = True
 COOKIE = idmw.COOKIE_NAME
 H = {"X-Access-Key": KEY}
 _fails = 0
@@ -154,8 +159,8 @@ def test_config() -> None:
         check(f".env.example documents {key.upper()} (commented)",
               re.search(rf"^# {key.upper()}=", env_example, re.M) is not None)
     version = re.search(r"^APP_VERSION=(\S+)", env_example, re.M)
-    check("app_version and APP_VERSION move together (4.30.0)",
-          version is not None and version.group(1) == Settings.model_fields["app_version"].default == "4.30.0",
+    check("app_version and APP_VERSION move together (4.33.0)",
+          version is not None and version.group(1) == Settings.model_fields["app_version"].default == "4.39.2",
           f"{version.group(1) if version else None} vs {Settings.model_fields['app_version'].default}")
 
     from backend import settings_store
@@ -202,7 +207,7 @@ def test_request_contract() -> None:
                                    None).get("identity_session", "missing") is None)
     for fn in (graph.run_turn, graph._build_turn_state, RecommendationEngine.process_message):
         params = set(inspect.signature(fn).parameters)
-        check(f"{fn.__qualname__} accepts every key the router passes (no silent legacy fallback)",
+        check(f"{fn.__qualname__} accepts every key the router passes (a TypeError here would fail every turn)",
               set(kw) <= params, str(sorted(set(kw) - params)))
     check("build_initial_state takes identity_session",
           "identity_session" in inspect.signature(state_mod.build_initial_state).parameters)
@@ -913,7 +918,7 @@ def test_hec_and_ao() -> None:
 
 
 def test_legacy_engine() -> None:
-    print("legacy engine: the same identity evidence (the agentic path's fallback)")
+    print("legacy engine: the same identity evidence (USE_AGENTIC_ENGINE off, or LEGACY_FALLBACK_ENABLED on)")
     snap = store.IdentitySnapshot(session_ref="legacy-ref", username="nina.osei", created_at=datetime(2026, 1, 1),
                                   expires_at=datetime(2026, 1, 2))
     sid = f"legacy-{uuid.uuid4().hex[:8]}"

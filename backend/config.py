@@ -177,7 +177,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.30.0"
+    app_version: str = "4.39.2"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
@@ -511,11 +511,19 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Agentic orchestration (LangChain + LangGraph)
     # -------------------------------------------------------------------------
-    # When True, /api/chat/message is served by the LangGraph multi-agent
-    # workflow (backend/agents). When the agentic dependencies are unavailable
-    # or the graph fails to build, the router transparently falls back to the
-    # legacy RecommendationEngine so the service keeps running.
+    # When True, chat turns are served by the LangGraph multi-agent workflow
+    # (backend/agents). False selects the legacy RecommendationEngine directly.
     use_agentic_engine: bool = True
+    # What happens when the agentic engine is on but cannot serve a turn (its
+    # dependencies are missing, the graph fails to build, or the turn raises
+    # before the graph runs). False (the default, for every theme): the turn
+    # returns a short error message, one governance error event is written and
+    # no model is called. A startup check builds the graph and GET /health
+    # reports it as `agentic_engine`, so a broken deploy is loud. True: the
+    # turn is re-run through the legacy RecommendationEngine, as before
+    # 4.31.0, which answers without the agentic chain (other guardrails, no
+    # blueprint, no scheduling, no attachment screening).
+    legacy_fallback_enabled: bool = False
     # Name promoted to the OTel GenAI Workflow span (AI Agent Monitoring groups
     # traces by this workflow name in Splunk Observability Cloud). Since the
     # blueprints, each blueprint carries its own workflow_name; this remains
@@ -617,6 +625,13 @@ class Settings(BaseSettings):
     # instances apart. Empty keeps each destination's own host (default
     # "medadvice").
     hec_host: str = ""
+    # Per-theme HEC index map for the governance destinations, as
+    # "theme=index,theme=index" (docs/hec-routing.md): an event whose theme is
+    # named here is sent to that index instead of its destination's own, on
+    # every destination. A destination's own "Index by theme" entry wins for
+    # its theme. Empty = every event goes to its destination's index, as
+    # before. Read when the forwarders start; never applies to PatchBot.
+    hec_theme_index_map: str = ""
 
     # --- PatchBot (docs/patchbot.md): the agentic patch workspace at /patchbot-ui.
     # Its events go to their OWN HEC destination and index (TA-patchbot reads

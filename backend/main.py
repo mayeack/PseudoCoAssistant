@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from backend.config import settings
+from backend.agents import startup_check
 from backend.database.db import init_db
 from backend.logging.log_handlers import setup_logging
 from backend.middleware.request_logging import RequestLoggingMiddleware
@@ -22,6 +23,7 @@ from backend.middleware.settings_gate import has_settings_access
 from backend.routers import chat, admin, auth, settings as settings_routes, incident, spray, toolguard, analytics, appointments, attachments, identity_auth
 from backend.routers import patchbot as patchbot_routes
 from backend.routers import trust_console as trust_console_routes
+from backend.routers import client_access as client_access_routes
 from backend.trust_console import guard as trust_console_guard
 from backend.telemetry import otel, tracestate_guard
 
@@ -112,6 +114,7 @@ app.include_router(analytics.router)
 app.include_router(appointments.router)
 app.include_router(attachments.router)
 app.include_router(identity_auth.router)
+app.include_router(client_access_routes.router)
 app.include_router(patchbot_routes.router)
 app.include_router(patchbot_routes.mcp_router)
 app.include_router(patchbot_routes.automation_router)
@@ -124,9 +127,9 @@ def _prewarm_llm_stack() -> None:
 
     Ollama: an empty-prompt /api/generate loads the model weights (no tokens
     are generated) and starts the keep_alive clock; done for the user-facing
-    and internal models. Graph: get_agentic_runner() compiles the workflow
-    once so the first turn doesn't pay it either. Runs on a daemon thread —
-    failures are logged, never fatal.
+    and internal models. Runs on a daemon thread — failures are logged, never
+    fatal. The workflow graph is compiled by the agentic engine startup check
+    (backend/agents/startup_check.py), whether or not pre-warm is on.
     """
     if (settings.ai_provider or "").lower() == "ollama":
         import httpx
@@ -148,13 +151,6 @@ def _prewarm_llm_stack() -> None:
                 logger.info("Pre-warmed Ollama model %s", model)
             except Exception as exc:  # noqa: BLE001 - pre-warm is best-effort
                 logger.warning("Ollama pre-warm failed for %s: %s", model, exc)
-    if settings.use_agentic_engine:
-        try:
-            from backend.agents.graph import get_agentic_runner
-
-            get_agentic_runner()
-        except Exception:  # noqa: BLE001
-            logger.exception("Agent graph pre-compile failed")
 
 
 # Initialize database on startup
@@ -245,6 +241,21 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Failed to start the Duo agent token refresher: {e}")
 
+    # Agentic engine startup check: build the workflow graph once, before the
+    # first turn, and say so loudly if it does not build. With
+    # LEGACY_FALLBACK_ENABLED off (the default) such a deploy answers every
+    # turn with an error, so it must not be quiet; GET /health reports the
+    # outcome as `agentic_engine`. Off the event loop, and bounded: startup
+    # never waits on it for long and never fails because of it.
+    try:
+        await asyncio.wait_for(asyncio.to_thread(startup_check.run), timeout=startup_check.TIMEOUT_S)
+    except asyncio.TimeoutError:
+        logger.critical("Agentic engine startup check did not finish within %.0f s; "
+                        "GET /health reports agentic_engine=pending until it does",
+                        startup_check.TIMEOUT_S)
+    except Exception as e:
+        logger.error(f"Failed to run the agentic engine startup check: {e}")
+
     # Pre-warm AFTER the persisted provider/model override is applied so the
     # right model gets loaded. Background thread: startup isn't blocked.
     if settings.prewarm_llm:
@@ -297,7 +308,11 @@ async def health_check():
         "status": "healthy",
         "app": settings.app_name,
         "version": settings.app_version,
-        "environment": settings.environment
+        "environment": settings.environment,
+        # The agentic engine startup check (backend/agents/startup_check.py):
+        # ok | failed | pending | disabled. "failed" with LEGACY_FALLBACK_ENABLED
+        # off means every chat turn returns an error; the reason is in the log.
+        "agentic_engine": startup_check.status(),
     }
 
 # Root endpoint

@@ -18,8 +18,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from backend.hec.client import HECClient, HECSendResult
-from backend.hec.config import (DEFAULT_INDEX, DEFAULT_SOURCE, DEFAULT_SOURCETYPE,
-                                HECConfig, effective_host)
+from backend.hec.config import (DEFAULT_SOURCE, DEFAULT_SOURCETYPE, SKIP_INDEX, HECConfig,
+                                effective_host, index_for, lenient_theme_index_map)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,24 @@ def _epoch_from(log_data: Dict[str, Any]) -> Optional[float]:
         return None
 
 
+def _split_by_index(batch: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """One sub-batch per target index, in first-seen order, each keeping the
+    order its events were queued in.
+
+    HEC takes a request whose events name different indexes, but it stops at
+    the first event it refuses (an index the token may not write, or one that
+    does not exist: "Incorrect index", HTTP 400) and drops the rest of the
+    request. A per-theme index map (docs/hec-routing.md) can put two indexes in
+    one batch, so each index is sent, retried and counted on its own: a
+    mistyped index for one theme costs that theme's events only. With no map
+    every event shares the destination's index and the batch goes out whole,
+    exactly as before."""
+    groups: Dict[Any, list[dict[str, Any]]] = {}
+    for event in batch:
+        groups.setdefault(event.get("index"), []).append(event)
+    return list(groups.values())
+
+
 @dataclass
 class HECStats:
     id: str = ""
@@ -72,6 +90,9 @@ class HECStats:
     events_sent: int = 0
     events_failed: int = 0
     events_dropped: int = 0
+    # Events this destination's per-theme index map said not to send (a theme
+    # mapped to "-", docs/hec-routing.md): never queued, never sent, not failed.
+    events_skipped: int = 0
     batches_sent: int = 0
     batches_failed: int = 0
     queue_depth: int = 0
@@ -91,6 +112,13 @@ class HECForwarder:
         self._cfg = cfg
         self._token = token or ""
         self._client = HECClient(cfg, token)
+        # The per-theme index map of THIS config, normalized once (a stored
+        # row is not re-validated on load); the hot path only looks a theme up.
+        # HEC_THEME_INDEX_MAP is not read here: HECRuntime folds it into the
+        # config of a governance destination, so a forwarder with its own
+        # index (PatchBot) is never re-routed by it.
+        self._theme_index = (lenient_theme_index_map(cfg.theme_index_map, f"destination {cfg.id or '?'}")
+                             if cfg.theme_index_map else {})
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=max(1, cfg.queue_max))
         self._task: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -141,6 +169,10 @@ class HECForwarder:
         if not isinstance(log_data, dict):
             return
         event = self._build_event(log_type, log_data)
+        if event["index"] == SKIP_INDEX:
+            # The destination's own map keeps this theme's events off it.
+            self._stats.events_skipped += 1
+            return
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
@@ -178,7 +210,11 @@ class HECForwarder:
             "host": effective_host(self._cfg.host),
             "source": self._cfg.source or DEFAULT_SOURCE,
             "sourcetype": sourcetype,
-            "index": self._cfg.index or DEFAULT_INDEX,
+            # The destination's index, unless a per-theme index map names the
+            # event's theme (docs/hec-routing.md); SKIP_INDEX ("-") when the
+            # map says not to send it here, and submit() then drops it. No
+            # map = today's behaviour.
+            "index": index_for(self._cfg.index, self._theme_index, log_data),
             "event": log_data,
         }
         # Only forwarder-owned metadata belongs in "fields". Anything also present
@@ -216,7 +252,8 @@ class HECForwarder:
                         break
                     batch.append(item)
                     self._queue.task_done()
-                await self._send_with_retry(batch)
+                for group in _split_by_index(batch):
+                    await self._send_with_retry(group)
                 self._stats.queue_depth = self._queue.qsize()
         except asyncio.CancelledError:
             raise

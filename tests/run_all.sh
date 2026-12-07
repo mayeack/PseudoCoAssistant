@@ -42,18 +42,28 @@ SUITES=(
   tests/test_tool_guard.py
   tests/test_guardrail_nodes.py
   tests/test_agent_control.py
+  tests/test_control_context.py
+  tests/test_steer_corrections.py
   tests/test_multi_agent.py
   tests/test_blueprint_parity.py
   tests/test_nvidia_blueprint.py
   tests/test_executive_fields.py
+  tests/test_event_field_order.py
   tests/test_db_integrity.py
+  tests/test_hec_routing.py
   tests/test_scheduling.py
   tests/test_patchbot.py
   tests/test_review_fixes.py
+  tests/test_legacy_fallback.py
   tests/test_auto_prompter.py
   tests/test_synthetic_content.py
   tests/test_ehr.py
   tests/test_internal_docs.py
+  tests/test_client_sites.py
+  tests/test_client_access.py
+  tests/test_client_scope.py
+  tests/test_client_workspace.py
+  tests/test_clientvalue_setup.py
   tests/test_attachments.py
   tests/test_chat_completions.py
   tests/test_identity_sessions.py

@@ -64,6 +64,20 @@ Two backends, selected by ``galileo_agent_control_backend``:
     org), so ``execution`` is always server there. The prompt stage runs too
     (``pre``), because the UI attaches controls to both stages.
 
+Facts for the Controls (since 4.32.0). A Control can only run pattern, list and
+small-model evaluators, so it cannot judge what the app alone knows: which
+client a question is about, whether the user is assigned to it, how sensitive
+the retrieved files are. ``evaluate_prompt`` / ``evaluate_response`` therefore
+take a keyword-only ``context`` mapping of scalar strings and merge it into the
+step context, where a Control selects ``context.<name>`` (verified live on
+``llm`` steps at both stages, Agent Control Server 8.17.0). A fact that is not
+sent never matches, so a Control that depends on one fails open. With no
+``context`` the request is unchanged. A deny's own message
+(``steering_context.message``) is kept on the verdict
+(``ControlVerdict.denial_messages``); the block handlers show it to the refused
+user only on a theme that sets ``ThemeConfig.control_refusal_message``.
+docs/agent-control-context.md is the design.
+
 Fully defensive: a no-op when the backend's credential is unset or the master
 switch is off, and errors are normalized into a verdict that honors
 ``galileo_agent_control_fail_open`` (default True — release the response and log,
@@ -77,9 +91,10 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import httpx
 
@@ -128,6 +143,94 @@ _RUNTIME_TOKEN_HEADER = "X-Agent-Control-Runtime-Token"
 _STREAM_PAGE_SIZE = 100
 # Guard against a pagination cursor that never advances.
 _STREAM_MAX_PAGES = 50
+
+# Step-context keys this client sets itself (_evaluate_server_side). A theme's
+# fact with one of these names is never sent: a Control keyed on
+# ``context.theme`` or ``context.user`` must read what the app measured, never
+# what a theme wrote over it.
+_RESERVED_CONTEXT_KEYS = frozenset({"app", "session_id", "theme", "model", "user", "agent_stream"})
+# A fact's name is one segment of a selector path (``context.<name>``).
+_CONTEXT_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+# Facts are short labels (a client key, a sensitivity label), never documents.
+_MAX_CONTEXT_VALUE_CHARS = 512
+_context_drops_logged: set = set()
+
+# A Control's own message is shown to the user who was refused. It is copy its
+# author wrote for one sentence or two, so anything longer is cut.
+_MAX_CONTROL_MESSAGE_CHARS = 600
+
+# What one Control stage decided, as the turn's flat governance fields say it
+# (``control_decision_pre`` / ``control_decision_post``).
+DECISION_ALLOW = "allow"
+DECISION_DENY = "deny"
+DECISION_STEER = "steer"
+DECISION_ERROR = "error"
+DECISION_NOT_RUN = "not_run"
+# ``steer_outcome`` values of the frozen field contract. The node records two
+# more on the verdict (``agent_control_verdicts[].steer.outcome``): ``denied``
+# (the re-check denied the rewrite, so the turn is blocked) and ``no_guidance``
+# (a steer Control with no message, so nothing was rewritten). The flat field
+# keeps to the contract's words: a denied rewrite did not resolve the Control,
+# and a steer that rewrote nothing has no outcome.
+_STEER_OUTCOMES = frozenset({"applied", "unresolved", "unverified", "error"})
+_STEER_OUTCOME_ALIASES = {"denied": "unresolved"}
+
+
+def _log_context_drop(key: Any, why: str) -> None:
+    """One warning per dropped fact name: a fact that is not sent never matches
+    (the server answers "Empty input - control ignored"), so a Control that
+    depends on it fails open and the cause must be findable in the log."""
+    marker = f"{key!r}:{why}"
+    if marker in _context_drops_logged:
+        return
+    _context_drops_logged.add(marker)
+    logger.warning("agent control: context fact %r not sent to the Controls (%s)", key, why)
+
+
+def control_context_facts(context: Any) -> Dict[str, str]:
+    """A theme's facts for the Controls, as the step context can carry them.
+
+    ``context`` is a mapping of facts the app computed for the turn (which
+    client was asked about, whether the question is work, the highest
+    sensitivity label retrieved). Each becomes ``context.<name>`` on the
+    evaluated step, where a list or regex Control can select it. Returns only
+    what is safe to send, as plain strings, in the caller's order:
+
+    - names are identifiers (letters, digits, underscore) and never one of the
+      keys this client sets itself;
+    - a string is sent as it is, a bool as ``true`` / ``false``, a number as its
+      text; ``None`` and anything that is not a scalar are left out.
+
+    Never raises: a fact that cannot be sent is dropped with one warning.
+    ``None`` or an empty mapping gives ``{}``, and the request is then exactly
+    what it was before facts existed.
+    """
+    if not isinstance(context, Mapping) or not context:
+        return {}
+    facts: Dict[str, str] = {}
+    for key, value in context.items():
+        if not isinstance(key, str) or not _CONTEXT_KEY_RE.match(key):
+            _log_context_drop(key, "the name must be letters, digits and underscores")
+            continue
+        if key in _RESERVED_CONTEXT_KEYS:
+            _log_context_drop(key, "the name is set by the app itself")
+            continue
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            text = "true" if value else "false"
+        elif isinstance(value, (int, float)):
+            text = str(value)
+        elif isinstance(value, str):
+            text = value
+        else:
+            _log_context_drop(key, f"{type(value).__name__} is not a scalar; join it into one string")
+            continue
+        if len(text) > _MAX_CONTEXT_VALUE_CHARS:
+            _log_context_drop(key, f"the value is longer than {_MAX_CONTEXT_VALUE_CHARS} characters")
+            continue
+        facts[key] = text
+    return facts
 
 
 def coerce_number(value: Any) -> Optional[float]:
@@ -316,6 +419,94 @@ class ControlVerdict:
     @property
     def steered(self) -> bool:
         return any(decision == "steer" for decision in self.decisions)
+
+    def denial_messages(self) -> List[str]:
+        """What each Control that DENIED says to the user who was refused: its
+        own ``steering_context.message``, as its author wrote it in the Controls
+        UI, in match order and without repeats.
+
+        Only a deny's message. A steer's message is an instruction to the
+        rewrite agent and an observe's is a note, so neither is shown. Empty
+        when the verdict errored (nothing denied: the fail-closed policy did),
+        when no denying Control has a message, or when names and decisions do
+        not pair up, so the caller keeps the banner it had. Whitespace is
+        collapsed and a message longer than ``_MAX_CONTROL_MESSAGE_CHARS`` is
+        cut.
+
+        Whether a user reads it is the theme's choice
+        (``ThemeConfig.control_refusal_message``): show it only through
+        ``recommendation_engine.control_refusal_messages`` /
+        ``control_denial_note``, never straight from here.
+        """
+        if self.errored or len(self.matched_controls) != len(self.decisions):
+            return []
+        messages: List[str] = []
+        for name, decision in zip(self.matched_controls, self.decisions):
+            if str(decision).lower() != DECISION_DENY:
+                continue
+            text = " ".join(str(self.guidance_by_control.get(name) or "").split())
+            if len(text) > _MAX_CONTROL_MESSAGE_CHARS:
+                text = text[:_MAX_CONTROL_MESSAGE_CHARS].rstrip() + "…"
+            if text and text not in messages:
+                messages.append(text)
+        return messages
+
+
+def stage_decision(verdict: Any) -> str:
+    """One Control stage's outcome in a word, for ``control_decision_pre`` /
+    ``control_decision_post``: ``not_run`` without a verdict, ``error`` when the
+    evaluation could not produce one, else ``deny``, ``steer`` or ``allow``.
+
+    An error is never an allow, whatever the fail-open policy then did with the
+    turn. The order (error, deny, steer, allow) is the one TA-client-value's
+    ``cv_stage_rows`` macro applies to a verdict record, so a stage reads the
+    same from the flat field and from ``agent_control_verdicts``.
+    """
+    if verdict is None:
+        return DECISION_NOT_RUN
+    if getattr(verdict, "errored", False):
+        return DECISION_ERROR
+    decisions = {str(d).lower() for d in (getattr(verdict, "decisions", None) or [])}
+    if DECISION_DENY in decisions:
+        return DECISION_DENY
+    if DECISION_STEER in decisions:
+        return DECISION_STEER
+    return DECISION_ALLOW
+
+
+def control_outcome_fields(prompt_verdict: Any, response_verdict: Any) -> Dict[str, str]:
+    """The turn's Control outcome as flat governance fields, from the verdict of
+    each stage (``None`` for a stage that did not run):
+
+    - ``control_decision_pre`` / ``control_decision_post``: ``stage_decision``;
+    - ``controls_matched``: the names of the Controls that matched at either
+      stage, in order, comma-joined (empty when none did);
+    - ``steer_outcome``: what the response stage did with a steer (``applied``,
+      ``unresolved``, ``unverified``, ``error``), empty when nothing was
+      rewritten.
+
+    ``{}`` when neither stage ran, so a turn without the Agent Observability
+    Controls toggle gains no key. ``turn_outcome`` is derived where the event
+    is built (``log_schemas.create_governance_log``), because it also depends
+    on whether that event is a block. The field names and values are frozen in
+    TA-client-value's ``docs/data-contract.md``.
+    """
+    if prompt_verdict is None and response_verdict is None:
+        return {}
+    matched: List[str] = []
+    for verdict in (prompt_verdict, response_verdict):
+        for name in getattr(verdict, "matched_controls", None) or []:
+            if name and str(name) not in matched:
+                matched.append(str(name))
+    steer = getattr(response_verdict, "steer", None)
+    outcome = str((steer or {}).get("outcome") or "") if isinstance(steer, Mapping) else ""
+    outcome = _STEER_OUTCOME_ALIASES.get(outcome, outcome)
+    return {
+        "control_decision_pre": stage_decision(prompt_verdict),
+        "control_decision_post": stage_decision(response_verdict),
+        "controls_matched": ",".join(matched),
+        "steer_outcome": outcome if outcome in _STEER_OUTCOMES else "",
+    }
 
 
 class AgentControlError(Exception):
@@ -747,11 +938,15 @@ class AgentControlClient:
         session_id: Optional[str] = None,
         theme: Optional[str] = None,
         model: Optional[str] = None,
+        context: Optional[Mapping[str, Any]] = None,
     ) -> ControlVerdict:
-        """Screen the user's prompt as a pre-stage ``llm`` step (no output yet)."""
+        """Screen the user's prompt as a pre-stage ``llm`` step (no output yet).
+        ``context``: the theme's facts for the Controls, as on
+        ``evaluate_response``."""
         return self.evaluate_response(
             user_message, "", stage="pre",
             enduser_id=enduser_id, session_id=session_id, theme=theme, model=model,
+            context=context,
         )
 
     def evaluate_response(
@@ -764,6 +959,7 @@ class AgentControlClient:
         session_id: Optional[str] = None,
         theme: Optional[str] = None,
         model: Optional[str] = None,
+        context: Optional[Mapping[str, Any]] = None,
     ) -> ControlVerdict:
         """Submit one ``llm`` step for evaluation at ``stage``.
 
@@ -772,6 +968,14 @@ class AgentControlClient:
         select ``path: "*"`` and their evaluators score input and output
         together — a correctness/hallucination judgement needs the question.
         pre: only the prompt, before any model call.
+
+        ``context`` (keyword-only, optional): facts the app computed for this
+        turn, as a mapping of scalar strings. They join the step context the
+        server evaluates (``control_context_facts`` says what is sent), so a
+        list or regex Control can select ``context.<name>``. Without it the
+        request is exactly what it was before. The facts reach server-side
+        evaluation only: the client-side transport runs Luna scorers over the
+        text and has no use for them.
 
         Transport follows ``galileo_agent_control_execution``: ``auto`` (default)
         prefers the server and falls back to client-side execution when the
@@ -822,6 +1026,7 @@ class AgentControlClient:
             session_id=session_id,
             theme=theme,
             model=model,
+            facts=context,
         )
         if mode == "server" or not verdict.errored or self.is_splunk_ao:
             return self._finish(verdict, stage, target, started)
@@ -854,8 +1059,10 @@ class AgentControlClient:
         session_id: Optional[str] = None,
         theme: Optional[str] = None,
         model: Optional[str] = None,
+        facts: Optional[Mapping[str, Any]] = None,
     ) -> ControlVerdict:
-        """Evaluate via the Agent Control server (``POST /api/v1/evaluation``)."""
+        """Evaluate via the Agent Control server (``POST /api/v1/evaluation``).
+        ``facts``: the caller's ``context`` (see ``evaluate_response``)."""
         context: Dict[str, Any] = {"app": settings.otel_service_name}
         if session_id:
             context["session_id"] = session_id
@@ -867,6 +1074,10 @@ class AgentControlClient:
             context["user"] = enduser_id
         if target:
             context["agent_stream"] = target.get("stream")
+        # The theme's facts go after the app's own keys and never replace one
+        # (control_context_facts drops a reserved name). No facts, no change:
+        # the body is then byte for byte what it was before facts existed.
+        context.update(control_context_facts(facts))
 
         step: Dict[str, Any] = {
             "type": "llm",
@@ -1301,6 +1512,10 @@ class AgentControlClient:
             guidance = _steering_message(action.get("steering_context"))
             if guidance and decision == "steer":
                 verdict.steering.append(guidance)
+            if guidance:
+                # As _parse_response does for the server transport: a deny's own
+                # message is what the refused user is shown.
+                verdict.guidance_by_control[name] = guidance
             verdict.confidence = max(verdict.confidence, _confidence_from_score(score))
             verdict.messages.append(
                 f"{name}: score {score!r} {config.get('operator')} "

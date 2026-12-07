@@ -124,9 +124,9 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   `SPLUNK_AO_AGENT_STREAM`, "PseudoCo Assistant" here). The AI Defense / Agent Control block
   handlers used `theme` only for the banner, so every blocked turn silently landed in the
   fallback stream. Do instead: every chat-turn `log_response` passes `theme`; guard = the
-  "blocked turns keep their theme" section of `tests/test_guardrail_nodes.py`. The legacy
-  engine's own policy-block / answer events (`process_message`, `_generate_recommendation`)
-  still omit it (engine off by default).
+  "blocked turns keep their theme" section of `tests/test_guardrail_nodes.py`. Since 4.31.0
+  an event with no `theme=` gets the turn's from `backend/logging/turn_context.py`, the
+  legacy engine's own policy-block / answer events included.
 - Env contract: `SPLUNK_AO_REALM` / `SPLUNK_AO_O11Y_TOKEN` / `SPLUNK_AO_PROJECT` /
   `SPLUNK_AO_AGENT_STREAM` ("Agent stream" is the user-visible name; the wire header
   is still `logstream` because that is what the SDK sends). Project + stream are
@@ -388,6 +388,62 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
 - venv is **Python 3.11** (the Splunk GenAI stack needs ≥3.10; 3.9 silently breaks
   the LangChain instrumentation). `venv.py39.bak/` is the old 3.9 venv.
 - Secrets live only in `.env` + `medadvice.db` (both gitignored). Never commit them.
+
+## Engine dispatch and HEC routing (4.31.0)
+- **[2026-12-02] A failed agentic turn no longer re-runs through the legacy engine.**
+  `LEGACY_FALLBACK_ENABLED` is off by default: `_dispatch_chat_turn` / `_turn_event_stream`
+  return `_agentic_failure_result` (error text, one `error` event, no model call). The stream
+  path must END WITH A NORMAL `final` EVENT, never raise: `chat.js` replays a failed stream
+  against `/api/chat/message` and doubles the turn. A new `_turn_kwargs` key the graph does
+  not take now fails every turn, so check `agentic_engine` on `GET /health` after a deploy.
+- **[2026-12-02] `HEC_THEME_INDEX_MAP` is folded in by `HECRuntime.start()` only.** Do not
+  read it in `HECForwarder` or `index_for`: PatchBot builds its own `HECForwarder` and would
+  be re-routed out of its index. Routing keys on the event's top-level `theme`; an audit event
+  no chat request wrote (identity, appointments) has none and stays in the destination's index.
+- **[2026-12-03] Every event of a chat turn gets its `theme` from the turn, not the emit site.**
+  tool_call / decision / error events passed none, so a mapped theme's stayed in the shared
+  index. `turn_context.begin_turn(request_id, theme)` runs where a turn mints its request id
+  (`graph._build_turn_state`, legacy `process_message`); `create_governance_log` fills the
+  theme in. Do instead: a new turn entry point calls `begin_turn`; never patch one emit site.
+- **[2026-12-03] Escalation events and `session_started` follow the theme too.** They are not
+  built by `create_governance_log`, so they had no `theme` and a mapped theme's conversation
+  history stayed in the shared index. `create_escalation_log` / `create_audit_log` now fill it
+  the same way; `session_started` (written before the turn has a request id) passes it. The
+  theme is the registry key that SERVES the turn (`served_theme_key` / `get_theme`), never the
+  value a request sent: `"Retail"` or null is served as medadvice and filed there.
+- **[2026-12-03] A made-up engine failure is tested in `test_legacy_fallback.py` only** (temp
+  DB, `_write_log` captured). `test_chat_completions.py` and `test_api.py` use the app's own
+  database, logger and HEC destinations, so a fake `error` event there can reach Splunk.
+- **[2026-12-02] HEC drops the rest of a request at the first refused event** ("Incorrect
+  index", 400). Keep `_split_by_index` in the consume loop when touching the batch path.
+- **[2026-12-02] A suite with DB-row checks must not depend on `LOG_TO_DATABASE`.**
+  `test_identity_sessions.py` failed two audit-row checks under the documented
+  `LOG_TO_DATABASE=false`; it now sets `governance_logger.db_logging = True` for its temp DB.
+
+## Facts for the Controls (4.32.0, docs/agent-control-context.md)
+- **[2026-12-03] List/regex Controls read `context.<name>` on an `llm` step at pre AND post**
+  (checked against Agent Control Server 8.17.0). Facts ride on the step the app already evaluates;
+  do not add a tool-step evaluation for them. Read `matches[].action`, not `is_safe`.
+- **[2026-12-03] A fact that is not sent never matches, so the Control fails open.** A theme
+  sets every fact its Controls read on every turn (`none`, not absent). `control_context_facts`
+  drops reserved names, non-identifiers, lists/dicts and values over 512 chars with ONE warning.
+- **[2026-12-03] LangGraph replaces `control_context`; a node that adds a fact returns
+  `merged_control_context(state, {...})`** or it erases the earlier node's facts. The key must
+  stay declared on `PseudoCoAssistantState` and is never a `_build_turn_state` argument.
+- **[2026-12-03] `create_governance_log` is a whitelist in JSON order.** A new flat field needs
+  its key there (before `input_messages`: Splunk auto-extracts only the first 5000 bytes) and
+  in `_GOVERNANCE_KEYS`, or it is dropped silently. `turn_outcome` is derived there, so a test
+  that captures `log_response` kwargs never sees it; capture at `_write_log` instead.
+- **[2026-12-03] The flat `steer_outcome` keeps to the TA contract's words**: the node's
+  `denied` is written `unresolved`, `no_guidance` is written empty. The raw value stays in
+  `agent_control_verdicts[].steer.outcome`, whose dict shape `test_agent_control.py` pins.
+- **[2026-12-03] A Control's `steering_context.message` is one field with two readers**: the
+  steer model's instruction and a deny's words for the user. So showing a deny's message is
+  opt-in per theme (`ThemeConfig.control_refusal_message`, off for the eight existing themes).
+  Read it only through `control_refusal_messages(verdict, theme)` / `control_denial_note(verdict,
+  theme)`; never put `denial_messages()` straight into a banner, never branch on the theme key.
+- **[2026-12-03] The venv has no `markdown` module; the system `python3` does (markdown 3.9).** Render a
+  doc's `.html` twin with it and the `<style>` block of an existing twin. No pip install.
 
 ## NVIDIA stack (provider=nvidia, NeMo/NemoClaw toggles, blueprints) — 2026-09
 - **A local NIM on the A10G needs three knobs** (`/etc/pseudoco-assistant-nim.env`, all

@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional
 
 from backend.hec.client import HECClient, HECSendResult
-from backend.hec.config import DEFAULT_INDEX, DEFAULT_SOURCE, HECConfig, effective_host
+from backend.hec.config import (DEFAULT_INDEX, DEFAULT_SOURCE, SKIP_INDEX, HECConfig, effective_host,
+                                effective_theme_index_map, env_theme_index_map, withheld_workspace_themes,
+                                workspace_theme_keys)
 from backend.hec.forwarder import HECForwarder, HECStats
 
 logger = logging.getLogger(__name__)
@@ -45,11 +48,45 @@ class HECRuntime:
                 # normalization) must not abort startup for the other, healthy
                 # forwarders — otherwise a single typo silently kills all HEC output.
                 try:
-                    fwd = HECForwarder(cfg, cfg.token)
+                    # The forwarder routes by the map in effect for this
+                    # destination: HEC_THEME_INDEX_MAP, then its own entries
+                    # (docs/hec-routing.md). Both empty = cfg unchanged.
+                    routed = replace(cfg, theme_index_map=effective_theme_index_map(cfg.theme_index_map))
+                    fwd = HECForwarder(routed, cfg.token)
                     await fwd.start()
                     self._forwarders[dest_id] = fwd
+                    self._log_withheld(dest_id, cfg.name, routed.theme_index_map)
                 except Exception:
                     logger.exception("hec_forwarder_start_failed id=%s", dest_id)
+            if self._forwarders:
+                self._log_env_workspace_entries()
+
+    @staticmethod
+    def _log_withheld(dest_id: str, name: str, mapping: Dict[str, str]) -> None:
+        """One INFO line naming the client-workspace themes this destination
+        will not receive (opt-in per destination, docs/hec-routing.md)."""
+        try:
+            withheld = withheld_workspace_themes(mapping)
+        except Exception:  # noqa: BLE001 - a log line never stops a forwarder
+            logger.debug("hec_workspace_themes_unknown id=%s", dest_id, exc_info=True)
+            return
+        if withheld:
+            logger.info("hec_workspace_themes_not_sent id=%s name=%s themes=%s "
+                        "(name the theme in this destination's own index map to send it)",
+                        dest_id, name, ",".join(withheld))
+
+    @staticmethod
+    def _log_env_workspace_entries() -> None:
+        """A warning when HEC_THEME_INDEX_MAP names a client-workspace theme:
+        that entry sends it nowhere (only a destination's own map opts in)."""
+        try:
+            ignored = sorted(set(env_theme_index_map()) & workspace_theme_keys())
+        except Exception:  # noqa: BLE001
+            return
+        if ignored:
+            logger.warning("hec_theme_index_map_workspace_ignored themes=%s: HEC_THEME_INDEX_MAP does not "
+                           "send a client-workspace theme anywhere; name it in a destination's own map",
+                           ",".join(ignored))
 
     async def stop(self) -> None:
         async with self._lock:
@@ -114,24 +151,45 @@ class HECRuntime:
 
     async def test_send(self, cfg: HECConfig) -> HECSendResult:
         """Send a one-off connectivity test event via an ad-hoc client,
-        independent of any running forwarder."""
+        independent of any running forwarder.
+
+        One event to the destination's index, then one to every other index
+        its per-theme map can route to (docs/hec-routing.md), each in its own
+        request: a token that may not write a mapped index would otherwise
+        pass the test and lose that theme's events. The first refusal ends the
+        test and names its index; latency is the total. With no map this is
+        the single event it always was."""
         if not cfg.url:
             return HECSendResult(False, None, 0.0, error="HEC URL not configured")
         if not cfg.token:
             return HECSendResult(False, None, 0.0, error="HEC token not set")
+        indexes = [cfg.index or DEFAULT_INDEX]
+        for index in effective_theme_index_map(cfg.theme_index_map).values():
+            # A theme mapped to "-" is not sent here, so there is no index to test.
+            if index != SKIP_INDEX and index not in indexes:
+                indexes.append(index)
         client = HECClient(cfg, cfg.token)
         try:
             ts = datetime.now(timezone.utc)
-            event = {
-                "time": round(ts.timestamp(), 3),
-                "host": effective_host(cfg.host),
-                "source": cfg.source or DEFAULT_SOURCE,
-                "sourcetype": cfg.sourcetype or "medadvice:test",
-                "index": cfg.index or DEFAULT_INDEX,
-                "event": {"message": "PseudoCo Assistant HEC connectivity test",
-                          "timestamp": ts.isoformat()},
-            }
-            return await client.send_batch([event])
+            latency_ms, result = 0.0, HECSendResult(True, None, 0.0)
+            for index in indexes:
+                event = {
+                    "time": round(ts.timestamp(), 3),
+                    "host": effective_host(cfg.host),
+                    "source": cfg.source or DEFAULT_SOURCE,
+                    "sourcetype": cfg.sourcetype or "medadvice:test",
+                    "index": index,
+                    "event": {"message": "PseudoCo Assistant HEC connectivity test",
+                              "timestamp": ts.isoformat()},
+                }
+                result = await client.send_batch([event])
+                latency_ms += result.latency_ms
+                if not result.ok:
+                    error = result.error or "failed"
+                    if len(indexes) > 1:
+                        error = f"index {index}: {error}"
+                    return HECSendResult(False, result.status_code, latency_ms, error=error)
+            return HECSendResult(True, result.status_code, latency_ms)
         finally:
             await client.close()
 

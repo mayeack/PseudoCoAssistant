@@ -94,6 +94,23 @@ _PHI_PII_TYPES = {
 _MEDICAL_THEMES = {"medadvice", "benefitsadvice"}
 
 
+def theme_user_type(theme: Any) -> str:
+    """``ThemeConfig.user_type`` of the registered theme ``theme`` (since
+    4.33.0: ``consultant`` for Client Value), else ``""`` -- for a theme that
+    does not set one, an unknown key, or a registry that cannot be read. Never
+    raises. The registry is imported here, not at the top: it imports the
+    recommendation engine, which imports the logging package."""
+    if not isinstance(theme, str) or not theme:
+        return ""
+    try:
+        from backend.agents.themes import THEMES
+
+        cfg = THEMES.get(theme.strip().lower())
+        return str(getattr(cfg, "user_type", "") or "") if cfg is not None else ""
+    except Exception:  # noqa: BLE001 - enrichment must never break logging
+        return ""
+
+
 def _f(value: Any) -> Optional[float]:
     try:
         return float(value)
@@ -326,7 +343,7 @@ def derive_executive_fields(log: Dict[str, Any]) -> Dict[str, Any]:
 
         fields: Dict[str, Any] = {
             "app_name": log.get("service_name") or log.get("gen_ai.app.name"),
-            "user_type": log.get("user_type")
+            "user_type": log.get("user_type") or theme_user_type(theme)
             or ("patient" if theme in _MEDICAL_THEMES else "customer"),
             "model_name": model_name,
             "agent_name": log.get("agent_name") or log.get("workflow_name"),
