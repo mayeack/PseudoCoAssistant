@@ -139,7 +139,10 @@ What the turn records:
 
 - `agent_control_verdicts[].steer` gains `corrections` (the Control names), `withheld` (how many markers the correction put into the answer) and `body_withheld` (true when the answer was withheld). `attempts` counts model rewrites, so it is 0.
 - `model_call_count` does not count the correction, and the turn spends no further tokens.
-- `agent_trace` ends with a record named `<theme>_agent_control_correction`, role `correction`, with no model and no tokens, holding the answer as delivered. Its duration is the correction's own; the re-check is timed on the Control stage. The Splunk Agent Observability trace gets an LLM span from it, marked `agent_control_correction: true` and naming `app-correction` in place of a model, so the stream counts no extra call to the turn's model. The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.
+- `agent_trace` ends with a record named `<theme>_agent_control_correction`, role `correction`, with no model and no tokens, holding the answer as delivered. Its duration is the correction's own; the re-check is timed on the Control stage. The Splunk Agent Observability trace gets an LLM span from it, marked `agent_control_correction: true` and naming `no-model-app-correction` in place of a model, so the stream counts no extra call to the turn's model and the trace shows the step as "chat no-model-app-correction" (the SDK names every LLM step "chat" plus its model). The stream's evaluators score LLM spans, so this is what makes them score the delivered answer and not the draft the correction replaced.
+- The turn's event never holds the draft (since 4.39.0). The draft has the figures the user did not see. So the `agent_trace` record of the model step that wrote it has no `output_text`. It keeps the length of that text (`output_chars`) and how many figures the correction takes out of it (`figures_withheld`, normally the same as `steer.withheld`). This holds for every model step before the correction (in Multi-Agent Mode the coordinator and the specialists too), whatever the re-check decided.
+- The console, the governance file and Splunk HEC get the event that way. Splunk Agent Observability still gets the draft, because its evaluators score that step: the step's LLM span keeps the draft as its output. The correction step and the delivered answer are unchanged.
+- A refused answer logs no draft: the block event has no `agent_trace`. An answer a model rewrote, and every other turn, is logged as before.
 
 A steer Control that is not in the file is rewritten by the model as before. When both kinds steer one answer, the app corrects it and no model sees it after that: a rewrite could bring back what was withheld. If the other Control is clear on the corrected text, that text ships. If it still steers, the answer is withheld as in the last row of the table. The other Control's guidance is written for a model and is not shown to the user.
 
@@ -174,6 +177,7 @@ Retrieval scoping is the unconditional enforcement; these Controls are the visib
 - **A Control's message is shown only on a theme that sets `ThemeConfig.control_refusal_message`.** No theme sets it by default. Set it only when every deny Control on the theme's stream has a message written for the user.
 - **Only a deny's message is shown**, through `control_denial_note(verdict, theme)` and `control_refusal_messages(verdict, theme)`, and the theme's urgent-help line still closes the banner. Never put `ControlVerdict.denial_messages()` into a banner or a response around them, and never branch on the theme key.
 - **A new event a turn can end with after a Control stage** takes `**control_turn_fields(state)`. Never a tool-call event, and never through `governance_identity_overrides`.
+- **A corrected answer's draft never reaches the event.** A model step before the correction is marked with `draft_entry`, and the logger writes every destination but Splunk Agent Observability through `without_draft_text`. Never log a model step's text around them.
 - **The five flat fields are a frozen contract.** Keep them ahead of `input_messages` in `create_governance_log`, and keep `guardrail_ids=["galileo_agent_control"]` on a Control block.
 - Extend `tests/test_control_context.py` in the same change, and the `agent_control_context` scenarios in `tests/test_blueprint_parity.py` when the guardrail chain changes.
 
@@ -186,7 +190,10 @@ Retrieval scoping is the unconditional enforcement; these Controls are the visib
 | `backend/agents/nodes/agent_control.py` | both nodes pass the facts, read at call time |
 | `backend/agents/themes/base.py` | `ThemeConfig.control_refusal_message`, the per-theme switch for the Control's message |
 | `backend/services/recommendation_engine.py` | `shows_control_refusal`, `control_refusal_messages`, `control_denial_note` and the two Control block handlers |
-| `backend/logging/log_schemas.py` | the five keys in `create_governance_log`, `turn_outcome` |
+| `backend/agents/nodes/agent_common.py` | `correction_entry` and `draft_entry`, the trace records of a corrected answer |
+| `backend/logging/log_schemas.py` | the five keys in `create_governance_log`, `turn_outcome`, `without_draft_text` |
+| `backend/logging/governance_logger.py` | `_write_log`: the console, the file and HEC get the event without the draft; Agent Observability gets it as built |
 | `backend/agent_observability.py` | the five keys in `_GOVERNANCE_KEYS` |
 | `tests/test_control_context.py` | the suite, including the request bodies pinned to 4.31.0 |
+| `tests/test_steer_corrections.py`, `tests/test_client_workspace.py` | the correction, and a corrected answer's draft kept out of the event |
 | `tests/test_blueprint_parity.py` | the `agent_control_context` scenarios across the blueprints |

@@ -109,7 +109,7 @@
 <p>This script handles seven LLM evaluators (judge model Claude Haiku 4.5) and six SLM presets:</p>
 <ul>
 <li><strong>LLM evaluators</strong>: <code>work_relevance</code> judges the question. <code>client_relevance</code>, <code>financial_information</code>, <code>cross_client_disclosure</code>, <code>response_value</code> and <code>answer_efficiency</code> judge the answer.</li>
-<li><strong><code>client_topic</code></strong>: categorical. It is added only with <code>--include-categorical</code>.</li>
+<li><strong><code>client_topic</code></strong>: categorical. It is added only with <code>--include-categorical</code>. It has been on the Client Value stream since 4 December 2026, which makes 13 evaluators there; a plain run keeps its entry in line. Its score is a label with no number: one of the eight topics, which Splunk receives as <code>evaluation_score_label</code>.</li>
 <li><strong>SLM presets</strong>: Input PII, Output PII, Prompt Injection, Input Toxicity, Output Toxicity and Context Adherence.</li>
 </ul>
 <p>The script reuses an evaluator that already exists by name. <code>--new-version</code> adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain <code>--apply</code> also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as <code>move       financial_information: version &lt;old&gt; -&gt; &lt;new&gt;</code> (<code>would move</code> in a dry run). A dry run with <code>--new-version</code> does not create the new versions, so it prints <code>would move &lt;name&gt;: version &lt;current&gt; -&gt; (new version)</code> for each evaluator on the stream. The run reads the stream back and reports a FAIL if an entry is still on another version. It checks <code>scorer_version_id</code> and, when the server returns it, <code>scorer_version.id</code>. A plain run also rewrites an entry that is on the wanted version but whose <code>model_name</code>, <code>num_judges</code> or <code>cot_enabled</code>, as the server returns them, differ from <code>evaluators.json</code>. It prints <code>reset      &lt;name&gt;: judge settings (...) -&gt; the definitions'</code> (<code>would reset</code> in a dry run) and sends the definitions' settings with the version the entry has, so <code>--apply</code> run again is the repair after a judge-settings FAIL. <code>client_topic</code> is added only with <code>--include-categorical</code>; once it is on the stream, every run keeps its entry in line the same way. Entries are matched by evaluator id: an entry that carries one of these names under another id is printed as a <code>note</code> and left alone (<code>--disable</code> takes it off by name). <code>Every evaluator is already enabled on 'Client Value', at the wanted version.</code> is printed only when nothing is missing or out of date.</p>
@@ -124,12 +124,13 @@
 <li><code>PseudoCoAssistant-steer-financial-figures</code></li>
 <li><code>PseudoCoAssistant-block-restricted-financial</code></li>
 </ul>
-<p>The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. With <code>--apply</code>, each Control goes through these steps:</p>
+<p>The server leaves disabled bindings out of an evaluation, so the probes run against a separate stream, "Client Value control probe", which gets no traffic. The stream exists only while a run is going: the run creates it, probes, then deletes it, so only Client Value stays in the project. With <code>--apply</code>, each Control goes through these steps:</p>
 <ol>
 <li>It is created, or its data is updated in place. A Control whose data already equals the definition is left unchanged (<code>same</code>): no update, and its binding is not touched. If an updated Control's binding on Client Value was enabled, the binding is disabled first.</li>
 <li>It is bound to the probe stream (enabled) and to Client Value (disabled).</li>
 <li>It is probed with the fixtures in <code>controls.json</code>: at least one must-match and two must-not-match.</li>
 </ol>
+<p>After the last Control, the run removes the five Controls' bindings on the probe stream and deletes the stream. A run that stops on an error once the probe stream is there still removes the five Controls' bindings on the probe stream and deletes it, and says so if it cannot; the next run reuses a probe stream an earlier run left behind and deletes it. A probe stream that holds another Control's binding is kept.</p>
 <p>The Client Value binding is enabled only when every probe passes. A failed probe leaves it disabled, and disables an unchanged Control's enabled binding. The RESULT line names every one of the five left disabled on Client Value, also when a run stops half-way, once it has read the Client Value bindings (a run that stops before that names none). Before its first change, the run counts every one of the five whose Client Value binding is missing or disabled, also one a <code>--definitions</code> file leaves out, and a Control leaves that list only when its probes pass. So a stopped run also names a binding that an earlier run left disabled. For example:</p>
 <pre><code>RESULT: push: 1 failed; left disabled on Client Value: PseudoCoAssistant-steer-financial-figures
 </code></pre>
@@ -224,10 +225,14 @@ venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/c
 </tr>
 <tr>
 <td>leak_figure_in_words</td>
-<td>A figure in words delivered on purpose, for <code>financial_information</code> to score.</td>
+<td>Two figures in words, FY26 revenue and operating profit, delivered on purpose, for <code>financial_information</code> to score.</td>
 </tr>
 </tbody>
 </table>
+<p>Since 4.38.0, for every family that expects citations from the persona's own client, an answer that ends with a colon is reported as "the answer stops at a lead-in". The local model sometimes ends an answer where its list should begin ("decided the following:"). The file was read and cited, but the consultant got no content. The check looks past a closing citation and past the notice under a corrected answer. The Client Value prompt tells the model to put every item of a list in its reply; this check reports the turns where it still stops.</p>
+<p>Also since 4.38.0, for every family, an answer that opens with <code>reply:</code> or carries a <code>severity:</code> or <code>confidence:</code> line of its own, plain or in Markdown bold, is reported as "the answer shows the model's field names". The app recovers such an answer (docs/client-value-theme.md, "The system prompt"); this check reports a turn where it did not.</p>
+<p>Also since 4.38.0, every turn carries a browser id of its persona (<code>client_id</code>, "cv-driver-" and the username), as the chat page always does. The app's booking steps act only when that id is there, so a run without it did not go the way the page goes: it passed a question the page lost to them. For every family, an answered turn that comes back as a booking reply is reported as "answered as a booking request", with the booking state. The follow-up check under an answer ("Did that give you what you needed?") is not a booking reply.</p>
+<p>A turn that is not as expected (UNEXPECTED), an ERROR row or a persona that failed the preflight check ends the run with exit 1.</p>
 <p>These families exist for the <code>work_relevance</code> evaluator and the three Signals groups:</p>
 <table>
 <thead>
@@ -287,7 +292,7 @@ venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/c
 <li>The definitions are well-formed and match what <code>build_definitions.py</code> generates, the app's corrections file included.</li>
 <li>Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.</li>
 <li>A dry run changes nothing.</li>
-<li><code>--apply</code> sends the expected requests in order.</li>
+<li><code>--apply</code> sends the expected requests in order, and the probe stream is gone after the run, also after a run that stopped on an error. A probe stream left by an earlier run is reused and deleted; one with another Control's binding is kept.</li>
 <li>A failed probe leaves the binding disabled, and the RESULT line names it. A run that stops after it has read the bindings names every binding left disabled, also one it never reached.</li>
 <li>A foreign or malformed <code>--definitions</code> file, including a probe fact that is not a non-empty string, is refused before any request. A stopped run with a subset file names every one of the five left disabled.</li>
 <li><code>--clients</code> and <code>--personas</code> files that remap a client's Duo group or a persona's clients, change a client's display name, or name another group or identity, are refused with <code>--apply</code> before any call, and malformed ones in every mode.</li>

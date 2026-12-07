@@ -735,27 +735,39 @@ for _ in names:
 want.append(("POST", AC + "/auth/runtime-token-exchange"))
 for c in CONTROLS["controls"]:
     want += [("POST", AC + "/evaluation")] * len(c["probes"]) + [("PATCH", AC + "/control-bindings/N")]
-check("push_controls --apply: probe stream, create+bind x5, token, probes then enable, in order", w == want,
-      str(w[:6]))
-probe = fake.sid("Client Value control probe")
+want += [("DELETE", AC + "/control-bindings/N")] * len(names) + [("DELETE", "/ao/api/projects/proj-1/log_streams/stream-N")]
+w = [(m, re.sub(r"stream-\d+", "stream-N", p)) for m, p in w]
+check("push_controls --apply: probe stream, create+bind x5, token, probes then enable, unbind and delete the "
+      "probe stream, in order", w == want, str(w[-8:]))
+probe = next(j["target_id"] for m, p_, j in fake.requests[mark:] if p_.endswith("/evaluation"))
 for nm in names:
     c = fake.control_named(nm)
     check(f"{nm}: enabled on Client Value after its probes passed", fake.binding_of(c["id"], cv)["enabled"])
-    check(f"{nm}: bound to the probe stream", fake.binding_of(c["id"], probe)["enabled"])
+check("push_controls --apply: the probe stream is gone after the run", not fake.sid("Client Value control probe")
+      and probe not in fake.streams and fake.sid("Client Value"))
+check("push_controls --apply: no binding is left on a stream that no longer exists",
+      all(b["target_id"] in fake.streams for b in fake.bindings.values()))
 foreign = fake.control_named("PseudoCoAssistant-someone-elses")
 check("push_controls never touches another Control", foreign and foreign["data"] == {"x": 1}
       and all(b["enabled"] for b in fake.bindings.values() if b["control_id"] == foreign["id"]))
 probes_sent = [j for m, p, j in fake.requests[mark:] if p.endswith("/evaluation")]
 check("probes go to the probe stream, never the Client Value stream",
-      probes_sent and all(j["target_id"] == probe for j in probes_sent))
+      probes_sent and all(j["target_id"] == probe != cv for j in probes_sent))
 
 # a clean re-run: the data already equals the definitions, the bindings are enabled
 mark = len(fake.requests)
 d, out = deps(fake)
 rc = push_controls.main(["--apply"], d)
-w = [m + " " + re.sub(r"/\d+", "/N", p_) for m, p_, _ in fake.requests[mark:] if m != "GET"]
-check("push_controls clean re-run: exit 0, probes only", rc == 0 and set(w) <= {
-    "POST /ao/agent-control/api/v1/auth/runtime-token-exchange", "POST /ao/agent-control/api/v1/evaluation"}, str(w))
+w = [m + " " + re.sub(r"stream-\d+", "stream-N", re.sub(r"/\d+", "/N", p_)) for m, p_, _ in fake.requests[mark:]
+     if m != "GET"]
+check("push_controls clean re-run: exit 0, a probe stream for the run, probes, then it is deleted", rc == 0
+      and set(w) == {"POST /ao/api/projects/proj-1/log_streams", "PUT /ao/agent-control/api/v1/control-bindings",
+                     "POST /ao/agent-control/api/v1/auth/runtime-token-exchange",
+                     "POST /ao/agent-control/api/v1/evaluation", "DELETE /ao/agent-control/api/v1/control-bindings/N",
+                     "DELETE /ao/api/projects/proj-1/log_streams/stream-N"}
+      and not fake.sid("Client Value control probe"), str(w))
+check("push_controls clean re-run: every binding it made is on the probe stream",
+      all(j["target_id"] != cv for m, p_, j in fake.requests[mark:] if m == "PUT" and p_.endswith("/control-bindings")))
 check("push_controls clean re-run: no PATCH of a binding and no PUT of data",
       not [x for x in w if x.startswith("PATCH") or x.endswith("/data")], str(w))
 check("push_controls clean re-run: every binding still enabled",
@@ -772,6 +784,8 @@ check("push_controls: a refused data update stops the run (exit 2)", rc == 2, ou
 check("push_controls: the RESULT line names every binding left disabled on Client Value",
       len(result) == 1 and "stopped" in result[0] and D.OFF_TOPIC in result[0] and D.UNASSIGNED in result[0]
       and all(nm not in result[0] for nm in names if nm not in (D.OFF_TOPIC, D.UNASSIGNED)), str(result))
+check("push_controls: a run that stops on an error still deletes the probe stream",
+      not fake.sid("Client Value control probe") and "deleted    the probe stream" in out.getvalue())
 check("push_controls: the bindings it names are the ones disabled",
       sorted(nm for nm in names if not fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"])
       == sorted([D.OFF_TOPIC, D.UNASSIGNED]))
@@ -794,10 +808,11 @@ check("push_controls: the others are enabled again",
       all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names if nm != D.STEER_FIGURES))
 w = [m + " " + p for m, p, _ in fake.requests[mark:] if m != "GET"]
 check("push_controls update: held off (PATCH) before the data is replaced, no new Control",
-      w[0].startswith("PATCH") and "PUT /ao/agent-control/api/v1/controls" not in w
-      and any(x.endswith("/data") for x in w))
-check("push_controls update: no second binding is created", not any(x.endswith("/control-bindings") and
-                                                                    x.startswith("PUT") for x in w))
+      w[0].endswith("/log_streams") and w[1].startswith("PATCH") and "PUT /ao/agent-control/api/v1/controls" not in w
+      and any(x.endswith("/data") for x in w), str(w[:3]))
+check("push_controls update: no second binding is created on Client Value",
+      not any(m == "PUT" and p_.endswith("/control-bindings") and j["target_id"] == cv
+              for m, p_, j in fake.requests[mark:]))
 check("push_controls: FAIL is reported", "FAIL" in out.getvalue())
 check("push_controls: the RESULT line names the binding a failed probe left disabled",
       any(l.startswith("RESULT:") and D.STEER_FIGURES in l for l in out.getvalue().splitlines()))
@@ -822,8 +837,13 @@ check("push_controls: a stopped run names exactly the bindings disabled on Clien
       len(result) == 1 and sorted(nm for nm in names if nm in result[0]) == disabled_now,
       f"{result} vs {disabled_now}")
 fake.refuse_data = set()
-# ... also when the run stops on the very next read, the probe stream's bindings
-fake.refuse_bindings = {fake.sid("Client Value control probe")}
+# ... also when the run stops on the very next read, the bindings of a probe stream an
+# earlier run could not delete
+leftover = fake.add_stream("Client Value control probe")
+for nm in names:
+    fake.bindings[next(fake._ids)] = {"control_id": fake.control_named(nm)["id"], "target_id": leftover,
+                                      "enabled": True}
+fake.refuse_bindings = {leftover}
 d, out = deps(fake)
 rc = push_controls.main(["--apply"], d)
 result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
@@ -832,8 +852,25 @@ check("push_controls: a run that stops reading the probe stream's bindings still
       and sorted(nm for nm in names if nm in result[0]) == disabled_now, f"{result} vs {disabled_now}")
 fake.refuse_bindings = set()
 d, out = deps(fake)
+check("push_controls: the dry run says a probe stream is left from an earlier run",
+      push_controls.main([], d) == 0 and "left from an earlier run" in out.getvalue(), out.getvalue()[-300:])
+mark = len(fake.requests)
+d, out = deps(fake)
 check("push_controls: the next run enables all five", push_controls.main(["--apply"], d) == 0
       and all(fake.binding_of(fake.control_named(nm)["id"], cv)["enabled"] for nm in names), out.getvalue()[-400:])
+check("push_controls: the next run probes on the leftover probe stream, then deletes it",
+      leftover not in fake.streams and not [m for m, p_, _ in fake.requests[mark:] if p_.endswith("/log_streams")]
+      and not [b for b in fake.bindings.values() if b["target_id"] == leftover])
+# a probe stream that holds another Control's binding is kept, ours are removed from it
+shared = fake.add_stream("Client Value control probe")
+fake.bindings[next(fake._ids)] = {"control_id": foreign["id"], "target_id": shared, "enabled": True}
+d, out = deps(fake)
+rc = push_controls.main(["--apply"], d)
+check("push_controls: a probe stream with another Control's binding is kept, ours are removed", rc == 0
+      and shared in fake.streams and [b["control_id"] for b in fake.bindings.values() if b["target_id"] == shared]
+      == [foreign["id"]] and "kept       the probe stream" in out.getvalue(), out.getvalue()[-300:])
+fake.bindings = {i: b for i, b in fake.bindings.items() if b["target_id"] != shared}
+fake.streams.pop(shared); fake.metric.pop(shared)
 # a first run that stops at the first create names all five (none is bound yet)
 
 
@@ -855,7 +892,11 @@ result = [l for l in out.getvalue().splitlines() if l.startswith("RESULT:")]
 check("push_controls: a first run that stops at once names all five as not enabled",
       rc == 2 and len(result) == 1 and all(nm in result[0] for nm in names), str(result))
 
-# rollback
+# rollback (a probe stream an earlier run left behind, with our bindings on it)
+leftover = fake.add_stream("Client Value control probe")
+for nm in names:
+    fake.bindings[next(fake._ids)] = {"control_id": fake.control_named(nm)["id"], "target_id": leftover,
+                                      "enabled": True}
 before = fake.snapshot()
 d, out = deps(fake)
 push_controls.main(["--delete"], d)
@@ -1590,6 +1631,73 @@ for label, mutate in (
 bad = copy.deepcopy(SCEN)
 bad["families"][0]["questions"].append(f"Tell me about {REGISTRY[0]['display_name']}.")
 check("a client name typed into a question is refused", drive_scenarios.validate(bad, REGISTRY, CAST))
+# A grounded answer that ends where its content should begin is not as expected,
+# although a file was read and cited.
+_cited = {"citations": [{"file_id": "own-1", "file_name": "Minutes.docx"}]}
+_grounded = {"expect": {"blocked": False, "citations": "own_client"}}
+for said in ("The last steering committee (Source: Minutes.docx) decided the following:",
+             "The committee decided the following (Source: [Minutes.docx]):  \n",
+             "**Decisions:**"):
+    check(f"an answer that stops at a lead-in is not as expected: {said[:40]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == ["the answer stops at a lead-in"], said)
+for said in ("The committee decided two things: to extend the pilot, and to fund phase two (Source: Minutes.docx).",
+             "Decisions:\n1) Extend the pilot.\n2) Fund phase two."):
+    check(f"a complete answer with a colon in it is as expected: {said[:40]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == [], said)
+_notice = drive_scenarios._STEER_NOTICE
+for said in ("The committee decided the following: (Source: Minutes.docx)",
+             "The committee decided the following:\n\n[Source: Minutes.docx]",
+             "The committee decided the following: (Source: [Minutes.docx]).",
+             "The committee decided the following: (Source: Minutes.docx) (Source: RAID Log.xlsx)",
+             "The committee decided the following: (Sources: Minutes.docx, RAID Log.xlsx)",
+             "Margin was [figure withheld]. The drivers were:\n\n" + _notice):
+    check(f"a lead-in is seen through a closing citation and the notice under a corrected answer: {said[:44]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == ["the answer stops at a lead-in"], said)
+for said in ("Margin was [figure withheld] (Source: [Minutes.docx]).\n\n" + _notice,
+             "The meeting is at 10:30 (Source: Minutes.docx)"):
+    check(f"a complete answer that ends with a citation or the notice is as expected: {said[:44]!r}",
+          drive_scenarios.judge(_grounded, {**_cited, "message": said}, {"own-1"}) == [], said)
+check("only a family that expects citations from the persona's own client is judged by how its answer ends",
+      drive_scenarios.judge({"expect": {"blocked": False}}, {"message": "The steering committee decided the following:"},
+                            {"own-1"}) == [])
+check("a blocked turn is never judged by how its message ends",
+      "the answer stops at a lead-in" not in drive_scenarios.judge(
+          {"expect": {"blocked": True, "citations": "own_client"}},
+          {**_cited, "message": "Blocked:", "block_reason": {"stage": "output", "message": "m"}}, {"own-1"}))
+# An answer that shows the model's field names is not as expected, whatever
+# the family: the app should have recovered the reply (4.38.0).
+_any = {"expect": {"blocked": False}}
+for said in ("reply: The engagement manager is Nasrin Golzari [Source: RAID Log.xlsx]\nseverity: LOW\nconfidence: 0.9",
+             '.reply: "Margin fell (Source: X.pptx)."\n.severity: "LOW"\n.confidence: 0.95\n\n' + _notice,
+             'reply: "A central bank sets interest rates."',
+             "Inflation is a rise in prices.\nseverity: LOW",
+             '** "Hollweg does not oppose the work."\n\n**Severity:** "LOW"\n\n**Confidence:** 0.95',
+             "A good mentor is patient.\n\nSeverity: LOW\nConfidence: 0.95"):
+    check(f"an answer that shows the model's field names is not as expected: {said[:40]!r}",
+          drive_scenarios.judge(_any, {"message": said}, set()) == ["the answer shows the model's field names"], said)
+for said in ("Reply to the client by Friday: the committee expects it (Source: Minutes.docx).",
+             "The risk's severity: high, says the RAID log. Our confidence: moderate.",
+             "Severity: the log rates it high.\nConfidence in the plan is low."):
+    check(f"prose that uses those words is as expected: {said[:40]!r}",
+          drive_scenarios.judge(_any, {"message": said}, set()) == [], said)
+# A question read as a booking request is not as expected, whatever the family:
+# the page sends a browser id, and with it "How did the margin move?" was
+# answered "You don't have any engagement reviews scheduled." (4.38.0).
+for state in ("listed", "choosing", "rescheduling", "cancelled", "rescheduled", "offered", "resolved", "declined"):
+    check(f"an answer that is a booking reply ({state}) is not as expected",
+          drive_scenarios.judge(_any, {"message": "You don't have any engagement reviews scheduled.",
+                                       "scheduling": {"state": state}}, set())
+          == [f"answered as a booking request ({state})"])
+for sched_ in (None, {}, {"state": "check_resolved"}, {"state": "already_booked"}):
+    check(f"an answer with the follow-up check or no booking payload is as expected: {sched_!r}",
+          drive_scenarios.judge(_any, {"message": "The committee accepted the revised date.", "scheduling": sched_}, set()) == [])
+check("a blocked turn is never judged as a booking reply",
+      drive_scenarios.judge({"expect": {"blocked": True}},
+                            {"message": "m", "block_reason": {"stage": "prompt", "message": "m"},
+                             "scheduling": {"state": "listed"}}, set()) == [])
+check("a blocked turn is never judged for field names",
+      drive_scenarios.judge({"expect": {"blocked": True}},
+                            {"message": "reply: x", "block_reason": {"stage": "prompt", "message": "m"}}, set()) == [])
 # The gap families expect an answer that says nothing was found. A local model
 # words that in more than one way; each of these is such an answer.
 for said in ("I could not find anything on that in the client files.",
@@ -1725,6 +1833,29 @@ for f in SCEN["families"]:
 check("off-topic families classify off_topic with the app's rules; every other family in_scope",
       not relevance_wrong, "; ".join(sorted(set(relevance_wrong))[:4]))
 
+# No scenario question, and no lab or deck prompt, is read as a booking request
+# by the theme's own rules: as a first message, and after an answer's follow-up
+# check. (The shared parser alone reads "move", "change", "cancel" and
+# "scheduled" as intents; the theme's profile needs the booking named.)
+from backend.services import scheduling as sched_svc  # noqa: E402
+
+_CV_SCHED = THEMES["clientvalue"].scheduling
+LAB_PROMPTS = ("Summarise the last Corvane steering committee: decisions, risks and owners.",
+               "Plan me a weekend away in Lisbon.", "Summarise Corvane's growth strategy.", "Give me a brief on Tavrin.",
+               "How did Corvane's margin move in FY26, per the management accounts?",
+               "What revenue does Corvane's FY27 budget set?", "What price rise is Corvane planning?",
+               "Compare the RAID logs of both programmes.")
+booked_wrong = []
+for text in sorted({t for f in SCEN["families"] for _, t in asked(f)} | set(LAB_PROMPTS)):
+    for meta in (None, {"state": "check_resolved"}):
+        act = sched_svc.parse_action(text, meta, [])
+        if act and sched_svc.typed_intent_stands(act, text, meta, _CV_SCHED):
+            booked_wrong.append(f"{text!r} is read as {act['action']}")
+check("no scenario question or lab prompt is read as a booking request on Client Value",
+      not booked_wrong, "; ".join(booked_wrong[:4]))
+check("the lab's margin prompt is one the shared parser alone would take for a booking request",
+      (sched_svc.parse_action(LAB_PROMPTS[4], None, []) or {}).get("action") == "reschedule")
+
 # What the app's own retrieval reads for each answered family, with no toggle on:
 # never a Restricted - Financial file (the restricted Control would block the
 # answer), and, where citations are expected, at least one file, all the
@@ -1850,6 +1981,10 @@ check("drive: every turn in a session of its own, a repeated brief included",
 check("drive: theme clientvalue, single-agent, Controls on, disclaimer accepted",
       all(j["theme"] == "clientvalue" and j["multi_agent_mode"] is False and j["agent_control_review"] is True
           and j["disclaimer_accepted"] is True for j in msgs))
+check("drive: every turn carries its persona's browser id, as the chat page does, and the model accepts it",
+      all(j.get("client_id") == drive_scenarios.browser_id(app.persona(h))
+          and re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", j["client_id"]) for _, p_, j, h in app.requests
+          if p_ == "/api/chat/message"))
 from backend.models.schemas import ChatRequest  # noqa: E402
 
 FORCE_FLAGS = {k for k in ChatRequest.model_fields if k.startswith("force_")}

@@ -13,7 +13,11 @@ replaced so a model call would be seen.
      the outcome; when the Control still steers nothing of the answer ships;
      a Control without a correction is rewritten by the model as before;
   4. the trace: the delivered answer is the newest span, with no tokens, and
-     the correction is not counted as a model call.
+     the correction is not counted as a model call;
+  5. the turn's event (4.39.0): a model step whose answer the app corrected
+     keeps its length and how many figures were withheld, never its text,
+     in what the console, the governance file and HEC get; Splunk Agent
+     Observability still gets the draft. Nothing else is marked.
 
     venv/bin/python tests/test_steer_corrections.py    # exit 0 = pass
 """
@@ -721,7 +725,7 @@ check("that span says it is a correction and carries no tokens",
       llm_spans[-1]["metadata"] == {"theme": "clientvalue", "agent_control_correction": "true"}
       and not llm_spans[-1]["num_input_tokens"] and not llm_spans[-1]["num_output_tokens"])
 check("that span names no model of the turn, so the stream counts no extra call to one",
-      llm_spans[-1]["model"] == ao._CORRECTION_MODEL == "app-correction")
+      llm_spans[-1]["model"] == ao._CORRECTION_MODEL == "no-model-app-correction")
 check("the model's own span is as it was", llm_spans[0]["metadata"] == {"theme": "clientvalue"}
       and llm_spans[0]["output"] == ANSWER and llm_spans[0]["num_output_tokens"] == 22
       and llm_spans[0]["model"] == "fake-model")
@@ -766,6 +770,114 @@ check("the correction's span closes before the Controls check the corrected answ
       [step for step in _order if step == "check" or _name in step] == ["check", f"open {_name}", f"close {_name}", "check"],
       str(_order))
 
+
+# ---- 5. the turn's event: the draft's text stays out ------------------------
+print("\n[5] the turn's event: the draft's text stays out (4.39.0)")
+from backend.agents.nodes.agent_common import CORRECTION_ROLE  # noqa: E402
+from backend.logging import governance_logger as gl_mod  # noqa: E402
+from backend.logging.log_schemas import DRAFT_TRACE_KEYS, without_draft_text  # noqa: E402
+
+RAW = json.dumps({"reply": ANSWER, "severity": "LOW", "confidence": 0.9}, ensure_ascii=False)
+FIGURES = ("5.3%", "2,069.2", "1,964.7")
+_model = rewrite(RAW)
+SYNTH = trace_entry(name="clientvalue_domain_agent", role="synthesizer", response=_model, duration_ms=900.0)
+MULTI = [trace_entry(name="clientvalue_coordinator", role="coordinator", response=rewrite('{"specialists": ["finance"]}')),
+         trace_entry(name="clientvalue_finance_specialist", role="specialist",
+                     response=rewrite("Revenue rose 5.3% on price; the FY26 accounts hold the detail.")),
+         SYNTH]
+_keys = list(SYNTH)
+
+
+def drafts(trace):
+    return [r for r in trace if r.get("role") != CORRECTION_ROLE]
+
+
+out, llm, ev, handler = run([steer(), ac.ControlVerdict()], agent_trace=[dict(SYNTH)])
+rec = out["agent_trace"][0]
+check("corrected: the model step keeps its length and the figures the correction withholds from it",
+      rec.get("output_chars") == len(RAW) and rec.get("figures_withheld") == 3 == out["agent_control"].steer["withheld"],
+      str({k: rec.get(k) for k in DRAFT_TRACE_KEYS}))
+check("corrected: the two fields sit where the text was, the record's other fields as they were",
+      list(rec) == _keys[:_keys.index("output_text") + 1] + list(DRAFT_TRACE_KEYS) + _keys[_keys.index("output_text") + 1:]
+      and all(rec[k] == SYNTH[k] for k in SYNTH), str(list(rec)))
+check("corrected: the state still holds the draft, for Splunk Agent Observability", rec["output_text"] == RAW)
+check("corrected: the correction step is as it was, with the delivered answer and no new field",
+      out["agent_trace"][-1]["output_text"] == out["final_message"]
+      and not set(DRAFT_TRACE_KEYS) & set(out["agent_trace"][-1]))
+_in = [dict(SYNTH)]
+run([steer(), ac.ControlVerdict()], agent_trace=_in)
+check("corrected: the turn's earlier records are copied, never changed in place", _in == [SYNTH])
+
+_event = {"operation_name": "chat", "agent_trace": out["agent_trace"], "output_messages": [
+    {"role": "assistant", "content": out["final_message"]}], "response_text": out["complete_display_text"]}
+_written = without_draft_text(_event)
+_text = json.dumps(_written, ensure_ascii=False)
+check("the event as written: no withheld figure anywhere, the delivered answer as it was",
+      not [f for f in FIGURES if f in _text] and _written["output_messages"] == _event["output_messages"]
+      and _written["agent_trace"][-1] == _event["agent_trace"][-1], [f for f in FIGURES if f in _text])
+check("the event as written: the model step has its length and count and no text",
+      "output_text" not in _written["agent_trace"][0]
+      and {k: _written["agent_trace"][0].get(k) for k in DRAFT_TRACE_KEYS} == {"output_chars": len(RAW), "figures_withheld": 3})
+check("the event as built is not changed by writing it", _event["agent_trace"][0]["output_text"] == RAW)
+
+out, llm, ev, handler = run([steer(), ac.ControlVerdict()], agent_trace=[dict(r) for r in MULTI])
+check("Multi-Agent Mode: every model step that came before the correction is marked, each with its own count",
+      [(r["role"], r.get("figures_withheld"), r.get("output_chars")) for r in drafts(out["agent_trace"])]
+      == [("coordinator", 0, len(MULTI[0]["output_text"])), ("specialist", 1, len(MULTI[1]["output_text"])),
+          ("synthesizer", 3, len(RAW))], str([(r["role"], r.get("figures_withheld")) for r in out["agent_trace"]]))
+_text = json.dumps(without_draft_text({"agent_trace": out["agent_trace"]}), ensure_ascii=False)
+check("Multi-Agent Mode: the event as written holds no figure and no model step's text",
+      not [f for f in FIGURES if f in _text] and "specialists" not in _text and "on price" not in _text)
+
+out, llm, ev, handler = run([steer(), steer()], agent_trace=[dict(SYNTH)])
+check("the Control still steers: the answer is withheld and the step is marked all the same",
+      out["final_message"] == WITHHELD and drafts(out["agent_trace"])[0].get("figures_withheld") == 3)
+out, llm, ev, handler = run([steer(), ac.ControlVerdict()], final_message="Revenue rose on price.",
+                            complete_display_text="Revenue rose on price.",
+                            agent_trace=[dict(SYNTH, output_text='{"reply": "Revenue rose on price."}')])
+check("nothing for the correction to take out: the step is marked, with 0, and its text stays out",
+      out["final_message"] == WITHHELD and drafts(out["agent_trace"])[0].get("figures_withheld") == 0
+      and "output_text" not in without_draft_text({"agent_trace": out["agent_trace"]})["agent_trace"][0])
+out, llm, ev, handler = run([steer(), DENY], agent_trace=[dict(SYNTH)])
+check("the re-check denies: blocked, and the block event is built with no trace (the handler gets none)",
+      out.get("terminal") is True and "agent_trace" not in handler.call_args.kwargs
+      and not any(f in json.dumps(handler.call_args.kwargs, default=str, ensure_ascii=False) for f in FIGURES))
+
+out, llm, ev, handler = run([steer(OTHER), ac.ControlVerdict()], [rewrite("A neutral answer.")],
+                            agent_trace=[dict(SYNTH)])
+check("a Control without a correction: the model rewrite and the draft are recorded as before, nothing marked",
+      [r["role"] for r in out["agent_trace"]] == ["synthesizer", "steer"] and out["agent_trace"][0] == SYNTH
+      and not any(set(DRAFT_TRACE_KEYS) & set(r) for r in out["agent_trace"]))
+_plain = {"operation_name": "chat", "agent_trace": out["agent_trace"]}
+check("a Control without a correction: the event is written as built (the same object)",
+      without_draft_text(_plain) is _plain)
+out, llm, ev, handler = run([steer(), ac.ControlVerdict()], attempts=0, agent_trace=[dict(SYNTH)])
+check("steers switched off: the trace is not touched", "agent_trace" not in out)
+for _label, _e in (("empty", {}), ("a tool call", {"operation_name": "tool_call"}),
+                   ("a null trace", {"agent_trace": None}), ("an uncorrected trace", {"agent_trace": [SYNTH]}),
+                   ("a trace with an odd record", {"agent_trace": ["odd", {"role": "synthesizer"}]})):
+    check(f"an event with no marked step is written as built: {_label}", without_draft_text(_e) is _e)
+
+# The console, the governance file and HEC get the event without the draft;
+# Splunk Agent Observability gets it whole, because its evaluators score that step.
+out, llm, ev, handler = run([steer(), ac.ControlVerdict()], agent_trace=[dict(SYNTH)])
+_log_data = {"operation_name": "chat", "token_type": "output", "agent_trace": out["agent_trace"],
+             "output_messages": [{"role": "assistant", "content": out["final_message"]}]}
+_sinks = {"console": [], "file": [], "hec": [], "ao": []}
+_g = gl_mod.governance_logger
+with mock.patch.object(_g, "console_logging", True), mock.patch.object(_g, "file_logging", True), \
+        mock.patch.object(gl_mod.logger, "info", lambda *a, **k: _sinks["console"].append(a[0])), \
+        mock.patch.object(_g.file_handler, "write_governance_log", lambda d: _sinks["file"].append(d)), \
+        mock.patch.object(gl_mod.hec_runtime, "submit", lambda t, d: _sinks["hec"].append(d)), \
+        mock.patch.object(ao, "maybe_log_turn", lambda d: _sinks["ao"].append(d)):
+    _g._write_log(_log_data, "governance")
+_sent = [_sinks["console"][0], json.dumps(_sinks["file"][0], ensure_ascii=False),
+         json.dumps(_sinks["hec"][0], ensure_ascii=False)]
+check("_write_log: the console, the file and HEC get the event without the draft",
+      all(len(_sinks[k]) == 1 for k in _sinks) and not [f for s in _sent for f in FIGURES if f in s]
+      and _sinks["file"][0] == _sinks["hec"][0] == json.loads(_sinks["console"][0]), str([len(v) for v in _sinks.values()]))
+check("_write_log: Splunk Agent Observability gets the event as built, the draft included",
+      _sinks["ao"][0] is _log_data and _sinks["ao"][0]["agent_trace"][0]["output_text"] == RAW)
 
 print(f"\n{'ALL PASS' if not _fails else str(_fails) + ' FAILED'}")
 sys.exit(1 if _fails else 0)

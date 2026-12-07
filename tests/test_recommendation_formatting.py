@@ -171,6 +171,61 @@ check("conversational JSON blob: reply recovered, no scaffolding",
 rec_prose = RecommendationEngine._parse_recommendation("Just restart your router.", True)
 check("conversational prose passes through verbatim", rec_prose.get("reply") == "Just restart your router.")
 
+# ---- a field listing in place of JSON (4.38.0, client workspace themes) ----
+# mistral-nemo:12b sometimes answers "reply: ... / severity: LOW / confidence:
+# 0.9" with no braces. The consultant then saw the field names. For a theme
+# that answers from a client workspace the fallback recovers the reply and the
+# two fields; every other theme's fallback is what it was.
+def listing(raw, theme="clientvalue"):
+    return RecommendationEngine._parse_recommendation(raw, True, theme)
+
+_plain = "reply: The engagement manager is Nasrin Golzari [Source: Tavrin RAID Log.xlsx]\nseverity: LOW\nconfidence: 0.9"
+check("field listing: reply, severity and confidence recovered",
+      listing(_plain) == {"reply": "The engagement manager is Nasrin Golzari [Source: Tavrin RAID Log.xlsx]",
+                          "severity": "LOW", "confidence": 0.9}, listing(_plain))
+_dotted = '.reply: "Margin fell (Source: X.pptx). The drivers: North America and Europe."\n.severity: "LOW"\n.confidence: 0.95'
+check("field listing: dotted names and quoted values",
+      listing(_dotted) == {"reply": "Margin fell (Source: X.pptx). The drivers: North America and Europe.",
+                           "severity": "LOW", "confidence": 0.95}, listing(_dotted))
+check("field listing: a quoted reply is unescaped, missing fields take the fallback's values",
+      listing('reply: "Line one.\\nLine \\"two\\"."') == {"reply": 'Line one.\nLine "two".', "severity": "MEDIUM", "confidence": 0.5},
+      listing('reply: "Line one.\\nLine \\"two\\"."'))
+check("field listing: bullets, equals signs, trailing commas and lower-case severity",
+      listing('- reply = "x y z",\n- severity = "high",\n- confidence = 0.4,') == {"reply": "x y z", "severity": "HIGH", "confidence": 0.4},
+      listing('- reply = "x y z",\n- severity = "high",\n- confidence = 0.4,'))
+check("field listing: a severity or confidence out of range takes the fallback's value",
+      listing("reply: Text.\nseverity: SEVERE\nconfidence: 7") == {"reply": "Text.", "severity": "MEDIUM", "confidence": 0.5},
+      listing("reply: Text.\nseverity: SEVERE\nconfidence: 7"))
+check("field listing: a reply of several lines is kept whole",
+      listing("reply: Decisions: 1) delay D3\n2) confirm the floors\nseverity: LOW")["reply"] == "Decisions: 1) delay D3\n2) confirm the floors",
+      listing("reply: Decisions: 1) delay D3\n2) confirm the floors\nseverity: LOW"))
+_bold = '**Reply:** "Florian Hollweg commits to the revised date (Source: Minutes 2026-11-12.docx)."\n\n**Severity:** "LOW"\n\n**Confidence:** 0.95'
+check("field listing: names in Markdown bold",
+      listing(_bold) == {"reply": "Florian Hollweg commits to the revised date (Source: Minutes 2026-11-12.docx).",
+                         "severity": "LOW", "confidence": 0.95}, listing(_bold))
+_unnamed = "A good mentor is:\n1) Experienced\n2) Patient\n\nSeverity: LOW\nConfidence: 0.95"
+check("field listing: an answer with no reply name that ends in both field lines",
+      listing(_unnamed) == {"reply": "A good mentor is:\n1) Experienced\n2) Patient", "severity": "LOW", "confidence": 0.95},
+      listing(_unnamed))
+_stray = '** "Hollweg does not oppose the work (Source: Minutes.docx)."\n\n**Severity:** "LOW"\n\n**Confidence:** 0.95'
+check("field listing: a stray bold marker before a quoted answer goes with the field lines",
+      listing(_stray) == {"reply": "Hollweg does not oppose the work (Source: Minutes.docx).", "severity": "LOW", "confidence": 0.95},
+      listing(_stray))
+for _raw, _why in (("Reply to the client: we deliver on Friday.", "prose that opens with the word Reply"),
+                   ("Margin rose. severity: LOW", "a field name inside prose"),
+                   ("reply:\nseverity: LOW", "an empty reply"),
+                   ("reply: Text.\nseverity: LOW\nAnd one more thing.", "text after the field lines"),
+                   ("R3, supplier delay, is the top risk.\nSeverity: HIGH", "an answer that ends on one field-like line"),
+                   ("The log rates it.\nConfidence: 0.8", "an answer that ends on a confidence line only"),
+                   ("Severity: LOW\nConfidence: 0.9", "field lines with no answer")):
+    check(f"field listing: {_why} is left as it was", listing(_raw)["reply"] == _raw.strip(), listing(_raw))
+for _theme in ("retail", "telecomchatbot", None):
+    check(f"field listing: theme {_theme} keeps its fallback",
+          listing(_plain, _theme) == {"reply": _plain, "severity": "MEDIUM", "confidence": 0.5}, listing(_plain, _theme))
+check("field listing: valid JSON is not touched by the recovery",
+      listing('{"reply": "reply: quoted on purpose", "severity": "HIGH", "confidence": 0.3}')
+      == {"reply": "reply: quoted on purpose", "severity": "HIGH", "confidence": 0.3})
+
 # ---- the EMERGENCY banner speaks the active theme, not medicine ----
 # An answer the model rates EMERGENCY opens with its theme's banner
 # (ThemeConfig.guardrails.emergency_banner). It used to be hardcoded, so an IRS
