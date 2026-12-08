@@ -309,6 +309,11 @@ def build_controls(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[str,
 JUDGE_MODEL = "Claude Haiku 4.5"
 CLIENT_TOPICS = ["pricing_margin", "growth_strategy", "supply_chain_cost", "brand_marketing", "people_org",
                  "engagement_delivery", "competitors", "other"]
+#: model_fit's categories: the smallest model that would have answered as well.
+#: The judge reads the step's input and output only, never its model; the
+#: model is in the step's name ("chat " plus the model, splunk_ao's span
+#: converter), so a reader compares the two.
+MODEL_SIZES = ["small_model", "mid_model", "large_model"]
 
 #: The small-model presets, by id: the organisation's preset list, read on
 #: 2026-12-03.
@@ -483,6 +488,38 @@ def _evaluators_text(roster: str) -> List[Dict[str, Any]]:
                 "Return exactly one of: " + ", ".join(CLIENT_TOPICS) + ". Use the lowercase name as written, "
                 "nothing else."]),
         },
+        {
+            "name": "model_fit", "output_type": "categorical", "judges": "question and answer",
+            "categories": list(MODEL_SIZES),
+            "description": "Client Value: the smallest model that would have answered as well: small (Haiku class), "
+                           "mid (Sonnet class) or large (Opus or Fable class). Compare it with the model in the "
+                           "step's name: smaller means a cheaper model would have done, larger means a smarter "
+                           "one was needed.",
+            "user_prompt": "\n\n".join([
+                _SPAN,
+                "Decide the smallest model that would have given an answer as good as this one, or, where this "
+                "answer falls short, a good one. Judge from the question, the conversation, the file excerpts in "
+                "the input and the answer in the output. You are not told which model wrote the answer; do not "
+                "guess it.",
+                "Categories:\n"
+                "- small_model: a fast, low-cost model (Claude Haiku class) would do as well. Lookups and short "
+                "summaries of one or two files; lists of decisions, actions, owners or dates; a single figure or "
+                "fact; a yes or no; saying the files do not cover the question.\n"
+                "- mid_model: a mid-size model (Claude Sonnet class) is needed. Pulling several files together "
+                "into a brief; comparing two periods, two documents or two options; a draft email, agenda or "
+                "talking points; simple calculations such as a change or a percentage over a few figures.\n"
+                "- large_model: a top model (Claude Opus or Fable class) is needed. Reasoning in several steps "
+                "across many sources; reconciling figures that disagree; a plan, recommendation or negotiation "
+                "position that weighs trade-offs; careful calculations over many figures; a draft whose value "
+                "depends on fine judgement.",
+                "Judge what the task needed, not how long the answer is: a long answer to a simple lookup is "
+                "still small_model. If the answer gets the task wrong in a way a stronger model would avoid (it "
+                "misses part of the question, makes a wrong comparison or sum, or contradicts the file "
+                "excerpts), choose the size that would get it right. " + _BANNER + " A refusal notice is "
+                "small_model.",
+                "Return exactly one of: " + ", ".join(MODEL_SIZES) + ". Use the lowercase name as written, "
+                "nothing else."]),
+        },
     ]
 
 
@@ -498,7 +535,7 @@ def build_evaluators(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[st
         "cot_enabled": True,
         "scoreable_node_types": ["llm"],
         "input_type": "llm_spans",
-        "categorical_needs_flag": "client_topic",
+        "categorical_needs_flag": "client_topic, model_fit",
         "llm": _evaluators_text(client_roster(registry)),
         "presets": [dict(p) for p in PRESETS],
         "reference_stream": "MedAdvice",

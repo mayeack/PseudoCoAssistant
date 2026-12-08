@@ -1178,13 +1178,17 @@ Trust Lab view), `push_evaluators.py`, `push_controls.py` and
   is only for entries the scripts create. `--new-version` moves the stream to
   the new versions and prints old and new; its dry run prints a "would move"
   line per evaluator already on the stream (one not on it is listed under
-  "Would enable") and never "already enabled". `client_topic` (categorical)
-  is added only with `--include-categorical`; once on the stream it is ours
+  "Would enable") and never "already enabled". `client_topic` and `model_fit`
+  (categorical) are added only with `--include-categorical`; once on the
+  stream each is ours
   like the rest, so every run keeps its entry on its latest version with
   the definitions' judge settings. Entries are matched by evaluator id; one
   carrying a definitions name under another id is printed as a "note" and
   never changed. No LLM evaluator measures what a preset measures
-  (grounding is Context Adherence's).
+  (grounding is Context Adherence's). `model_fit` labels the smallest model
+  that would have answered as well (`small_model`, `mid_model`,
+  `large_model`); its judge is never told the model, so a reader compares
+  the label with the step's name (`chat` plus the model).
 - **Views:** only a view whose `run_id` is the Client Value stream's id is
   treated as its view; set-default is never called on another stream's view.
 - **Duo:** memberships and missing groups only, recorded in a ledger;

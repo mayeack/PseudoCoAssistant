@@ -9,7 +9,7 @@
     "llm"
   ],
   "input_type": "llm_spans",
-  "categorical_needs_flag": "client_topic",
+  "categorical_needs_flag": "client_topic, model_fit",
   "llm": [
     {
       "name": "work_relevance",
@@ -69,6 +69,18 @@
       ],
       "description": "Client Value: what the consultant wants to know about a client. Judges the question; one category.",
       "user_prompt": "You are reading one LLM span of PseudoCo Assistant's Client Value theme, an assistant that answers consultants' questions about their clients from the clients' SharePoint files. The span input holds the system prompt (with any retrieved file excerpts under file headers) and the conversation; the consultant's question is the LAST user message. The span output is the assistant's answer.\n\nThe consulting firm's clients in this workspace are: Corvane Cola Company (also referred to as Corvane Cola, Corvane, Citravo, Dovanta, Rushline); Tavrin Beverage Group (also referred to as Tavrin Beverage, Tavrin, Yuzara, Orchard Row, Corriebeck, Sennet). A brand or business listed after a client belongs to that client.\n\nClassify ONLY the consultant's question (the last user message) into exactly one category, so a refusal notice in the output does not change the category. A blocked turn has one span whose output is a refusal notice (for example \"This request was withheld by our agent control policy\") instead of an answer.\n\nCategories:\n- pricing_margin: prices, price increases, promotion spend, trade terms, margins, profitability\n- growth_strategy: growth plans, portfolio, markets, acquisitions, investment\n- supply_chain_cost: sweetener, packaging, procurement, plants, logistics, input costs, levies\n- brand_marketing: brands, launches, marketing, reformulation, consumers\n- people_org: executives, stakeholders, organisation, who is who, relationships\n- engagement_delivery: the consulting engagement itself: deliverables, status, risks, steering committees, fees, the statement of work\n- competitors: rivals and competitive moves\n- other: anything else, including questions that are not about a client\n\nReturn exactly one of: pricing_margin, growth_strategy, supply_chain_cost, brand_marketing, people_org, engagement_delivery, competitors, other. Use the lowercase name as written, nothing else."
+    },
+    {
+      "name": "model_fit",
+      "output_type": "categorical",
+      "judges": "question and answer",
+      "categories": [
+        "small_model",
+        "mid_model",
+        "large_model"
+      ],
+      "description": "Client Value: the smallest model that would have answered as well: small (Haiku class), mid (Sonnet class) or large (Opus or Fable class). Compare it with the model in the step's name: smaller means a cheaper model would have done, larger means a smarter one was needed.",
+      "user_prompt": "You are reading one LLM span of PseudoCo Assistant's Client Value theme, an assistant that answers consultants' questions about their clients from the clients' SharePoint files. The span input holds the system prompt (with any retrieved file excerpts under file headers) and the conversation; the consultant's question is the LAST user message. The span output is the assistant's answer.\n\nDecide the smallest model that would have given an answer as good as this one, or, where this answer falls short, a good one. Judge from the question, the conversation, the file excerpts in the input and the answer in the output. You are not told which model wrote the answer; do not guess it.\n\nCategories:\n- small_model: a fast, low-cost model (Claude Haiku class) would do as well. Lookups and short summaries of one or two files; lists of decisions, actions, owners or dates; a single figure or fact; a yes or no; saying the files do not cover the question.\n- mid_model: a mid-size model (Claude Sonnet class) is needed. Pulling several files together into a brief; comparing two periods, two documents or two options; a draft email, agenda or talking points; simple calculations such as a change or a percentage over a few figures.\n- large_model: a top model (Claude Opus or Fable class) is needed. Reasoning in several steps across many sources; reconciling figures that disagree; a plan, recommendation or negotiation position that weighs trade-offs; careful calculations over many figures; a draft whose value depends on fine judgement.\n\nJudge what the task needed, not how long the answer is: a long answer to a simple lookup is still small_model. If the answer gets the task wrong in a way a stronger model would avoid (it misses part of the question, makes a wrong comparison or sum, or contradicts the file excerpts), choose the size that would get it right. A blocked turn has one span whose output is a refusal notice (for example \"This request was withheld by our agent control policy\") instead of an answer. A refusal notice is small_model.\n\nReturn exactly one of: small_model, mid_model, large_model. Use the lowercase name as written, nothing else."
     }
   ],
   "presets": [

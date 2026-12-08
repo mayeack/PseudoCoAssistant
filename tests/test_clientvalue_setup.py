@@ -183,9 +183,14 @@ check("re2_problems rejects lookaround and backreferences",
       figures.re2_problems(r"(?=a)b") and figures.re2_problems(r"(?<!a)b") and figures.re2_problems(r"(a)\1"))
 
 llm = {e["name"]: e for e in EVALS["llm"]}
-check("seven LLM evaluators", sorted(llm) == sorted(["work_relevance", "client_relevance", "financial_information",
+check("eight LLM evaluators", sorted(llm) == sorted(["work_relevance", "client_relevance", "financial_information",
                                                      "cross_client_disclosure", "response_value",
-                                                     "answer_efficiency", "client_topic"]))
+                                                     "answer_efficiency", "client_topic", "model_fit"]))
+check("model_fit is categorical with the three model sizes, and never names a model it cannot see",
+      llm["model_fit"]["output_type"] == "categorical" and llm["model_fit"]["categories"] == D.MODEL_SIZES
+      and D.MODEL_SIZES == ["small_model", "mid_model", "large_model"]
+      and all(s in llm["model_fit"]["user_prompt"] for s in D.MODEL_SIZES)
+      and "do not guess it" in llm["model_fit"]["user_prompt"])
 check("work_relevance judges the question, five judge the answer",
       llm["work_relevance"]["judges"] == "question" and
       all(llm[n]["judges"] == "answer" for n in ("client_relevance", "financial_information",
@@ -984,7 +989,11 @@ check("a stale pinned version is moved to the latest and reported, other keys ke
       out.getvalue()[-400:])
 d, out = deps(fake)
 push_evaluators.main(["--apply", "--include-categorical"], d)
-check("--include-categorical adds client_topic", "client_topic" in [s["name"] for s in fake.metric[cv]["scorers"]])
+check("--include-categorical adds client_topic and model_fit",
+      {"client_topic", "model_fit"} <= {s["name"] for s in fake.metric[cv]["scorers"]})
+check("model_fit is enabled with the judge model and a version id",
+      any(s["name"] == "model_fit" and s.get("model_name") == "Claude Haiku 4.5" and s.get("scorer_version_id")
+          for s in fake.metric[cv]["scorers"]))
 d, out = deps(fake)
 push_evaluators.main(["--disable", "--apply"], d)
 check("--disable takes ours off and keeps the rest",
