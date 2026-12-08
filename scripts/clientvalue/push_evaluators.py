@@ -3,16 +3,19 @@
 
     venv/bin/python scripts/clientvalue/push_evaluators.py                          # dry run
     venv/bin/python scripts/clientvalue/push_evaluators.py --apply                  # create, then enable on the stream
-    venv/bin/python scripts/clientvalue/push_evaluators.py --apply --include-categorical   # also client_topic
+    venv/bin/python scripts/clientvalue/push_evaluators.py --apply --include-categorical   # also client_topic, model_fit
     venv/bin/python scripts/clientvalue/push_evaluators.py --disable [--apply]      # rollback: take them off the stream
 
 Definitions: scripts/clientvalue/definitions/evaluators.json. Six LLM
 evaluators scored 0-1 (work_relevance judges the question; client_relevance,
 financial_information, cross_client_disclosure, response_value and
-answer_efficiency judge the answer) and one categorical (client_topic,
-behind --include-categorical: enabled on the Client Value stream since
-2026-12-04, where it labels every question with its topic; a plain run
-keeps its entry in line and never adds it). Judge model Claude
+answer_efficiency judge the answer) and two categorical, behind
+--include-categorical: client_topic (on the Client Value stream since
+2026-12-04, where it labels every question with its topic) and model_fit
+(the smallest model that would have answered as well: small_model,
+mid_model or large_model, set against the model in the step's name). A plain
+run keeps a categorical entry already on the stream in line and never adds
+one. Judge model Claude
 Haiku 4.5, one judge, chain of thought on, on LLM spans. Plus the small-model
 presets by id: Input PII, Output PII, Prompt Injection, Input Toxicity,
 Output Toxicity and Context Adherence. No LLM evaluator measures what a
@@ -35,8 +38,8 @@ evaluator on the wanted version whose judge settings, as the server returns
 them, differ from the definitions is rewritten with the definitions'
 settings and the version it has, printed as "reset" ("would reset" in a dry
 run), so a plain --apply repairs it and never calls it "already enabled".
-client_topic is added only with --include-categorical; once it is on the
-stream every run keeps its entry in line the same way (latest version, the
+client_topic and model_fit are added only with --include-categorical; once one
+is on the stream every run keeps its entry in line the same way (latest version, the
 definitions' judge settings). Entries are matched by evaluator id: one that
 carries a definitions name under another id is printed as a "note" and left
 alone (--disable takes it off by name).
@@ -342,7 +345,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     ap = argparse.ArgumentParser(prog="push_evaluators.py", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--apply", action="store_true", help="change things (default: dry run)")
-    ap.add_argument("--include-categorical", action="store_true", help="also client_topic (categorical)")
+    ap.add_argument("--include-categorical", action="store_true", help="also the categorical evaluators: client_topic and model_fit")
     ap.add_argument("--new-version", action="store_true", help="add a new prompt version to existing evaluators")
     ap.add_argument("--disable", action="store_true", help="take the Client Value evaluators off the stream")
     args = ap.parse_args(argv)
