@@ -23,7 +23,7 @@
 <body>
 <h1 id="client-value-workspace-sharepoint-tools-and-retrieval">Client Value workspace: SharePoint tools and retrieval</h1>
 <p>Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the <code>client_workspace</code> node, the tool events, the turn fields, the trace spans, the retrieval caps, citations, the theme's Demo Controls and the model name its events report. Who the consultant is and which clients they may see is in <a href="client-value-theme.md">client-value-theme.md</a>; the files themselves are in <a href="client-sites.md">client-sites.md</a>.</p>
-<p>Everything here is keyed on <code>ThemeConfig.workspace</code>, never on the theme key. The other eight themes have no <code>client_workspace</code> node, no SharePoint event and no new field.</p>
+<p>Everything here is keyed on <code>ThemeConfig.workspace</code>, never on the theme key. The other eight themes have no <code>client_workspace</code> node, no client field and no citation. Since 4.41.0 each of them searches one SharePoint site of its own through the same connector, and shares the five retrieval fields (<code>tools_used</code>, <code>tool_call_count</code>, <code>files_returned</code>, <code>file_sensitivity_max</code>, <code>retrieved_chars</code>) and the <code>sharepoint_calls</code> record with a Client Value turn: <a href="theme-knowledge-sites.md">theme-knowledge-sites.md</a>.</p>
 <h2 id="the-connector">The connector</h2>
 <p><code>backend/services/sharepoint_workspace.py</code> serves the pack's client sites from <code>manifest.json</code> only. It never opens the Word, Excel, PowerPoint or PDF files on disk. It has five tools, named as the data contract names them:</p>
 <table>

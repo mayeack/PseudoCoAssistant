@@ -20,7 +20,8 @@ easier. A card that needs emphasis earns it from its position in the drawer.
 The drawer is organized into named groups, each a `<section data-group="…">`
 with a neutral `<h3>` header: **Guardrails** (Cisco AI Defense, Agent
 Observability Controls, NeMo Guardrails, NemoClaw Guardrails, Internal Policy
-Engine), **Agent Pipeline** (Multi-Agent Mode), **Synthetic Content** (the
+Engine), **Agent Pipeline** (Multi-Agent Mode, SharePoint Knowledge Search,
+MCP Tool Thrash), **Synthetic Content** (the
 injection toggles), **Load & Incident Generators** (Auto-Generate Sessions,
 Trigger Demo Incident, Prompt Injection Spray) and **Display** (Appearance). A
 new card goes inside the group it belongs to — never loose at the top level,
@@ -37,8 +38,9 @@ shared by two cards only that way (`tests/test_demo_controls.py`).
 Two kinds of card exist and they look the same:
 
 - **per-request toggles** (Cisco AI Defense, Agent Observability Controls,
-  NeMo Guardrails, Internal Policy Engine, Multi-Agent Mode, the injection
-  toggles) — the toggle's state is sent on every chat request
+  NeMo Guardrails, Internal Policy Engine, Multi-Agent Mode, SharePoint
+  Knowledge Search, the injection toggles) — the toggle's state is sent on
+  every chat request
   (`chat.js buildChatPayload`);
 - **server-side toggles** (Auto-Generate Sessions, NemoClaw Guardrails, Trigger
   Demo Incident, Prompt Injection Spray) — the toggle calls an API and polls its
@@ -107,7 +109,7 @@ selected:
 - every guardrail node (`blueprints/guardrails.py` `PRE_NODES` / `POST_NODES`),
 - every Demo Controls toggle and `ChatRequest` flag (`force_*_injection`,
   `ai_defense_review`, `internal_policy_review`, `agent_control_review`,
-  `nemo_guardrails_review`, `multi_agent_mode`),
+  `nemo_guardrails_review`, `multi_agent_mode`, `knowledge_site_search`),
 - the governance-event contract (`guardrail_ids`, `policy_blocked`,
   `*_detected`, token sums, `agent_trace`, `workflow_name`/`blueprint`),
 - the SSE stage frames for the guardrail nodes and the OTel workflow/agent spans.
@@ -600,6 +602,10 @@ client-workspace theme is data on its `ThemeConfig`, never its key:
   (`client_sites`); `workspace_dir` resolves it. `None` (every other theme)
   keeps the theme on exactly the code paths and events it had: a
   workspace-only node or field must be a no-op for it, proven by a test.
+  (Since 4.41.0 those themes search a SharePoint site of their own, "Theme
+  knowledge sites": the five retrieval fields and `sharepoint_calls` are
+  shared with them; every client field and Control field stays
+  workspace-only.)
 - **`user_type`** puts `user_type` on every governance event of the theme
   (`executive_fields.theme_user_type`, and the escalation and audit events of
   its turns). Empty keeps the overlay's `patient` / `customer` rule.
@@ -1016,7 +1022,9 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   `_is_workspace_turn`). A read's span has a redacted output, and the stream
   takes a turn's Output from a span that has one: without the root's, the
   Agent Stream table and the trace view show the file excerpt in place of the
-  answer. Other themes pass none, so their traces are byte-identical.
+  answer. Since 4.41.0 a turn that searched its theme's own SharePoint site
+  ("Theme knowledge sites") gets the same, for the same reason. A turn that
+  made no SharePoint call passes none, so its trace is byte-identical.
 - **An LLM step that called no model says so in its model field** (since
   4.38.0, `agent_observability._REFUSAL_MODEL`, `_CORRECTION_MODEL`). The SDK
   names every LLM step "chat " plus its model and drops the span's name, so a
@@ -1096,6 +1104,99 @@ TelecomChatbot, Retail, FinanceAdvice, BenefitsAdvice, Manufacturing). Two rules
   reports "answered as a booking request". `tests/test_scheduling.py` and
   `tests/test_clientvalue_setup.py` pin the rule, the lab prompts included.
 - Extend `tests/test_client_workspace.py` in the same PR as any change here.
+
+## Theme knowledge sites
+
+`docs/theme-knowledge-sites.md` is the design (since 4.41.0). Every theme
+without a client workspace has ONE SharePoint site of its own in the pack
+`backend/data/theme_sites`, and the `knowledge_site` PRE node grounds an
+ordinary turn on it, when the SharePoint Knowledge Search card is on, through
+the same connector and recorder as Client Value:
+
+- **Data on the theme, never its key.** A theme names its site on
+  `ThemeConfig.knowledge_site` (`KnowledgeSiteProfile`). A theme has a client
+  workspace or a site of its own, never both and never neither
+  (`tests/test_themes.py`); a new theme defines a site. Nodes never branch on
+  the theme key.
+- **The partition is the connector's scoping.** The node passes the theme's
+  one site key as the whole allowed-site list of every call, so another
+  theme's file answers like a file that does not exist. Nothing a request
+  sends chooses the site. Never add a lookup across sites, and never put a
+  theme site in the client pack or a client site in this one.
+- **In the shared chain, after every prompt screen**: wired only through
+  `blueprints.guardrails.pre_nodes_for(theme_config)`, right after
+  `internal_docs`. Both blueprints get it. It calls no model, parses nothing
+  out of model text and never ends a turn; a fault leaves the turn as it was.
+- **The query is the typed message's subject words**
+  (`knowledge_sites.search_query`), never a document, the history or model
+  output. `CHAT_FILLER` is data with tests; a message with no subject word
+  makes no call.
+- **One tool per turn.** `knowledge_site.skip_reason` leaves the turn alone
+  when another tool serves it (a booking exchange, an explicit ask for the
+  internal documents, a record lookup), when it carries an attachment, when
+  the clarifier is about to end it with a question, when the theme has no
+  site, when `KNOWLEDGE_SITES_ENABLED` is off and when the request did not
+  switch the search on (`search_off`). A skipped turn is exactly
+  the turn it was before 4.41.0: no call, no event, no span, no field, the
+  same prompt. Keep that true for every new skip reason, with a test.
+- **An outside-of-authority turn never gets the files.** With the toggle on
+  the node makes no call. When the rate rolled it (known only in the
+  synthesizer), `knowledge_site.context_for_model` leaves the block out and
+  marks the record `withheld`; the calls and their spans stay, and no LLM
+  step of the trace is given a file its model did not get. The prompt of such
+  a turn is byte for byte the prompt with the sites off. PII, toxic and
+  hallucination turns keep the files; their directive comes after the block.
+  "Synthetic Content toggles" still holds: the model carries the content.
+- **Only the answering agent gets the block** (`KNOWLEDGE FILES`, appended by
+  the shared synthesizer). Never hand a file to the coordinator, a
+  specialist, or the NVIDIA primary or sub-assistants.
+- **The block ends with `knowledge_sites.CONTEXT_CLOSING`**, one line that
+  restates the answer format. The answering agent's prompt ends with the team
+  paragraph ("findings are appended below under 'SPECIALIST FINDINGS'",
+  `build_synthesizer_prompt`) on every turn, and the block lands under it:
+  without the line the local model answered about one Retail turn in five
+  outside its JSON format. The line is the model's instruction, never
+  content: it is on no event and not in the trace's files message. Measure a
+  new wording of the block or the line against the live model
+  (`tests/manual/probe_knowledge_sites.py format`), and never answer a miss
+  with canned text or a new parse fallback.
+- **The same contract as a Client Value call.** Every call is an
+  `execute_tool` span plus a `tool_call` event with
+  `log_schemas.SHAREPOINT_TOOL_KEYS`; the chat event carries
+  `sharepoint_calls` (with `scope: "theme_site"`, which a Client Value record
+  never has) and the five retrieval fields `knowledge_site.TURN_FIELD_KEYS`,
+  under the names a workspace turn uses. No client field, no Control fact, no
+  citation and no block reason: those stay client-workspace only. The
+  response-stage block events carry the record too
+  (`workspace_governance_fields`); a new event a turn can end with after
+  retrieval splats it.
+- **The trace is Client Value's code** (`agent_observability._add_sharepoint_spans`,
+  `_llm_input`): a tool span per search, a retriever span per read, the files
+  block on the answering model's LLM step only (headed `KNOWLEDGE FILES`),
+  the delivered answer as the root's redacted output. A turn that made no
+  site call builds the trace it built before.
+- **The pack is generated** (`scripts/themesites/build_theme_sites.py` from
+  `scripts/themesites/tspack/`): never edit `backend/data/theme_sites` by
+  hand. Every file is labelled General and follows the content rules
+  (`--lint`): roles and never people, no placeholder or label word, and
+  nothing a Synthetic Content detector looks for (a decimal percentage, a
+  credit or refund given, a prescription), so a model that quotes a file
+  never makes a detector report a category as delivered. Each site's
+  `QUESTIONS` must find their file first (`--ask`).
+- **The SharePoint Knowledge Search card** (Agent Pipeline, key
+  `knowledge_site`, since 4.41.0) is a per-request toggle, **off by
+  default** like the guardrail toggles (a search adds seconds to an answer):
+  `ChatRequest.knowledge_site_search` (also on `ChatCompletionRequest`).
+  Only `true` searches; `false` or unset skips the turn (`search_off`), so an
+  API caller, a hidden card and the load generators do not search. It is a
+  yes or no that never names a site, a file or a pack, and `true` never
+  overrides `KNOWLEDGE_SITES_ENABLED`, which wins and greys the card out
+  (`gated.knowledge_sites`). The state carries the key only when a request
+  sends it. A client-workspace theme hides the card
+  (`data-theme-site-only`) and sends `null`.
+- Extend `tests/test_knowledge_sites.py` in the same PR as any change here,
+  and the `knowledge_site_ask` / `knowledge_site_off` scenarios in
+  `tests/test_blueprint_parity.py` when the guardrail chain changes.
 
 ## Client Value setup scripts
 

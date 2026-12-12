@@ -226,6 +226,17 @@ def duo_signin_gate(settings=None) -> Dict[str, Any]:
     return _gate(True)
 
 
+def knowledge_sites_gate(settings=None) -> Dict[str, Any]:
+    """The ``knowledge_sites`` rule (docs/theme-knowledge-sites.md): the
+    SharePoint Knowledge Search card works only where ``KNOWLEDGE_SITES_ENABLED``
+    is on. Reads settings only, so it is evaluated fresh on every read."""
+    if settings is None:
+        from backend.config import settings as _settings
+        settings = _settings
+    return _gate(bool(getattr(settings, "knowledge_sites_enabled", False)),
+                 "KNOWLEDGE_SITES_ENABLED is off on this server: no theme searches its SharePoint site.")
+
+
 def gated_rules(caps: Dict[str, Any], settings) -> Dict[str, Dict[str, Any]]:
     """The single place the 'can this option work here' rules live. The UI and
     the API validation both read these; neither re-derives them."""
@@ -280,7 +291,9 @@ def gated_rules(caps: Dict[str, Any], settings) -> Dict[str, Dict[str, Any]]:
             # and the chat API's 503.
             "pdf_attachments": pdf_attachments_gate(),
             # Lab 5 Duo sign-in: the sign-in page's button and its routes.
-            "duo_signin": duo_signin_gate(settings)}
+            "duo_signin": duo_signin_gate(settings),
+            # The SharePoint Knowledge Search card (theme knowledge sites).
+            "knowledge_sites": knowledge_sites_gate(settings)}
 
 
 # --------------------------------------------------------------------------- api

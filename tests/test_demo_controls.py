@@ -121,8 +121,15 @@ def test_registry_matches_markup() -> None:
     hidden = [k for _, _, k, _, attrs in cards if re.search(r"\bhidden\b", attrs)]
     check("no card is hard-coded hidden (hide it from the Settings panel instead)", not hidden, str(hidden))
     kinds = {k: sum(1 for c in reg if c["kind"] == k) for k in settings_store.DEMO_CONTROL_KINDS}
-    check("kinds: 13 request / 5 server / 1 display",
-          kinds == {"request": 13, "server": 5, "display": 1}, str(kinds))
+    check("kinds: 14 request / 5 server / 1 display",
+          kinds == {"request": 14, "server": 5, "display": 1}, str(kinds))
+    site_only = [k for _, _, k, _, attrs in cards if "data-theme-site-only" in attrs]
+    check("only the SharePoint Knowledge Search card is data-theme-site-only (hidden on a client-workspace theme)",
+          site_only == ["knowledge_site"], str(site_only))
+    check("the SharePoint Knowledge Search card starts off: on only from a stored 'true', like the server "
+          "(only knowledge_site_search true searches)",
+          "let knowledgeSiteEnabled = false;" in CHAT_JS
+          and "knowledgeSiteEnabled = localStorage.getItem('medadvice_knowledge_site_enabled') === 'true';" in CHAT_JS)
     check("every registry record has key/label/group/kind",
           all(set(c) == {"key", "label", "group", "kind"} for c in reg))
 
@@ -286,7 +293,7 @@ const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const cards = JSON.parse(process.argv[3]);
 const scenarios = JSON.parse(process.argv[4]);
-const els = cards.map(c => ({ dataset: { control: c.key }, hidden: false, group: c.group, ws: c.ws }));
+const els = cards.map(c => ({ dataset: { control: c.key }, hidden: false, group: c.group, ws: c.ws, site: c.site }));
 const groups = [...new Set(cards.map(c => c.group))];
 const sections = groups.map(g => ({
   group: g, hidden: false,
@@ -300,7 +307,8 @@ const ctx = {
     addEventListener() {}, getElementById: () => null, querySelector: () => null, hidden: false,
     querySelectorAll: (sel) => sel === '[data-control]' ? els
       : sel === 'section[data-group]' ? sections
-      : sel === 'section[data-workspace-only] [data-control]' ? els.filter(e => e.ws) : [],
+      : sel === 'section[data-workspace-only] [data-control]' ? els.filter(e => e.ws)
+      : sel === '[data-control][data-theme-site-only]' ? els.filter(e => e.site) : [],
     documentElement: { classList: { toggle() {}, add() {}, remove() {} } },
   },
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -319,6 +327,7 @@ for (const [name, sc] of Object.entries(scenarios)) {
     currentTheme = __sc.theme;
     _hiddenControls = new Set(__sc.hidden);
     piiEnabled = __sc.generic.pii; boundaryEnabled = __sc.generic.boundary;
+    knowledgeSiteEnabled = __sc.site;
     Object.assign(cvFlags, __sc.cv);
     _applyCardVisibility();
   `, ctx);
@@ -361,18 +370,20 @@ def test_client_value_group() -> None:
         print("  SKIP  node is not installed: the behavioural drawer check did not run")
         return
     cards = []
-    for group, _, key, _, _ in _cards():
-        cards.append({"key": key, "group": group, "ws": group == "clientvalue"})
+    for group, _, key, _, attrs in _cards():
+        cards.append({"key": key, "group": group, "ws": group == "clientvalue",
+                      "site": "data-theme-site-only" in attrs})
     on = {"pii": True, "boundary": False}
     cv = {"force_financial_figures": True, "force_restricted_financial": False,
           "force_boundary_injection": True, "force_pii_injection": False}
     scenarios = {
-        "other_theme": {"theme": "medadvice", "hidden": [], "generic": on, "cv": cv},
-        "client_value": {"theme": "clientvalue", "hidden": [], "generic": on, "cv": cv},
+        "other_theme": {"theme": "medadvice", "hidden": [], "generic": on, "cv": cv, "site": False},
+        "other_theme_site_on": {"theme": "retail", "hidden": [], "generic": on, "cv": cv, "site": True},
+        "client_value": {"theme": "clientvalue", "hidden": [], "generic": on, "cv": cv, "site": False},
         "client_value_hidden": {"theme": "clientvalue", "hidden": ["cv_cross_client", "synthetic_pii"],
-                                "generic": on, "cv": cv},
-        "other_theme_hidden": {"theme": "medadvice", "hidden": ["cv_cross_client", "synthetic_pii"],
-                               "generic": on, "cv": cv},
+                                "generic": on, "cv": cv, "site": True},
+        "other_theme_hidden": {"theme": "medadvice", "hidden": ["cv_cross_client", "synthetic_pii", "knowledge_site"],
+                               "generic": on, "cv": cv, "site": False},
     }
     with tempfile.TemporaryDirectory() as tmp:
         harness = Path(tmp, "drawer_harness.js")
@@ -407,6 +418,23 @@ def test_client_value_group() -> None:
     check("other themes: a hidden Client Value card never nulls the generic card's flag",
           oh["payload"]["force_boundary_injection"] is False and oh["payload"]["force_pii_injection"] is None,
           str(oh["payload"]))
+    # The SharePoint Knowledge Search card (theme knowledge sites, since 4.41.0).
+    so = res["other_theme_site_on"]
+    check("other themes: the SharePoint Knowledge Search card is shown in Agent Pipeline and decides "
+          "knowledge_site_search (false and true are both sent)",
+          "knowledge_site" in o["visible"] and "knowledge_site" in so["visible"] and "pipeline" in o["groups"]
+          and o["payload"]["knowledge_site_search"] is False and so["payload"]["knowledge_site_search"] is True,
+          str((o["payload"].get("knowledge_site_search"), so["payload"].get("knowledge_site_search"))))
+    check("Client Value: the SharePoint Knowledge Search card is hidden (no site of its own) and its flag goes as "
+          "null, whatever the switch says; the Agent Pipeline group stays",
+          "knowledge_site" not in c["visible"] and "knowledge_site" not in ch["visible"]
+          and c["payload"]["knowledge_site_search"] is None and ch["payload"]["knowledge_site_search"] is None
+          and "pipeline" in c["groups"], str((c["payload"].get("knowledge_site_search"), c["groups"])))
+    check("other themes: the card hidden on the Settings page sends null for knowledge_site_search",
+          oh["payload"]["knowledge_site_search"] is None and "knowledge_site" not in oh["visible"],
+          str(oh["payload"].get("knowledge_site_search")))
+    check("other themes: the finance flags are still not sent at all (no card of theirs, no key)",
+          "force_financial_figures" not in so["payload"] and "force_restricted_financial" not in oh["payload"])
 
 
 def main() -> int:

@@ -619,6 +619,7 @@ def _turn_kwargs(
         multi_agent_mode=chat_request.multi_agent_mode,
         agent_control_review=chat_request.agent_control_review,
         nemo_guardrails_review=chat_request.nemo_guardrails_review,
+        knowledge_site_search=chat_request.knowledge_site_search,
         blueprint=chat_request.blueprint,
         enduser_id=session.get("enduser_id"),
         # Appointment scheduling (docs/scheduling.md): rides on every request,

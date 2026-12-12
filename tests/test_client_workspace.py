@@ -18,7 +18,9 @@
      LLM span per model call (a steer shows as a second one);
   5. token efficiency: no model call in the node, and the turn event splits
      input tokens, output tokens and retrieved characters;
-  6. the other eight themes are unchanged;
+  6. the other eight themes are unchanged: with the search of their own
+     SharePoint site off (docs/theme-knowledge-sites.md) a turn is exactly
+     what it was, and with it on the only call is a search of that one site;
   7. the finance Demo Controls (assigned sites only; an unassigned consultant,
      no client, both clients), citations in the reply and the chat page, the
      visible block reason, and the theme's reported model (events, spans,
@@ -65,11 +67,13 @@ import backend.agents.graph as graph  # noqa: E402
 from backend.agents.blueprints.guardrails import PRE_NODES, pre_nodes_for  # noqa: E402
 from backend.agents.nodes import agent_control as ac_node  # noqa: E402
 from backend.agents.nodes import client_workspace as cw  # noqa: E402
+from backend.agents.nodes import knowledge_site as ks_node  # noqa: E402
 from backend.agents.themes import THEMES  # noqa: E402
 from backend.logging.governance_logger import governance_logger  # noqa: E402
 from backend.logging.log_schemas import SHAREPOINT_TOOL_KEYS, WORKSPACE_TURN_KEYS  # noqa: E402
 from backend.services import agent_control as ac  # noqa: E402
 from backend.services import client_pack  # noqa: E402
+from backend.services import knowledge_sites as ks  # noqa: E402
 from backend.services import sharepoint_workspace as sp  # noqa: E402
 from backend.telemetry import otel  # noqa: E402
 import backend.agent_observability as ao  # noqa: E402
@@ -850,7 +854,10 @@ for key, cfg in THEMES.items():
         check(f"{key}: client_workspace right after internal_docs",
               chain[chain.index("internal_docs") + 1] == "client_workspace")
     else:
-        check(f"{key}: no client_workspace node", chain == PRE_NODES)
+        # Its own SharePoint site, when it has one, is searched by its own node
+        # (docs/theme-knowledge-sites.md); never by the client nodes.
+        check(f"{key}: no client_workspace node", "client_workspace" not in chain and "client_scope" not in chain
+              and [n for n in chain if n != "knowledge_site"] == PRE_NODES, str(chain))
 check("the node module calls no model", "invoke_agent" not in Path(cw.__file__).read_text()
       and "invoke_agent" not in Path(sp.__file__).read_text())
 check("a retrieval plan for every skill", set(cw.RETRIEVAL_PLANS) == {
@@ -1386,13 +1393,23 @@ check("the turn event splits input tokens, output tokens and retrieved character
 
 # ====================================================================== 6. other themes
 print("\n[6] the other eight themes are unchanged")
+# Since 4.41.0 each of them has a SharePoint site of its own in another pack
+# (docs/theme-knowledge-sites.md, tests/test_knowledge_sites.py). With that
+# search switched off a turn is exactly what it was; with it on, the only
+# SharePoint calls are a search of the theme's own site, and a client's name
+# finds nothing there.
+_CLIENT_ONLY = set(WORKSPACE_TURN_KEYS) - set(ks_node.TURN_FIELD_KEYS)
 for key, cfg in THEMES.items():
     if cfg.workspace:
         continue
-    res, chat, tools = run(f"Summarise the latest {NA} status report", theme=key)
+    settings.knowledge_sites_enabled = False
+    try:
+        res, chat, tools = run(f"Summarise the latest {NA} status report", theme=key)
+    finally:
+        settings.knowledge_sites_enabled = True
     leaked = sorted({k for t, e in _events for k in e
                      if k in set(SHAREPOINT_TOOL_KEYS) | set(WORKSPACE_TURN_KEYS) | {"sharepoint_calls"}})
-    check(f"{key}: no SharePoint call, field or record", not tools and not leaked
+    check(f"{key}: no SharePoint call, field or record (site search off)", not tools and not leaked
           and not [n for n, s in _spans if s == "sharepoint"], str(leaked))
     check(f"{key}: no client files in the prompt", "CLIENT FILES" not in sysprompt())
     check(f"{key}: the default workspace profile, never read", cfg.workspace_profile == sp.DEFAULT_WORKSPACE)
@@ -1400,6 +1417,20 @@ for key, cfg in THEMES.items():
     ao._build_turn(_lg, chat)
     check(f"{key}: the root span and its concludes carry no redacted output, as before",
           len(_root(_lg)) == 3 and not any("redacted_output" in k for k in _root(_lg)))
+
+    # The SharePoint Knowledge Search card on (it is off by default, tests/test_knowledge_sites.py [6b]).
+    res, chat, tools = run(f"Summarise the latest {NA} status report", theme=key, knowledge_site_search=True)
+    leaked = sorted({k for t, e in _events for k in e if k in _CLIENT_ONLY})
+    _own = {f["file_id"] for f in client_pack.manifest(cfg.knowledge_site.pack_dir)["files"] if f["client"] == key}
+    check(f"{key}: with its own site searched, every SharePoint call is on that one site and reads only its "
+          "files, and no client field is written",
+          tools and tools[0]["tool_name"] == sp.SEARCH_FILES and {t["sharepoint_site"] for t in tools} == {key}
+          and all(t["file_id"] in _own for t in tools[1:]) and not leaked
+          and not ({f["file_id"] for f in FILES} & {t["file_id"] for t in tools}),
+          f"{[(t['tool_name'], t['sharepoint_site'], t['file_id']) for t in tools]} {leaked}")
+    check(f"{key}: no client file reaches the prompt, and what does is under the theme site's own heading",
+          "CLIENT FILES" not in sysprompt() and all(f["text"][:60] not in sysprompt() for f in FILES)
+          and (ks.CONTEXT_HEADING in sysprompt()) is bool(chat["files_returned"]))
 
 # ====================================================================== 7. demo toggles, citations, model name
 print("\n[7] finance toggles, citations, block reason, the reported model")
@@ -1463,8 +1494,9 @@ check("the hook itself returns nothing without a readable site, and only files o
       and all(i["file_id"] in finance_ids(B, "Confidential") for i in cw.forced_finance_files(
           {"theme": "clientvalue", "force_financial_figures": True, "client_scope": {"requested_client": A}}, (B,))))
 _other = run(_lab[0], theme="medadvice", force_financial_figures=True, force_restricted_financial=True)
-check("another theme ignores the finance toggles (no SharePoint call, no workspace field)",
-      _other[2] == [] and "forced_behaviours" not in (_other[1] or {}))
+check("another theme ignores the finance toggles (no client file read, no instruction, no workspace field)",
+      all(t["sharepoint_site"] == "medadvice" and t["sensitivity_label"] in ("", "General") for t in _other[2])
+      and "forced_behaviours" not in (_other[1] or {}) and "Quote the key figures" not in sysprompt())
 
 # Citations.
 res, chat, tools = run(_lab[0], assigned=(A,))

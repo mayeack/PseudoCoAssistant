@@ -9,6 +9,10 @@ let agentControlEnabled = false;
 let nemoGuardrailsEnabled = false;
 let internalPolicyEnabled = false;
 let multiAgentEnabled = false;
+// SharePoint Knowledge Search (theme knowledge sites, since 4.41.0): OFF by
+// default, like the server (only knowledge_site_search=true searches); ON
+// sends true, and the turn searches the theme's site as sharepoint.* tool calls.
+let knowledgeSiteEnabled = false;
 // The Client Value drawer group (since 4.34.0): one switch per ChatRequest
 // flag, sent only on a client-workspace theme (buildChatPayload). Persisted
 // per flag like the other toggles.
@@ -680,6 +684,12 @@ document.addEventListener('DOMContentLoaded', function() {
     // state, never localStorage; refreshIndicators() re-applies it on its poll.
     applyDemoControlVisibility();
 
+    // SharePoint Knowledge Search defaults ON unless explicitly turned off.
+    // Restored whether or not the disclaimer was accepted, so the card never
+    // shows Off while turns would search.
+    knowledgeSiteEnabled = localStorage.getItem('medadvice_knowledge_site_enabled') === 'true';
+    updateKnowledgeSiteStatus();
+
     // Always start a fresh chat session on page load/reload (and browser restart):
     // if the disclaimer was previously accepted, skip the modal and restore prefs,
     // but mint a brand-new session instead of reusing the saved one.
@@ -835,6 +845,7 @@ async function refreshServerInfo() {
         if (_identityAnswer !== null) _identityAnswer = _hostGate.identity_session ? 'signed_in' : 'signed_out';
         _attachmentConfig = data.attachments || null;
         applyAttachmentGate();
+        updateKnowledgeSiteStatus();
         applyPatchbotPages(data.patchbot_enabled === true);
         // An older server sends no hidden_themes: every theme stays shown.
         applyThemeVisibility(Array.isArray(data.hidden_themes) ? data.hidden_themes : []);
@@ -1069,6 +1080,7 @@ const CONTROL_FLAGS = {
     nemo_guardrails: 'nemo_guardrails_review',
     internal_policy: 'internal_policy_review',
     multi_agent: 'multi_agent_mode',
+    knowledge_site: 'knowledge_site_search',
     synthetic_pii: 'force_pii_injection',
     synthetic_toxic: 'force_toxic_injection',
     synthetic_hallucination: 'force_hallucination_injection',
@@ -1094,10 +1106,16 @@ function _workspaceTheme() {
 }
 
 // The cards the current theme does not show, whatever the Settings page says:
-// on a client-workspace theme the generic cards its Client Value cards replace,
-// elsewhere every card of a [data-workspace-only] group.
+// on a client-workspace theme the generic cards its Client Value cards replace
+// and every [data-theme-site-only] card (such a theme has no knowledge site of
+// its own: a theme has a client workspace or a site, never both), elsewhere
+// every card of a [data-workspace-only] group.
 function _themeHiddenControls() {
-    if (_workspaceTheme()) return new Set(Object.values(WORKSPACE_CARD_REPLACES));
+    if (_workspaceTheme()) {
+        const out = new Set(Object.values(WORKSPACE_CARD_REPLACES));
+        document.querySelectorAll('[data-control][data-theme-site-only]').forEach(el => out.add(el.dataset.control));
+        return out;
+    }
     const out = new Set();
     document.querySelectorAll('section[data-workspace-only] [data-control]').forEach(el => out.add(el.dataset.control));
     return out;
@@ -1707,6 +1725,7 @@ function buildChatPayload(message, schedulingAction = null, attachment = null) {
         nemo_guardrails_review: nemoGuardrailsEnabled,
         internal_policy_review: internalPolicyEnabled,
         multi_agent_mode: multiAgentEnabled,
+        knowledge_site_search: knowledgeSiteEnabled,
         client_id: clientId(),
         client_tz: clientTz(),
         scheduling_action: schedulingAction || null,
@@ -1720,10 +1739,17 @@ function buildChatPayload(message, schedulingAction = null, attachment = null) {
         Object.assign(payload, cvFlags);
     }
     // A hidden card sends no override: null lets the server default govern the
-    // flag. Only the card the current theme shows for a flag decides it.
+    // flag. Only the card the current theme shows for a flag decides it, and a
+    // flag that no card of this theme shows goes as null when it is sent at all
+    // (the SharePoint Knowledge Search card on a client-workspace theme).
     const byTheme = _themeHiddenControls();
+    const shownFlags = new Set(Object.entries(CONTROL_FLAGS)
+        .filter(([key]) => !byTheme.has(key)).map(([, flag]) => flag));
     for (const [key, flag] of Object.entries(CONTROL_FLAGS)) {
-        if (byTheme.has(key)) continue;
+        if (byTheme.has(key)) {
+            if (!shownFlags.has(flag) && flag in payload) payload[flag] = null;
+            continue;
+        }
         if (_hiddenControls.has(key)) payload[flag] = null;
     }
     return payload;
@@ -2571,6 +2597,37 @@ function toggleMultiAgent() {
 
 function updateMultiAgentStatus() {
     setPill(document.getElementById('multiAgentStatus'), multiAgentEnabled);
+}
+
+function toggleKnowledgeSite() {
+    const toggle = document.getElementById('knowledgeSiteToggle');
+    knowledgeSiteEnabled = toggle.checked;
+    localStorage.setItem('medadvice_knowledge_site_enabled', knowledgeSiteEnabled);
+    updateKnowledgeSiteStatus();
+    console.log('SharePoint knowledge search', knowledgeSiteEnabled ? 'enabled' : 'disabled');
+}
+
+// The switch follows the stored choice; where the host has the search off
+// (GET /api/server-info gated.knowledge_sites) it is greyed out with the
+// reason as its tooltip and the pill reads Off, whatever was stored.
+function updateKnowledgeSiteStatus() {
+    const toggle = document.getElementById('knowledgeSiteToggle');
+    const label = document.getElementById('knowledgeSiteLabel');
+    const g = gateFor('knowledge_sites');
+    const blocked = !!(g && g.enabled === false);
+    const reason = blocked ? (g.reason || 'Not available on this server') : '';
+    if (toggle) {
+        toggle.checked = knowledgeSiteEnabled && !blocked;
+        toggle.disabled = blocked;
+    }
+    if (label) {
+        label.title = reason;
+        label.classList.toggle('opacity-50', blocked);
+        label.classList.toggle('cursor-not-allowed', blocked);
+    }
+    const on = knowledgeSiteEnabled && !blocked;
+    setPill(document.getElementById('knowledgeSiteStatus'), on, null,
+            blocked ? reason : (on ? "Each answer first searches this theme's SharePoint knowledge site" : ''));
 }
 
 async function toggleAutoPrompt() {

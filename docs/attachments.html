@@ -297,6 +297,10 @@ construction. The Identity Risk Gate, <code>identity_risk</code> (Lab 5,
       -&gt; safety -&gt; injection -&gt; scheduling -&gt; compliance -&gt; agent_control
       -&gt; nemo_output_rails -&gt; response_defense -&gt; mcp_thrash_join -&gt; governance
 </code></pre>
+<p>(A theme's own nodes join this chain through <code>pre_nodes_for</code>: <code>client_scope</code> and
+<code>client_workspace</code> on a client-workspace theme, and since 4.41.0 <code>knowledge_site</code>
+right after <code>internal_docs</code> on every other theme, which does nothing on a turn
+with an attachment: <code>docs/theme-knowledge-sites.md</code>.)</p>
 <p>On a turn with an attachment, the node:</p>
 <ol>
 <li>extracts the text layer in the killable worker, inside an OTel

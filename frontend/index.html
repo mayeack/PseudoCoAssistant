@@ -387,6 +387,30 @@
                         </div>
                     </div>
 
+                    <!-- SharePoint Knowledge Search (per-request toggle, docs/theme-knowledge-sites.md):
+                         ON = an ordinary turn first searches the theme's own SharePoint site as
+                         governed sharepoint.* tool calls; OFF = no search, the turn it was before
+                         4.41.0. Shown on a theme with a site of its own (data-theme-site-only), not
+                         on a client-workspace theme; greyed out where KNOWLEDGE_SITES_ENABLED is off
+                         (GET /api/server-info gated.knowledge_sites). -->
+                    <div class="bg-gray-50 border border-gray-200 rounded-lg p-3" data-control="knowledge_site" data-theme-site-only>
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center space-x-3">
+                                <label id="knowledgeSiteLabel" class="relative inline-flex items-center cursor-pointer">
+                                    <input type="checkbox" id="knowledgeSiteToggle" class="sr-only peer" onchange="toggleKnowledgeSite()">
+                                    <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-green-600"></div>
+                                </label>
+                                <div>
+                                    <span class="text-sm font-semibold text-gray-700">SharePoint Knowledge Search</span>
+                                    <p class="text-xs text-gray-500">ON = each answer first searches this theme's SharePoint knowledge site (tool calls; adds a few seconds). OFF = the model answers without it</p>
+                                </div>
+                            </div>
+                            <div id="knowledgeSiteStatus" class="px-3 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">
+                                Off
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- MCP Tool Thrash (server-side toggle: every turn runs a scripted, non-converging
                          loop of redundant calls against a synthetic in-process MCP server, hidden from
                          the user — it surfaces only as tool spans on the Agent Observability trace, where
@@ -938,6 +962,6 @@
         </div>
     </div>
 
-    <script src="/static/js/chat.js?v=48"></script>
+    <script src="/static/js/chat.js?v=50"></script>
 </body>
 </html>

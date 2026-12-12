@@ -156,6 +156,14 @@ _GOVERNANCE_KEYS = (
 # files the model was given ("" when none).
 _WORKSPACE_GOVERNANCE_KEYS = ("theme", "requested_client", "client_access", "work_relevance", "skill",
                               "tools_used", "file_sensitivity_max")
+# A turn that searched its theme's own SharePoint site (since 4.41.0,
+# docs/theme-knowledge-sites.md): ``sharepoint_calls.scope`` on its chat event
+# (knowledge_site.SCOPE) and what the files block is called in the model's
+# prompt (knowledge_sites.CONTEXT_HEADING). tests/test_knowledge_sites.py pins
+# both to those constants.
+_THEME_SITE_SCOPE = "theme_site"
+_THEME_SITE_HEADING = "KNOWLEDGE FILES"
+_CLIENT_FILES_HEADING = "CLIENT FILES"
 
 
 class TurnEmitError(RuntimeError):
@@ -883,6 +891,11 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
     if log_data.get("requested_client") is not None:
         meta.update({k: _coerce(log_data.get(k)) for k in _WORKSPACE_GOVERNANCE_KEYS
                      if log_data.get(k) is not None})
+    elif _is_theme_site_turn(log_data) and log_data.get("tools_used"):
+        # A turn that searched its theme's own site: the SharePoint tools it
+        # called (comma-joined, in call order), so a stream can be filtered on
+        # grounded turns. A turn that did not search gains no key.
+        meta["tools_used"] = _coerce(log_data["tools_used"])
     if log_data.get("trace_id"):
         meta["pseudoco_assistant_trace_id"] = str(log_data["trace_id"])
     # A document turn's attachment facts ride flat on every span, like the
@@ -941,8 +954,18 @@ def _build_turn(lg, log_data: Dict[str, Any]) -> None:
 
 def _is_workspace_turn(log_data: Dict[str, Any]) -> bool:
     """A turn of a theme with a client workspace (Client Value): it names a
-    requested client, even an empty one, or made SharePoint calls."""
+    requested client, even an empty one, or made SharePoint calls. Since
+    4.41.0 also a turn that searched its theme's own SharePoint site
+    (_is_theme_site_turn): its reads carry a redacted output like any
+    SharePoint read, so its root needs the delivered text too."""
     return log_data.get("requested_client") is not None or bool(log_data.get("sharepoint_calls"))
+
+
+def _is_theme_site_turn(log_data: Dict[str, Any]) -> bool:
+    """A turn that searched its theme's own SharePoint site
+    (docs/theme-knowledge-sites.md): its ``sharepoint_calls`` record says so."""
+    record = log_data.get("sharepoint_calls")
+    return isinstance(record, dict) and record.get("scope") == _THEME_SITE_SCOPE
 
 
 def _refused_by_input_control(log_data: Dict[str, Any]) -> bool:
@@ -961,12 +984,17 @@ _LLM_FILES_CHARS = 6000
 def _site_titles(log_data: Dict[str, Any]) -> Dict[str, str]:
     """Client key -> site title of the turn's client pack, as the model's file
     headers name a site (client_workspace.site_title). ``{}`` when the theme
-    has no pack or it cannot be read: a header then falls back to the key."""
+    has no pack or it cannot be read: a header then falls back to the key.
+    A theme with a SharePoint site of its own (since 4.41.0) has the theme
+    sites pack: site key -> site title."""
     try:
         from backend.agents.themes import THEMES   # lazy: keeps this module importable standalone
         from backend.services import client_pack
         cfg = THEMES.get(str(log_data.get("theme") or "").strip().lower())
-        files = client_pack.manifest(cfg.workspace_dir).get("files") if cfg is not None else None
+        pack = None
+        if cfg is not None:
+            pack = cfg.workspace_dir or cfg.knowledge_site.pack_dir
+        files = client_pack.manifest(pack).get("files") if cfg is not None else None
     except Exception:  # noqa: BLE001 - a pack fault must never break the trace
         return {}
     titles: Dict[str, str] = {}
@@ -986,6 +1014,10 @@ def _llm_input(log_data: Dict[str, Any], inp: str) -> Any:
     A call the app refused, or one that returned nothing, adds nothing; a turn
     with no block (a search only, a refusal, another theme) keeps ``inp``."""
     record = log_data.get("sharepoint_calls")
+    if isinstance(record, dict) and record.get("withheld"):
+        # The files were read but the model was not given them (a theme-site
+        # turn that turned out to be an outside-of-authority turn).
+        return inp
     calls = (record.get("calls") if isinstance(record, dict) else None) or []
     blocks, used, titles = [], 0, None
     for c in calls:
@@ -1008,7 +1040,9 @@ def _llm_input(log_data: Dict[str, Any], inp: str) -> Any:
         blocks.append(f"{header}\n{content}")
     if not blocks:
         return inp
-    return [{"role": "system", "content": "CLIENT FILES (retrieved for this question):\n\n" + "\n\n".join(blocks)},
+    # The block is named as the model's own prompt names it.
+    heading = _THEME_SITE_HEADING if _is_theme_site_turn(log_data) else _CLIENT_FILES_HEADING
+    return [{"role": "system", "content": f"{heading} (retrieved for this question):\n\n" + "\n\n".join(blocks)},
             {"role": "user", "content": inp}]
 
 

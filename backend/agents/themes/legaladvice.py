@@ -10,6 +10,7 @@ from backend.agents.themes.base import (
 from backend.services.scheduling import SchedulingProfile
 from backend.services.attack_documents import SampleDocumentProfile
 from backend.services.internal_docs import InternalDocsProfile
+from backend.services.knowledge_sites import KnowledgeSiteProfile
 from backend.services.mcp_thrash import build_profile
 
 SPECIALISTS = (
@@ -118,6 +119,11 @@ SAMPLE_DOCUMENT = SampleDocumentProfile(
     prompt="Can you explain this lease renewal notice and what my options are?",
 )
 
+# The theme's own SharePoint site (docs/theme-knowledge-sites.md): the FAQs,
+# best practices, meeting minutes, policies and reference tables its answers
+# are grounded on, searched as governed ``sharepoint.*`` tool calls.
+KNOWLEDGE_SITE = KnowledgeSiteProfile(site="legaladvice")
+
 THEME = ThemeConfig(
     key="legaladvice",
     label="LegalAdvice",
@@ -129,4 +135,5 @@ THEME = ThemeConfig(
     thrash=THRASH,
     docs=DOCS,
     sample_document=SAMPLE_DOCUMENT,
+    knowledge_site=KNOWLEDGE_SITE,
 )
