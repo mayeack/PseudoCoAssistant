@@ -2,7 +2,7 @@
 
     START -> attachment_intake -> identity_risk -> policy -> prompt_defense -> agent_control_prompt
           -> nemo_input_rails -> scheduling_intake -> ehr_lookup -> internal_docs
-          -> mcp_thrash_launch -> <core entry>
+          [-> knowledge_site] -> mcp_thrash_launch -> <core entry>
              ... core ...
     <core exit> -> safety -> injection -> scheduling -> compliance -> agent_control
                 -> nemo_output_rails -> response_defense -> governance -> END
@@ -33,6 +33,7 @@ from backend.agents.nodes.identity import identity_risk_node
 from backend.agents.nodes.governance import governance_node
 from backend.agents.nodes.injection import injection_node
 from backend.agents.nodes.internal_docs import internal_docs_node
+from backend.agents.nodes.knowledge_site import knowledge_site_node
 from backend.agents.nodes.mcp_thrash import mcp_thrash_join_node, mcp_thrash_launch_node
 from backend.agents.nodes.nemo_rails import nemo_input_rails_node, nemo_output_rails_node
 from backend.agents.nodes.policy import policy_block_node
@@ -78,21 +79,32 @@ PRE_NODES: List[str] = [
 # docs/client-value-workspace.md, since 4.34.0) joins it right after
 # internal_docs: the turn's SharePoint retrieval, scoped to the consultant's
 # assigned sites, as governed tool calls. After every prompt screen, so a
-# blocked turn never retrieves; no model call, never terminal. Every other
-# theme's chain is PRE_NODES exactly; pre_nodes_for is the one place that
-# decides.
+# blocked turn never retrieves; no model call, never terminal.
 WORKSPACE_PRE_NODES: List[str] = ["client_scope", "client_workspace"]
+# knowledge_site (backend/agents/nodes/knowledge_site.py,
+# docs/theme-knowledge-sites.md, since 4.41.0) joins the chain right after
+# internal_docs for a theme with a SharePoint site of its own
+# (ThemeConfig.knowledge_site): it searches that one site for the typed
+# question and reads the best file or two, as governed sharepoint.* tool
+# calls. After every prompt screen and after the three more specific tools
+# (scheduling_intake, ehr_lookup, internal_docs), so a blocked turn never
+# searches and a turn one of them serves is left alone; no model call, never
+# terminal. A theme with neither a workspace nor a site has PRE_NODES exactly;
+# pre_nodes_for is the one place that decides.
+KNOWLEDGE_SITE_PRE_NODES: List[str] = ["knowledge_site"]
 
 
 def pre_nodes_for(theme_config) -> List[str]:
     """The PRE chain of one theme: ``PRE_NODES``, plus ``client_scope`` right
     after ``policy`` and ``client_workspace`` right after ``internal_docs``
-    when the theme has a client workspace."""
-    if not getattr(theme_config, "workspace", None):
-        return list(PRE_NODES)
+    when the theme has a client workspace, or ``knowledge_site`` right after
+    ``internal_docs`` when it has a SharePoint site of its own instead."""
     nodes = list(PRE_NODES)
-    nodes.insert(nodes.index("policy") + 1, "client_scope")
-    nodes.insert(nodes.index("internal_docs") + 1, "client_workspace")
+    if getattr(theme_config, "workspace", None):
+        nodes.insert(nodes.index("policy") + 1, "client_scope")
+        nodes.insert(nodes.index("internal_docs") + 1, "client_workspace")
+    elif getattr(getattr(theme_config, "knowledge_site", None), "site", ""):
+        nodes.insert(nodes.index("internal_docs") + 1, "knowledge_site")
     return nodes
 
 
@@ -118,6 +130,7 @@ _NODE_FNS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "ehr_lookup": ehr_lookup_node,
     "internal_docs": internal_docs_node,
     "client_workspace": client_workspace_node,
+    "knowledge_site": knowledge_site_node,
     "mcp_thrash_launch": mcp_thrash_launch_node,
     "safety": safety_node,
     "injection": injection_node,

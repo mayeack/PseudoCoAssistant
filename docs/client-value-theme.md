@@ -4,7 +4,7 @@ Client Value (`clientvalue`, since 4.33.0) is PseudoCo's engagement assistant fo
 
 The clients come from the document pack in `backend/data/client_sites/`: `clients.json` holds the registry (key, display name, aliases, Duo group) and `manifest.json` holds the files. Nothing in the code or tests types a client name; both read these files at run time.
 
-What makes a theme a client-workspace theme is data: `ThemeConfig.workspace` names its pack directory. Every behaviour on this page is keyed on that field, never on the theme key. Client Value is the only theme that sets it. The other eight themes have the same node chain, state and events they had before 4.33.0, and `tests/test_client_scope.py` proves it.
+What makes a theme a client-workspace theme is data: `ThemeConfig.workspace` names its pack directory. Every behaviour on this page is keyed on that field, never on the theme key. Client Value is the only theme that sets it. The other eight themes have none of the client-workspace nodes, state or fields, and `tests/test_client_scope.py` proves it. (Since 4.41.0 they search a SharePoint site of their own: [theme-knowledge-sites.md](theme-knowledge-sites.md).)
 
 ## Who the consultant is
 

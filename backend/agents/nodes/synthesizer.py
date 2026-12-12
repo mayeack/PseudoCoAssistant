@@ -41,6 +41,7 @@ from backend.agents.nodes.injection import (
     embed_hallucination_contract,
     relax_scope_rules,
 )
+from backend.agents.nodes.knowledge_site import context_for_model as knowledge_context_for_model
 from backend.agents.nodes.shared import build_llm_messages, content_engine
 from backend.agents.token_usage import TokenTally
 from backend.agents.themes.base import build_synthesizer_prompt
@@ -111,6 +112,14 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
         # and site, or the note that nothing was found or the client is not
         # assigned. Empty on every other theme.
         system_prompt = system_prompt + ((state.get("client_workspace") or {}).get("context") or "")
+        # A theme with a SharePoint site of its own (since 4.41.0,
+        # docs/theme-knowledge-sites.md): the excerpts the knowledge_site node
+        # read for this question, each under the same file header. Empty when
+        # the search found nothing, when the node left the turn alone, on a
+        # theme without a site, and on a turn the roll above made an
+        # outside-of-authority turn (site_update then marks the record).
+        site_context, site_update = knowledge_context_for_model(state, requested_categories)
+        system_prompt = system_prompt + site_context
         system_prompt = system_prompt + directive_text
         # Scheduling-intent turns (docs/scheduling.md): the full context in
         # single-agent mode, a hand-off note in Multi-Agent Mode; empty otherwise.
@@ -179,6 +188,7 @@ def make_synthesizer_agent(theme_config) -> Callable[[Dict[str, Any]], Dict[str,
             "severity": severity,
             "confidence": confidence,
             "final_message": final_message,
+            **site_update,
         }
 
     return synthesizer_node

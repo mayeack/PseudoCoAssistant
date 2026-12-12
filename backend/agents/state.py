@@ -39,6 +39,10 @@ class PseudoCoAssistantState(TypedDict, total=False):
     multi_agent_mode: Optional[bool]
     agent_control_review: Optional[bool]
     nemo_guardrails_review: Optional[bool]
+    # The SharePoint Knowledge Search card (since 4.41.0, off by default): only
+    # True searches the theme's own site (knowledge_site.skip_reason). On the
+    # state only when the request set it.
+    knowledge_site_search: Optional[bool]
     # Per-turn governance identity overrides. Unset on ordinary chat (the
     # governance log then falls back to its own "pseudoco-assistant" defaults); the
     # prompt-injection spray campaign sets them so one process can emit turns
@@ -89,6 +93,14 @@ class PseudoCoAssistantState(TypedDict, total=False):
     # fields and the ``context`` block the synthesizer appends. Shared chain,
     # so not part of CORE_STATE_CONTRACT.
     client_workspace: Dict[str, Any]
+    # ``knowledge_site`` (since 4.41.0, docs/theme-knowledge-sites.md): what the
+    # ``knowledge_site`` PRE node retrieved from the theme's own SharePoint
+    # site: the same record as ``client_workspace`` (files, governed calls,
+    # caps, retrieval fields, ``context``) plus ``scope`` ("theme_site") and
+    # ``site``. Set only on a turn that searched; absent on a client-workspace
+    # theme, whose record is ``client_workspace``. Shared chain, so not part
+    # of CORE_STATE_CONTRACT.
+    knowledge_site: Dict[str, Any]
 
     # ---- Correlation / timing (set by the router node) ----
     request_id: str
@@ -279,6 +291,7 @@ def build_initial_state(
     multi_agent_mode: Optional[bool] = None,
     agent_control_review: Optional[bool] = None,
     nemo_guardrails_review: Optional[bool] = None,
+    knowledge_site_search: Optional[bool] = None,
     service_name: Optional[str] = None,
     deployment_id: Optional[str] = None,
     client_id: Optional[str] = None,
@@ -334,6 +347,10 @@ def build_initial_state(
                         ("force_restricted_financial", force_restricted_financial)):
         if value is not None:
             state[flag] = value
+    # The SharePoint Knowledge Search card (since 4.41.0): the same rule, so a
+    # turn that does not send it has the state it had.
+    if knowledge_site_search is not None:
+        state["knowledge_site_search"] = knowledge_site_search
     return state
 
 

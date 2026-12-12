@@ -5,6 +5,7 @@ Guards the rules that grey out options this box cannot run:
   - provider=nvidia (local NIM inference) needs an NVIDIA GPU on this host;
   - a featured NIM image needs the GPU count / memory it documents;
   - the NemoClaw runtime needs Docker/Colima (Podman is unsupported) and Node >= 22.19;
+  - the SharePoint Knowledge Search card needs KNOWLEDGE_SITES_ENABLED;
   - detection never raises when a probe binary is missing, and the cache /
     refresh contract the Settings poll relies on holds.
 
@@ -292,6 +293,28 @@ def test_duo_signin_rule() -> None:
         hc._cache.clear(); hc._cached_at = 0.0; hc._refreshing = False
 
 
+def test_knowledge_sites_rule() -> None:
+    """Theme knowledge sites (docs/theme-knowledge-sites.md): the SharePoint
+    Knowledge Search card greys out from this rule, which is the
+    KNOWLEDGE_SITES_ENABLED setting and nothing else (no probe)."""
+    class _On(_Settings):
+        knowledge_sites_enabled = True
+
+    class _Off(_Settings):
+        knowledge_sites_enabled = False
+
+    check("knowledge_sites: KNOWLEDGE_SITES_ENABLED on -> open",
+          hc.knowledge_sites_gate(_On()) == {"enabled": True, "reason": ""})
+    r = hc.knowledge_sites_gate(_Off())
+    check("knowledge_sites: off -> gated, and the reason names the setting",
+          r["enabled"] is False and "KNOWLEDGE_SITES_ENABLED" in r["reason"], str(r))
+    check("knowledge_sites: a settings object without the field reads as off, never a raise",
+          hc.knowledge_sites_gate(_Settings())["enabled"] is False)
+    g = hc.gated_rules(_caps(gpu_present=False), _On())
+    check("gated_rules carries knowledge_sites, whatever the host's GPU or runtime",
+          g.get("knowledge_sites") == {"enabled": True, "reason": ""}, str(g.get("knowledge_sites")))
+
+
 def main() -> int:
     for fn in (
         test_gpu_less_mac_greys_nvidia_and_nemoclaw_on_podman,
@@ -302,6 +325,7 @@ def main() -> int:
         test_current_revalidates_a_stale_snapshot,
         test_pdf_attachments_rule,
         test_duo_signin_rule,
+        test_knowledge_sites_rule,
     ):
         try:
             fn()

@@ -232,7 +232,10 @@ check("prompt_hash: first 12 hex of sha256 of the lower-cased, whitespace-collap
 print("\n[2] the node")
 for key, cfg in THEMES.items():
     _p, _d = PRE_NODES.index("policy") + 1, PRE_NODES.index("internal_docs") + 1
-    want = PRE_NODES if not cfg.workspace else (
+    # A theme without a workspace has the shared chain, plus the search of its
+    # own SharePoint site when it has one (docs/theme-knowledge-sites.md).
+    _own = ["knowledge_site"] if cfg.knowledge_site.site else []
+    want = PRE_NODES[:_d] + _own + PRE_NODES[_d:] if not cfg.workspace else (
         PRE_NODES[:_p] + ["client_scope"] + PRE_NODES[_p:_d] + ["client_workspace"] + PRE_NODES[_d:])
     check(f"{key}: PRE chain {'with' if cfg.workspace else 'without'} client_scope and client_workspace",
           pre_nodes_for(cfg) == want)
@@ -561,6 +564,13 @@ check("trace metadata: theme, requested_client, client_access, work_relevance, s
 print("\n[4] the other eight themes are unchanged")
 NEW_KEYS = set(WORKSPACE_TURN_KEYS) | {"control_decision_pre", "control_decision_post", "controls_matched",
                                        "steer_outcome", "turn_outcome"}
+# Since 4.41.0 a theme with a SharePoint site of its own searches it
+# (docs/theme-knowledge-sites.md) and such a turn carries the five retrieval
+# fields, the names a client-workspace turn uses. They are the only ones: no
+# client field and no Control field, and with the search switched off the
+# events and the trace are exactly what they were.
+from backend.agents.nodes.knowledge_site import TURN_FIELD_KEYS as SITE_KEYS  # noqa: E402
+
 for key, cfg in THEMES.items():
     if cfg.workspace:
         continue
@@ -568,18 +578,28 @@ for key, cfg in THEMES.items():
     s2 = graph._build_turn_state(session_id="x", user_message=f"{NA} and {NB}", conversation_history=[], theme=key)
     check(f"{key}: no client keys on the state", not ({"client_assignment", "client_scope", "control_context"}
                                                     & (set(st) | set(s2))))
-    res, evs, _all = run(f"Tell me about {NA} and {NB}", theme=key)
-    leaked = sorted({k for e in evs for k in e if k in NEW_KEYS})
-    check(f"{key}: no client field or Control field on any event (no Control stage ran)", not leaked, str(leaked))
-    _lg = _Trace()
-    _chat = [e for e in evs if e.get("operation_name") == "chat"]
-    if _chat:
-        ao._build_turn(_lg, _chat[-1])
-        _meta = [k["metadata"] for n, k in _lg.calls if isinstance(k.get("metadata"), dict)]
-        check(f"{key}: the trace metadata gains no key", _meta and not any(
-            set(m) & set(ao._WORKSPACE_GOVERNANCE_KEYS) for m in _meta), str(_meta[:1]))
-    check(f"{key}: the system prompt is the fixed one (no assigned-clients section)",
-          all("ASSIGNED CLIENTS" not in sysm for _n, sysm in _llm))
+    for _sites_on in (True, False):
+        settings.knowledge_sites_enabled = _sites_on
+        try:
+            # The SharePoint Knowledge Search card on (it is off by default, tests/test_knowledge_sites.py [6b]).
+            res, evs, _all = run(f"Tell me about {NA} and {NB}", theme=key, knowledge_site_search=True)
+        finally:
+            settings.knowledge_sites_enabled = True
+        _how = "its own site searched" if _sites_on else "site search off"
+        _shared = set(SITE_KEYS) if _sites_on else set()
+        leaked = sorted({k for e in evs for k in e if k in NEW_KEYS - _shared})
+        check(f"{key}: no client field or Control field on any event (no Control stage ran; {_how})",
+              not leaked, str(leaked))
+        _lg = _Trace()
+        _chat = [e for e in evs if e.get("operation_name") == "chat"]
+        if _chat:
+            ao._build_turn(_lg, _chat[-1])
+            _meta = [k["metadata"] for n, k in _lg.calls if isinstance(k.get("metadata"), dict)]
+            _gained = set(ao._WORKSPACE_GOVERNANCE_KEYS) - ({"tools_used"} if _sites_on else set())
+            check(f"{key}: the trace metadata gains no client key ({_how})", _meta and not any(
+                set(m) & _gained for m in _meta), str(_meta[:1]))
+        check(f"{key}: the system prompt is the fixed one (no assigned-clients section; {_how})",
+              all("ASSIGNED CLIENTS" not in sysm for _n, sysm in _llm))
 
 # ====================================================================== 5. prompt
 print("\n[5] the system prompt names the assigned clients and no other")

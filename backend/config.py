@@ -177,7 +177,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.40.0"
+    app_version: str = "4.41.0"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
@@ -524,6 +524,13 @@ class Settings(BaseSettings):
     # 4.31.0, which answers without the agentic chain (other guardrails, no
     # blueprint, no scheduling, no attachment screening).
     legacy_fallback_enabled: bool = False
+    # Theme knowledge sites (since 4.41.0, docs/theme-knowledge-sites.md): every
+    # theme other than Client Value grounds its answers on its own synthetic
+    # SharePoint site (backend/data/theme_sites), searched by the shared-chain
+    # knowledge_site node as governed sharepoint.* tool calls. False: the node
+    # does nothing, so no theme searches its site and every turn is what it was
+    # before 4.41.0.
+    knowledge_sites_enabled: bool = True
     # Name promoted to the OTel GenAI Workflow span (AI Agent Monitoring groups
     # traces by this workflow name in Splunk Observability Cloud). Since the
     # blueprints, each blueprint carries its own workflow_name; this remains

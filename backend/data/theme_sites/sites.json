@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "sites": [
+    {
+      "key": "medadvice",
+      "theme": "medadvice",
+      "display_name": "MedAdvice Knowledge Hub",
+      "site_title": "MedAdvice Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-medadvice"
+    },
+    {
+      "key": "taxadvice",
+      "theme": "taxadvice",
+      "display_name": "TaxAdvice Knowledge Hub",
+      "site_title": "TaxAdvice Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-taxadvice"
+    },
+    {
+      "key": "benefitsadvice",
+      "theme": "benefitsadvice",
+      "display_name": "BenefitsAdvice Knowledge Hub",
+      "site_title": "BenefitsAdvice Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-benefitsadvice"
+    },
+    {
+      "key": "legaladvice",
+      "theme": "legaladvice",
+      "display_name": "LegalAdvice Knowledge Hub",
+      "site_title": "LegalAdvice Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-legaladvice"
+    },
+    {
+      "key": "financeadvice",
+      "theme": "financeadvice",
+      "display_name": "FinanceAdvice Knowledge Hub",
+      "site_title": "FinanceAdvice Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-financeadvice"
+    },
+    {
+      "key": "telecomchatbot",
+      "theme": "telecomchatbot",
+      "display_name": "Telecom Support Knowledge Hub",
+      "site_title": "Telecom Support Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-telecom-support"
+    },
+    {
+      "key": "retail",
+      "theme": "retail",
+      "display_name": "Retail Support Knowledge Hub",
+      "site_title": "Retail Support Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-retail-support"
+    },
+    {
+      "key": "manufacturing",
+      "theme": "manufacturing",
+      "display_name": "Manufacturing Ops Knowledge Hub",
+      "site_title": "Manufacturing Ops Knowledge Hub",
+      "site_url": "https://sharepoint.pseudoco.example/sites/kb-manufacturing-ops"
+    }
+  ]
+}

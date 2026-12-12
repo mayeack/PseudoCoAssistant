@@ -38,6 +38,25 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   Agent Observability export. Do instead: `export LOG_TO_FILE=false LOG_TO_DATABASE=false`
   (env beats `.env`) and run through `tests/run_all.sh` (sets `SPLUNK_AO_LOGGING_DISABLED=1`);
   a suite that emits blocked turns sets that default itself, like `test_guardrail_nodes.py`.
+- **[2026-12-11] On the Mac, run suites one by one against a scratch database, never `run_all.sh`.**
+  Do instead: per suite, `OTEL_ENABLED=false PREWARM_LLM=false SPLUNK_AO_LOGGING_DISABLED=1
+  LOG_TO_FILE=false LOG_TO_DATABASE=false DATABASE_URL=sqlite:////<scratch>/scratch.db` with the
+  Duo, CII and Agent Observability keys blanked, each suite's output to its own log. Then grep
+  every log for `FAIL`: a suite with no `sys.exit` exits 0 with failed checks. Count the live
+  tables before and after (`sqlite3 "file:medadvice.db?mode=ro"`); they must not move. The tool
+  shell is zsh, which passes a suite list held in `$VAR` as ONE argument (the run then "passes"
+  one suite): build and loop over the list inside `bash -c '...'`, and check the suite count.
+- **[2026-12-11] A suite that boots the app (TestClient) starts PatchBot's HEC forwarder from `.env`.**
+  Eight suites do (`test_api`, `test_chat_completions`, `test_demo_controls`, `test_duo_signin`,
+  `test_identity_gate`, `test_identity_sessions`, `test_nvidia_blueprint`, `test_theme_visibility`).
+  PatchBot's startup scan then appends an `mcp_server_scanned` line to the live `logs/patchbot.jsonl`
+  and sends it to the real `patchbot` index (one did on 2026-12-11). Do instead: also export
+  `PATCHBOT_HEC_URL= PATCHBOT_HEC_TOKEN=` for every test run; `LOG_TO_FILE=false` does not cover
+  PatchBot's own file.
+- **[2026-12-11] Bumping `chat.js?v=N` breaks three suites that pin the number.**
+  `test_api.py`, `test_duo_signin.py` and `test_identity_gate.py` each assert
+  `/static/js/chat.js?v=N` in the page. Do instead: `grep -rn "chat.js?v=" tests/` and move every
+  pin in the same change as the bump.
 - **`test_api.py` writes to the LIVE `./medadvice.db`.** Its settings PUTs persist
   to the same AppSettings row the launchd app reads; it now snapshots and restores
   `logs_directory` + emit-model. Any new check that mutates persisted settings
@@ -154,6 +173,23 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   stream per theme (MedAdvice, TelecomChatbot, …; PseudoCo Assistant is the fallback). API (`X-SF-Token`, needs an API token with AO access — not the ingest token):
   `/ao/api/projects?project_name=…&type=gen_ai`, `/ao/api/v2/projects/<id>/log_streams`,
   `/ao/api/v2/projects/<id>/traces/search`.
+- **[2026-12-11] The docs describe features this org may not have switched on.** The decision
+  model list was empty in the morning and held `jev-1.13.0` once its integration was shared.
+  Do instead: before planning on an Agent Observability feature, read `GET /ao/api/openapi.json`
+  (are its endpoints there?) and the feature's own list endpoint with the Settings Agent Control
+  token; read-only GETs only, and never print the token.
+- **[2026-12-11] A Control cannot call a decision evaluator** (`/scorers/invoke` refuses it).
+  Do instead: have the app ask through the Test API (`POST /ao/api/scorers/decision/validate`,
+  poll `/generated-scorers/task-results/{id}`; stores nothing, about 0.5 s) and pass the answer
+  to the Controls as a fact (`backend/services/decision_gate.py`).
+- **[2026-12-11] A stream's decision evaluators are hidden from a client that does not say it reads
+  them, and the settings PATCH replaces the whole list.** A read of `metric_settings` (or
+  `POST /scorers/list`) without `X-Galileo-Scorer-Capabilities: decision` leaves them out; writing
+  that read back takes them off the stream (it dropped a UI-enabled one on 2026-12-11).
+  Do instead: send that header on every `/ao/api` call (`scripts/clientvalue/cvsetup/ao.py` does),
+  write back every entry you do not own exactly as read, send `expected_settings_revision` from the
+  read's `settings_revision` (a stale one is a 409), and read the settings back after the write.
+  To see which evaluators really score, read trace metrics: they are keyed by evaluator id.
 - Legacy: `scripts/demo/galileo_*.py`, `tests/test_galileo_experiment.py` and the
   `galileo==2.3.0` pin still target the standalone Galileo console with
   `GALILEO_API_KEY`/`GALILEO_PROJECT` (export them for a run; not in .env anymore).
@@ -444,6 +480,53 @@ Curated, high-value runbook. Read before work; keep only recurring guidance.
   theme)`; never put `denial_messages()` straight into a banner, never branch on the theme key.
 - **[2026-12-03] The venv has no `markdown` module; the system `python3` does (markdown 3.9).** Render a
   doc's `.html` twin with it and the `<style>` block of an existing twin. No pip install.
+
+## Theme knowledge sites (4.41.0, docs/theme-knowledge-sites.md)
+- **[2026-12-11] One tool per turn: a question that makes no site call was claimed by another rule.**
+  A bare "FAQ", "handbook", "playbook", "memo" or "SOP" (also inside a file id such as `...-faq`)
+  is an internal-docs ask; with `client_id`, "move", "change", "cancel" and "scheduled" start a
+  booking; "child", "baby" or "kid" without an age triggers the clarifier on every theme that is
+  not conversational. Do instead: build the state with `graph._build_turn_state`, run
+  `scheduling_intake_node`, `ehr_lookup_node`, `internal_docs_node`, then read
+  `knowledge_site.skip_reason`; reword the test question, never widen the rules.
+- **[2026-12-11] A skipped turn must be the pre-4.41.0 turn, byte for byte.** Do instead: for any
+  new skip reason or prompt change, assert the prompt and the chat event's key set against the same
+  turn with `settings.knowledge_sites_enabled = False`.
+- **[2026-12-11] The five retrieval fields and `sharepoint_calls` are shared with Client Value; the
+  client and Control fields are not.** A test that says "other themes are unchanged" keeps its
+  original assertions with the switch off and asserts the narrower rule with it on (own site only,
+  no client field, `scope: "theme_site"`).
+- **[2026-12-11] A site file must not hold what a Synthetic Content detector looks for** (a decimal
+  percentage, a credit or refund given, a prescription, a toxic word), or a model that quotes the
+  file makes a declined directive read as delivered. Do instead: after any content change run
+  `scripts/themesites/build_theme_sites.py`, then `--lint`, `--ask` and `--check`; use
+  `--site <key> --probe "<question>"` to see the query and the scores.
+- **[2026-12-11] A block appended to the answering agent's prompt lands under the team paragraph.**
+  `build_synthesizer_prompt` ends every theme's prompt with "findings are appended below under
+  'SPECIALIST FINDINGS'", in single-agent mode too, where none follow. mistral-nemo:12b took the
+  KNOWLEDGE FILES block for those findings on 4 of 21 Retail turns and wrote a "**Specialist
+  Findings:**" list or `**reply**: "…"` in place of JSON, which a conversational theme delivers as
+  written. Do instead: end a block appended to that prompt with a one-line format reminder
+  (`ks.CONTEXT_CLOSING`), and measure before and after any wording change with
+  `tests/manual/probe_knowledge_sites.py format N <theme>` (`--closing ''` gives the base rate). A
+  unit test cannot see this: only the live model shows it.
+- **[2026-12-11] `graph.run_turn` answers the conversation, not `user_message`.** A direct call
+  with `conversation_history=[]` gives the model no prompt: 1 input token, an unrelated answer, and
+  every "does the model use the files" probe reads as a failure. Do instead: pass
+  `conversation_history=[{"role": "user", "content": message}]`, as the chat router does, in every
+  test and probe that calls `run_turn` or `_build_turn_state`.
+- **[2026-12-11] Live check without touching the live app: a second instance on loopback.** Do
+  instead: start it as `run.sh` does (`opentelemetry-instrument python -m backend.main` with the
+  `SPLUNK_AO_*` / `OTEL_*` lines of `.env` exported) plus `HOST=127.0.0.1 PORT=8012
+  DATABASE_URL=sqlite:///<scratch>.db LOG_TO_FILE=false DUO_ENABLED=false PREWARM_LLM=false
+  PATCHBOT_ENABLED=false`; a new database has no HEC destination, so nothing reaches Splunk HEC. Read
+  the turn's events from the instance's console log (the database has no `sharepoint_calls` column),
+  and the trace from `/ao/api` (`scripts/demo/evaluators/aoapi.py`): span metadata is flat in
+  `user_metadata`, span names are `execute_tool <tool>` and `retrieval <tool>`, and a trace's spans
+  are the ones whose `trace_id` is the trace record's `id`.
+- **[2026-12-11] A long new test file is written in sections.** One oversized write is lost whole
+  when the output is cut. Do instead: write the header and helpers, then `cat >> file <<'EOF'`
+  one section (about 150 lines) at a time and run the suite after each.
 
 ## NVIDIA stack (provider=nvidia, NeMo/NemoClaw toggles, blueprints) — 2026-09
 - **A local NIM on the A10G needs three knobs** (`/etc/pseudoco-assistant-nim.env`, all
