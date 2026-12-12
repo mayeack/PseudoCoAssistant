@@ -682,12 +682,14 @@ class Settings(BaseSettings):
     # 4.27.0, so a box whose firewall asset holds the PatchBot token keeps working.
     perimeter_automation_token: str = ""
     # What a Change Board approval does to a normal change that Splunk SOAR opened:
-    #   True (default) — the approval itself runs the change's production patches.
-    #   False — the approval is only recorded. Splunk SOAR's "apply change" action
-    #       (POST /api/patchbot/automation/changes/{change_id}/apply) then tells
-    #       PatchBot to run them, so the hand-off goes Change Board -> Splunk
-    #       Enterprise Security / SOAR -> PatchBot and the two can be separate apps.
-    patchbot_apply_on_approval: bool = True
+    #   False (default since 4.40.1) — the approval is only recorded. Splunk SOAR's
+    #       "apply change" action (POST /api/patchbot/automation/changes/{change_id}/apply)
+    #       then tells PatchBot to run the production patches, so the hand-off goes
+    #       Change Board -> Splunk Enterprise Security / SOAR -> PatchBot and the two
+    #       can be separate apps.
+    #   True — the approval itself runs the change's production patches
+    #       (PATCHBOT_APPLY_ON_APPROVAL=true in .env).
+    patchbot_apply_on_approval: bool = False
 
     # --- AI Trust Console (docs/trust-console.md): the facilitator's page at
     # /trust-console-ui for the synthetic Duo sign-in scenarios, the lab
