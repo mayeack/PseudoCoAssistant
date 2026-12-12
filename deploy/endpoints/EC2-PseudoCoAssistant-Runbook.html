@@ -807,7 +807,7 @@ systemctl --no-pager status pseudoco-assistant-collector pseudoco-assistant-app 
 or the app's first spans are dropped. The unit dependencies handle this.</p>
 <hr />
 <h2 id="7-verification">7. Verification</h2>
-<pre><code class="language-bash">curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/health        # 200
+<pre><code class="language-bash">venv/bin/python -m backend.public_address health                         # &quot;health 200 ...&quot;, http or https (SSL_CERTFILE)
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:11434/api/tags     # 200
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8888/metrics       # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://medadvice.yeackbot.com/health  # 200

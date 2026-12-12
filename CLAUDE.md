@@ -243,7 +243,11 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
   `run.sh` serve HTTPS on `PORT`. A cert file that does not load leaves plain
   http and closes the `duo_signin` gate with the reason; an unfilled
   placeholder still counts as published (SEC-19). The Show `.env` block is in
-  `docs/identity.md`.
+  `docs/identity.md`. Since 4.43.0 the box's own tools (EC2 bootstrap, NemoClaw, OpenClaw,
+  Cloudflare tunnels, `lab5-setup`) follow the scheme through
+  `python -m backend.public_address`: loopback calls skip the certificate,
+  the guard is called at the verified public origin, and tunnels verify by
+  `originServerName`, never `noTLSVerify`.
 - Store and Duo calls run off the event loop; the middleware is pure ASGI (it
   sits on the SSE path).
 - **No identity secret in any log, at any level.** `backend/logging/redaction.py`

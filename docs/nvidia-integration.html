@@ -157,7 +157,9 @@ as <code>guardrail_ids=["nemoclaw_guardrails"]</code> with <code>NemoClaw: …</
 NemoClaw's sandbox image with the <code>pseudoco-assistant-toolguard</code> plugin baked in
 (<code>nemoclaw/Dockerfile</code>), onboards the sandbox non-interactively, writes the
 guard URL + access key inside it, applies the <code>pseudoco-assistant-guard</code> network preset (the
-sandbox reaches the host at its private IP, trusted via <code>--trusted-private-host</code>;
+sandbox reaches the host at its private IP, trusted via <code>--trusted-private-host</code>,
+or, when the app serves HTTPS (<code>SSL_CERTFILE</code>), at its public name, so OpenShell
+verifies the certificate;
 NemoClaw's validator refuses loopback — inside the sandbox <code>127.0.0.1</code> is the
 sandbox — its managed aliases and <code>allowed_ips</code> for user presets), enables
 OpenShell's OCSF JSON audit log and runs <code>scripts/nemoclaw/ocsf_forwarder.py</code>,

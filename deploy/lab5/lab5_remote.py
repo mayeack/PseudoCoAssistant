@@ -5,7 +5,9 @@ Secrets reach a box only as file content (SFTP, or ``cat`` reading stdin
 under ``sudo``), never in a remote command line: every ``run`` takes an argv
 list, and the tests assert no secret is ever in one. The app API is reached
 at 127.0.0.1:<app_port> through a ``direct-tcpip`` channel, so the box's
-ACCESS_KEY travels inside SSH, not over the Show box's plain-http port.
+ACCESS_KEY travels inside SSH, not over the Show box's public port. A box whose
+app serves HTTPS (SSL_CERTFILE, 4.42.0+) gets TLS inside that channel too,
+verified against the name its certificate carries (``tls_exchange``).
 
 paramiko is imported lazily (deploy/lab5/requirements.txt), so the app's test
 suite can load this module with the app's venv.
@@ -93,6 +95,76 @@ def parse_http_response(data: bytes) -> HttpResult:
     elif "content-length" in headers:
         body = rest[: int(headers["content-length"])]
     return HttpResult(status=status, headers=headers, body=body)
+
+
+def _tls_context(cafile: Optional[str] = None):
+    import ssl
+
+    if cafile:
+        return ssl.create_default_context(cafile=cafile)
+    try:
+        import certifi  # noqa: WPS433 - optional, as for the Cloudflare API
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def tls_exchange(chan: Any, request: bytes, server_name: str, cafile: Optional[str] = None) -> bytes:
+    """One HTTPS request over an already-open byte stream (an SSH
+    ``direct-tcpip`` channel, or a socket in the tests): TLS through memory
+    BIOs, the certificate verified as ``server_name`` (the box's own name, not
+    127.0.0.1). Returns the raw HTTP response. Raises :class:`Lab5Error`."""
+    import ssl
+
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = _tls_context(cafile).wrap_bio(incoming, outgoing, server_hostname=server_name)
+
+    def flush() -> None:
+        data = outgoing.read()
+        if data:
+            chan.sendall(data)
+
+    def pump() -> bool:
+        data = chan.recv(65536)
+        if not data:
+            incoming.write_eof()
+            return False
+        incoming.write(data)
+        return True
+
+    try:
+        while True:
+            try:
+                tls.do_handshake()
+                break
+            except ssl.SSLWantReadError:
+                flush()
+                if not pump():
+                    raise Lab5Error("the app closed the connection during the TLS handshake")
+        flush()
+        tls.write(request)
+        flush()
+        chunks: List[bytes] = []
+        while True:
+            try:
+                data = tls.read(65536)
+            except ssl.SSLWantReadError:
+                flush()
+                if pump():
+                    continue
+                break
+            except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
+                break                      # Connection: close (with or without close_notify)
+            if not data:
+                break
+            chunks.append(data)
+        return b"".join(chunks)
+    except ssl.SSLCertVerificationError as exc:
+        raise Lab5Error(f"the box's certificate is not valid for {server_name} ({exc.verify_message}): "
+                        "set SSL_SERVER_NAME in its .env to the name the certificate carries")
+    except ssl.SSLError as exc:
+        raise Lab5Error(f"TLS to the box's app failed ({exc.reason or type(exc).__name__}): "
+                        "is SSL_CERTFILE loading? (`journalctl -u` the app unit says)")
 
 
 # --------------------------------------------------------------------------- host keys
@@ -256,7 +328,9 @@ class ParamikoBox:
 
     # the app's API through SSH ---------------------------------------------
     def http(self, method: str, path: str, headers: Optional[Dict[str, str]] = None,
-             body: Optional[bytes] = None, port: int = 8001, timeout: float = 20.0) -> HttpResult:
+             body: Optional[bytes] = None, port: int = 8001, timeout: float = 20.0,
+             tls_name: str = "") -> HttpResult:
+        """``tls_name``: the app serves HTTPS; verify its certificate as this name."""
         try:
             chan = self._client.get_transport().open_channel(
                 "direct-tcpip", ("127.0.0.1", port), ("127.0.0.1", 0), timeout=timeout)
@@ -265,7 +339,10 @@ class ParamikoBox:
                             "the app is down, or the box's sshd forbids TCP forwarding")
         try:
             chan.settimeout(timeout)
-            chan.sendall(build_http_request(method, path, port, headers, body))
+            request = build_http_request(method, path, port, headers, body)
+            if tls_name:
+                return parse_http_response(tls_exchange(chan, request, tls_name))
+            chan.sendall(request)
             chunks = []
             while True:
                 data = chan.recv(65536)
@@ -320,8 +397,11 @@ class AppClient:
     ACCESS_KEY (read from its .env over SSH), plus its SETTINGS_ACCESS_CODE on
     the routes that need it (4.28.0+), when the box has one."""
 
-    def __init__(self, box, access_key: str, port: int, settings_code: str = "") -> None:
+    def __init__(self, box, access_key: str, port: int, settings_code: str = "",
+                 tls_name: str = "") -> None:
         self.box, self.port = box, port
+        # Set when the box's app serves HTTPS: the name its certificate is verified as.
+        self.tls_name = tls_name or ""
         self._headers = {"X-Access-Key": access_key} if access_key else {}
         self._settings_code = settings_code or ""
 
@@ -333,7 +413,8 @@ class AppClient:
             headers[SETTINGS_CODE_HEADER] = self._settings_code
         if body is not None:
             headers["Content-Type"] = "application/json"
-        res = self.box.http(method, path, headers=headers, body=body, port=self.port)
+        res = self.box.http(method, path, headers=headers, body=body, port=self.port,
+                            **({"tls_name": self.tls_name} if self.tls_name else {}))
         if res.status == 401:
             raise AppHttpError(f"{method} {path}: 401, the box rejected its own ACCESS_KEY", 401)
         if res.status == 403 and needs_settings_code(path):

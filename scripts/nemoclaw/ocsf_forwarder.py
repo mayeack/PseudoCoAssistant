@@ -12,7 +12,13 @@ attribution the policy layer and the after_tool_call hook produce.
 
 Usage (run-nemoclaw.sh starts it):
     scripts/nemoclaw/ocsf_forwarder.py --sandbox pseudoco-assistant-nemoclaw \
-        --guard http://127.0.0.1:8001 [--interval 5] [--state ~/.demobot-nemoclaw]
+        [--guard auto] [--interval 5] [--state ~/.demobot-nemoclaw]
+
+--guard auto (the default) is the app on loopback in the scheme it serves:
+http://127.0.0.1:8001, or https:// when SSL_CERTFILE is set
+(backend/public_address.py; run from the checkout, so .env is read). Over
+https on loopback the certificate is not checked: it names the public host,
+not 127.0.0.1, and the peer is this host. Any other https URL is verified.
 
 Offsets persist per log file so a restart never re-sends. Everything is
 best-effort: an unreadable sandbox or a down PseudoCo Assistant is retried next tick.
@@ -56,6 +62,34 @@ def is_denied(rec: Dict) -> bool:
     return "denied" in action or "blocked" in disposition or "deny" in action
 
 
+def resolve_guard(value: str) -> str:
+    """``auto``: the app on loopback in the scheme it serves (needs the app's venv)."""
+    if value != "auto":
+        return value
+    repo = str(Path(__file__).resolve().parents[2])
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
+    from backend.public_address import local_url  # noqa: WPS433 - the checkout's own helper
+    return local_url()
+
+
+def ssl_context(url: str):
+    """Unverified TLS on https loopback (the certificate names the public host),
+    the default verified context for any other https URL, None for http."""
+    import ssl
+    from urllib.parse import urlsplit
+
+    if not url.lower().startswith("https://"):
+        return None
+    host = (urlsplit(url).hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1") or host.startswith("127."):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    return ssl.create_default_context()
+
+
 def post_events(guard: str, access_key: str, records: List[Dict], session_id: str) -> bool:
     import urllib.request
 
@@ -65,7 +99,7 @@ def post_events(guard: str, access_key: str, records: List[Dict], session_id: st
     if access_key:
         req.add_header("Authorization", "Basic " + base64.b64encode(f"x:{access_key}".encode()).decode())
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10, context=ssl_context(guard)) as resp:
             return resp.status == 200
     except Exception as exc:  # noqa: BLE001
         print(f"forwarder: POST failed: {exc}", file=sys.stderr)
@@ -75,12 +109,13 @@ def post_events(guard: str, access_key: str, records: List[Dict], session_id: st
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sandbox", required=True)
-    ap.add_argument("--guard", default="http://127.0.0.1:8001")
+    ap.add_argument("--guard", default="auto", help="the app's URL, or auto (see above)")
     ap.add_argument("--access-key", default=os.environ.get("ACCESS_KEY", ""))
     ap.add_argument("--interval", type=float, default=5.0)
     ap.add_argument("--state", default=os.path.expanduser("~/.demobot-nemoclaw"))
     ap.add_argument("--once", action="store_true", help="one poll, then exit (tests / cron)")
     args = ap.parse_args()
+    args.guard = resolve_guard(args.guard)
 
     state_dir = Path(args.state)
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

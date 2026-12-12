@@ -392,6 +392,16 @@ for k, v in applied:
 PY
 rm -f "$OVERRIDES"; trap - EXIT
 
+# The tunnel's origin follows the scheme the app will serve, now that .env is
+# final: http://localhost:8001, or https://localhost:8001 with
+# originServerName = the certificate's own name when SSL_CERTFILE is set, so
+# cloudflared verifies it (backend/public_address.py).
+log "tunnel origin"
+(cd "$REPO" && ./venv/bin/python -m backend.public_address tunnel-config "$HOME/.cloudflared/config.yml") \
+  || die "could not match the tunnel origin to the app's scheme (see the line above)"
+cloudflared tunnel --config "$HOME/.cloudflared/config.yml" ingress validate >/dev/null \
+  || die "the tunnel config no longer validates: cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate"
+
 # --- 9. models: pull every model .env references, build the poisoned one ---
 # The model set is DERIVED FROM .env (OLLAMA_MODEL, OLLAMA_MODEL_INTERNAL, and
 # any other OLLAMA_MODEL_* key) rather than hard-coded, so adding an internal
@@ -632,7 +642,7 @@ User=$SVC_USER
 WorkingDirectory=$REPO
 EnvironmentFile=/etc/pseudoco-assistant-nemoclaw.env
 Environment=PATH=$HOME/.nemoclaw/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=$REPO/venv/bin/python $REPO/scripts/nemoclaw/ocsf_forwarder.py --sandbox pseudoco-assistant-nemoclaw --guard http://127.0.0.1:8001 --state $HOME/.demobot-nemoclaw
+ExecStart=$REPO/venv/bin/python $REPO/scripts/nemoclaw/ocsf_forwarder.py --sandbox pseudoco-assistant-nemoclaw --guard auto --state $HOME/.demobot-nemoclaw
 Restart=always
 RestartSec=10
 
@@ -736,11 +746,9 @@ if [ "$WITH_NEMOCLAW" = true ]; then
   # EnvironmentFile, so onboarding died before installing anything. Wait for
   # /health, then run it exactly as the unit does: with /etc/pseudoco-assistant-nemoclaw.env
   # exported, as the service user with the docker group active.
-  for _ in $(seq 1 60); do
-    curl -sf -o /dev/null http://localhost:8001/health && break
-    sleep 5
-  done
-  curl -sf -o /dev/null http://localhost:8001/health || warn "app not answering on :8001 yet — NemoClaw onboarding will likely fail"
+  # Loopback, in the scheme the app serves (backend/public_address.py).
+  (cd "$REPO" && ./venv/bin/python -m backend.public_address health --wait 300 --timeout 5) \
+    || warn "app not answering on loopback yet — NemoClaw onboarding will likely fail"
   set -a; # shellcheck disable=SC1091
   . <(sudo cat /etc/pseudoco-assistant-nemoclaw.env); set +a
   sg docker -c "cd '$REPO' && ./run-nemoclaw.sh --no-forwarder" \
@@ -754,7 +762,10 @@ log "verify"
 rc=0
 check() { c=$(curl -s -o /dev/null -w '%{http_code}' "$2" 2>/dev/null || echo 000)
           printf '  %-34s %s\n' "$1" "$c"; [ "$c" = "200" ] || rc=1; }
-check "app      /health"        http://localhost:8001/health
+APP_URL=$(cd "$REPO" && ./venv/bin/python -m backend.public_address local-url)
+# -k: on loopback the certificate (SSL_CERTFILE) names the public host, not 127.0.0.1.
+c=$(curl -sk -o /dev/null -w '%{http_code}' "$APP_URL/health" 2>/dev/null || echo 000)
+printf '  %-34s %s\n' "app      $APP_URL" "$c"; [ "$c" = "200" ] || rc=1
 check "ollama   /api/tags"      http://localhost:11434/api/tags
 check "otelcol  :8888/metrics"  http://localhost:8888/metrics
 if [ "$WITH_NIM" = true ]; then

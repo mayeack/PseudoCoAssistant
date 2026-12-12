@@ -7,7 +7,11 @@
 #
 #   --hostname H   public hostname to serve   (default: pseudocoassistant.com)
 #   --tunnel   T   named tunnel to re-point   (default: medadvice)
-#   --service  U   local origin               (default: http://localhost:8001)
+#   --service  U   local origin               (default: the app's own, in the scheme it
+#                                              serves: http://localhost:8001, or https://
+#                                              with originServerName when SSL_CERTFILE is set)
+#   --origin-server-name N  name to verify an https origin's certificate as
+#                                             (default: python -m backend.public_address tls-name)
 #   --origincert P origin cert for the TARGET zone (default: ~/.cloudflared/cert.pem)
 #   --skip-dns     the DNS record already exists (e.g. made in the dashboard)
 #
@@ -33,7 +37,9 @@ set -euo pipefail
 
 HOSTNAME_="pseudocoassistant.com"
 TUNNEL="medadvice"
-SERVICE="http://localhost:8001"
+SERVICE=""            # empty: the app's own origin, in the scheme it serves (below)
+ORIGIN_SERVER_NAME=""
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 MODE=""
 SKIP_DNS=0
 
@@ -58,6 +64,7 @@ while [ $# -gt 0 ]; do
     --hostname) HOSTNAME_="${2:?--hostname needs a value}"; shift ;;
     --tunnel)   TUNNEL="${2:?--tunnel needs a value}"; shift ;;
     --service)  SERVICE="${2:?--service needs a value}"; shift ;;
+    --origin-server-name) ORIGIN_SERVER_NAME="${2:?--origin-server-name needs a value}"; shift ;;
     --origincert) ORIGINCERT="${2:?--origincert needs a value}"; shift ;;
     --skip-dns) SKIP_DNS=1 ;;
     -h|--help)  sed -n '2,20p' "$0"; exit 0 ;;
@@ -66,6 +73,22 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$MODE" ] || die "pick one of --check, --apply, --rollback (try --help)"
+
+# The origin follows the scheme the app serves (backend/public_address.py): over
+# https cloudflared verifies the app's certificate as its own name
+# (originServerName), never as localhost and never with noTLSVerify.
+PA=("$REPO/venv/bin/python" -m backend.public_address)
+if [ -z "$SERVICE" ]; then
+  if [ -x "$REPO/venv/bin/python" ] && LOCAL=$(cd "$REPO" && "${PA[@]}" local-url); then
+    SERVICE="${LOCAL%%://*}://localhost:${LOCAL##*:}"
+  else
+    SERVICE="http://localhost:8001"
+  fi
+fi
+if [ "${SERVICE%%://*}" = https ] && [ -z "$ORIGIN_SERVER_NAME" ]; then
+  ORIGIN_SERVER_NAME=$(cd "$REPO" && "${PA[@]}" tls-name) \
+    || die "the origin is https but its certificate's name is unknown: pass --origin-server-name or set SSL_SERVER_NAME in .env"
+fi
 
 # The launchd label is pre-rename and stays that way: it is the address of a
 # service already registered with launchd. See CLAUDE.md, medadvice* exclusions.
@@ -174,7 +197,8 @@ preflight() {
 
   # An ingress rule pointing at a dead origin yields a 502 through the tunnel,
   # which reads exactly like a DNS problem. Rule it out before cutting over.
-  if curl -fsS -o /dev/null --max-time 5 "$SERVICE/health" 2>/dev/null; then
+  # -k: this is the local origin; cloudflared itself verifies it by originServerName.
+  if curl -fsSk -o /dev/null --max-time 5 "$SERVICE/health" 2>/dev/null; then
     ok "origin $SERVICE answers /health"
   else
     bad "origin $SERVICE is not answering /health — start the app first"; fails=$((fails + 1))
@@ -241,18 +265,16 @@ apply() {
   ok "previous config saved to $backup"
 
   # Regenerated wholesale — see the header note on not sed-patching YAML.
-  cat > "$CONFIG" <<EOF
-tunnel: $uuid
-credentials-file: $creds
-protocol: $proto
+  {
+    printf 'tunnel: %s\ncredentials-file: %s\nprotocol: %s\n\ningress:\n' "$uuid" "$creds" "$proto"
+    printf '  - hostname: %s\n    service: %s\n' "$HOSTNAME_" "$SERVICE"
+    if [ -n "$ORIGIN_SERVER_NAME" ]; then
+      printf '    originRequest:\n      originServerName: %s\n' "$ORIGIN_SERVER_NAME"
+    fi
+    printf '  - service: http_status:404\n'
+  } > "$CONFIG"
 
-ingress:
-  - hostname: $HOSTNAME_
-    service: $SERVICE
-  - service: http_status:404
-EOF
-
-  if cloudflared tunnel ingress validate --config "$CONFIG" >/dev/null 2>&1; then
+  if cloudflared tunnel --config "$CONFIG" ingress validate >/dev/null 2>&1; then
     ok "ingress config validates"
   else
     cp "$backup" "$CONFIG"
@@ -290,7 +312,7 @@ rollback() {
   [ -n "$backup" ] || die "no $CONFIG.bak.* to roll back to"
   log "Restoring $backup"
   cp "$backup" "$CONFIG"
-  cloudflared tunnel ingress validate --config "$CONFIG" >/dev/null 2>&1 \
+  cloudflared tunnel --config "$CONFIG" ingress validate >/dev/null 2>&1 \
     || die "restored config does not validate — inspect $CONFIG by hand"
   ok "config restored and validates"
   launchctl kickstart -k "gui/$(id -u)/$PLIST_LABEL" 2>/dev/null \

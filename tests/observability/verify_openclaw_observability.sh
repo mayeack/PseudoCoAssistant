@@ -23,7 +23,9 @@ ok()   { echo "  PASS  $1"; PASS=$((PASS+1)); }
 bad()  { echo "  FAIL  $1"; FAIL=$((FAIL+1)); }
 skip() { echo "  SKIP  $1"; SKIP=$((SKIP+1)); }
 
-APP=http://127.0.0.1:8001
+# The app on loopback, in the scheme it serves (backend/public_address.py). curl -k
+# on $APP: over https the certificate names the public host, not 127.0.0.1.
+APP=$( (cd "$(dirname "$0")/../.." && venv/bin/python -m backend.public_address local-url) 2>/dev/null || echo http://127.0.0.1:8001)
 GATEWAY=http://127.0.0.1:18789
 CMETRICS=http://localhost:8888/metrics
 STATE_DIR="$HOME/.demobot-openclaw"
@@ -73,11 +75,11 @@ fi
 lsof -nP -iTCP:4317 -sTCP:LISTEN >/dev/null 2>&1 \
   && ok "OTel collector listening on :4317" \
   || bad "OTel collector is DOWN -> start it:  ./run-collector.sh"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$APP/health" 2>/dev/null)" = "200" ] \
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "$APP/health" 2>/dev/null)" = "200" ] \
   && ok "app healthy on :8001 (the tool guard is fail-closed without it)" \
   || bad "app NOT healthy on :8001 -> start it:  ./run.sh"
 # The guard endpoint must answer allow for a benign in-workspace read.
-RESP=$(curl -s --max-time 8 -u "x:$KEY" -X POST "$APP/api/toolguard/inspect" \
+RESP=$(curl -sk --max-time 8 -u "x:$KEY" -X POST "$APP/api/toolguard/inspect" \
   -H 'Content-Type: application/json' \
   -d '{"tool_name":"read","arguments":{"path":"/home/node/.openclaw/workspace/inbox/x.md"},"session_id":"verify","tool_call_id":"v1"}' 2>/dev/null)
 echo "$RESP" | grep -q '"decision": *"allow"' \

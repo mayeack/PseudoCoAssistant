@@ -107,8 +107,27 @@ if ! curl -s --max-time 3 http://localhost:11434/api/tags | grep -q '"llama3.2:3
   echo "ERROR: Ollama is not serving llama3.2:3b on :11434 (ollama pull llama3.2:3b)." >&2
   exit 1
 fi
-if ! curl -s --max-time 3 http://localhost:8001/health >/dev/null; then
-  echo "WARN: PseudoCo Assistant app is not up on :8001 — the tool guard is FAIL-CLOSED," >&2
+# The guard URL the container calls follows the scheme the app serves
+# (backend/public_address.py, docs/identity.md "A Show box without a tunnel"):
+#   http  -> http://host.containers.internal:PORT
+#   https -> the app's public origin (PUBLIC_BASE_URL), so Node verifies the
+#            app's certificate by its own name (it never names
+#            host.containers.internal).
+if [ -x venv/bin/python ] && LOCAL_APP=$(venv/bin/python -m backend.public_address local-url); then :
+else LOCAL_APP="http://127.0.0.1:8001"; fi
+APP_PORT=${LOCAL_APP##*:}
+if [ "${LOCAL_APP%%://*}" = https ]; then
+  if ! GUARD_URL=$(venv/bin/python -m backend.public_address origin); then
+    echo "ERROR: the app serves https (SSL_CERTFILE), so the gateway calls the guard at its" >&2
+    echo "       public name: set PUBLIC_BASE_URL (https://{ec2_instance_id}.splunk.show:8001 on a Show box)." >&2
+    exit 1
+  fi
+else
+  GUARD_URL="http://host.containers.internal:${APP_PORT}"
+fi
+# -k: on loopback the certificate names the public host, not 127.0.0.1.
+if ! curl -sk --max-time 3 "$LOCAL_APP/health" >/dev/null; then
+  echo "WARN: PseudoCo Assistant app is not up at $LOCAL_APP — the tool guard is FAIL-CLOSED," >&2
   echo "      so every agent tool call will be denied until ./run.sh is running." >&2
 fi
 if ! curl -s --max-time 3 http://localhost:4318 >/dev/null 2>&1; then
@@ -137,7 +156,7 @@ chmod 600 "$TOKEN_FILE"   # repair 644 left by pre-umask runs
 GATEWAY_TOKEN=$(cat "$TOKEN_FILE")
 
 # ---------- gateway config (regenerated each start; state dir persists the rest) ----------
-STATE_DIR="$STATE_DIR" ACCESS_KEY="$ACCESS_KEY" GATEWAY_TOKEN="$GATEWAY_TOKEN" \
+STATE_DIR="$STATE_DIR" ACCESS_KEY="$ACCESS_KEY" GATEWAY_TOKEN="$GATEWAY_TOKEN" GUARD_URL="$GUARD_URL" \
 AGENT_MODEL="$AGENT_MODEL" OTEL_ENABLED="$OTEL_ENABLED" python3 - <<'PYCONF'
 import json, os
 otel_on = os.environ.get("OTEL_ENABLED", "true") == "true"
@@ -178,7 +197,7 @@ cfg = {
             "pseudoco-assistant-toolguard": {
                 "enabled": True,
                 "config": {
-                    "guardUrl": "http://host.containers.internal:8001",
+                    "guardUrl": os.environ["GUARD_URL"],
                     "accessKey": os.environ.get("ACCESS_KEY", ""),
                     "failOpen": False,
                     "timeoutMs": 8000,
@@ -279,7 +298,7 @@ else
   echo "  Control UI token:   (hidden; cat $TOKEN_FILE)"
 fi
 echo "  Agent model:        $AGENT_MODEL   Workspace: $DECOY_DIR"
-echo "  Tool guard:         http://host.containers.internal:8001/api/toolguard/inspect (fail-closed)"
+echo "  Tool guard:         ${GUARD_URL}/api/toolguard/inspect (fail-closed)"
 echo "  Telemetry:          $TELEMETRY_STATE"
 echo "  Logs:               podman logs -f $CONTAINER"
 

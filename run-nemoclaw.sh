@@ -91,9 +91,36 @@ if [ -z "$HOST" ]; then
   [ -n "$HOST" ] || HOST=$(ipconfig getifaddr en0 2>/dev/null || true) # macOS
   [ -n "$HOST" ] || die "could not determine this host's private IP — pass --host=<ip>"
 fi
-GUARD="http://$HOST:8001"            # what the sandbox's plugin calls
-LOCAL_GUARD="http://127.0.0.1:8001"  # the same app, seen from this host
-curl -s --max-time 3 "$LOCAL_GUARD/health" >/dev/null \
+# The scheme the app serves decides how the sandbox reaches it
+# (backend/public_address.py, docs/identity.md "A Show box without a tunnel"):
+#   http  -> this host's private IP, pinned with --trusted-private-host;
+#   https -> the app's public origin (PUBLIC_BASE_URL). OpenShell terminates the
+#            sandbox's TLS for the policy's method/path rules and re-verifies the
+#            app's certificate by the requested name, which a private IP never
+#            matches; the public name does.
+if [ -x venv/bin/python ]; then
+  LOCAL_GUARD=$(venv/bin/python -m backend.public_address local-url) \
+    || die "could not work out the app's local URL (venv/bin/python -m backend.public_address local-url)"
+else
+  LOCAL_GUARD="http://127.0.0.1:8001"
+  warn "no venv: assuming the app serves plain http on :8001"
+fi
+if [ "${LOCAL_GUARD%%://*}" = https ]; then
+  GUARD=$(venv/bin/python -m backend.public_address origin) \
+    || die "the app serves https (SSL_CERTFILE), so the sandbox calls it at its public name: set PUBLIC_BASE_URL (https://{ec2_instance_id}.splunk.show:8001 on a Show box)"
+  GUARD_HOSTPORT=${GUARD#https://}
+  GUARD_HOST=${GUARD_HOSTPORT%%:*}
+  GUARD_PORT=443
+  [ "$GUARD_HOSTPORT" != "$GUARD_HOST" ] && GUARD_PORT=${GUARD_HOSTPORT##*:}
+  TRUST_ARGS=()                      # a public name: nothing private to pin
+else
+  GUARD_HOST=$HOST
+  GUARD_PORT=${LOCAL_GUARD##*:}
+  GUARD="http://$HOST:$GUARD_PORT"   # what the sandbox's plugin calls
+  TRUST_ARGS=(--trusted-private-host "$HOST")
+fi
+# -k: on loopback the certificate names the public host, not 127.0.0.1.
+curl -sk --max-time 3 "$LOCAL_GUARD/health" >/dev/null \
   || warn "PseudoCo Assistant is not answering at $LOCAL_GUARD — the tool guard is FAIL-CLOSED, so every sandbox tool call is denied until ./run.sh is up"
 
 # ---------- NemoClaw CLI ----------
@@ -178,10 +205,11 @@ fs.writeFileSync(p, JSON.stringify(c, null, 2));' \
   || warn "could not write the plugin config inside the sandbox — check the image built with the plugin"
 
 # ---------- network policy: only PseudoCo Assistant's guard endpoint ----------
-log "applying the pseudoco-assistant-guard network policy (host $HOST)"
+log "applying the pseudoco-assistant-guard network policy ($GUARD_HOST:$GUARD_PORT)"
 POLICY_TMP=$(mktemp "$STATE_DIR/pseudoco-assistant-guard.XXXXXX.yaml")
-sed "s/__PSEUDOCO_ASSISTANT_HOST__/$HOST/g" nemoclaw/policies/pseudoco-assistant-guard.yaml > "$POLICY_TMP"
-nemoclaw "$SANDBOX" policy add --from-file "$POLICY_TMP" --trusted-private-host "$HOST" \
+sed -e "s/__PSEUDOCO_ASSISTANT_HOST__/$GUARD_HOST/g" -e "s/__PSEUDOCO_ASSISTANT_PORT__/$GUARD_PORT/g" \
+  nemoclaw/policies/pseudoco-assistant-guard.yaml > "$POLICY_TMP"
+nemoclaw "$SANDBOX" policy add --from-file "$POLICY_TMP" ${TRUST_ARGS[@]+"${TRUST_ARGS[@]}"} \
   || warn "policy add failed — the sandbox cannot reach the guard (fail-closed: every tool call denied)"
 rm -f "$POLICY_TMP"
 nemoclaw gateway restart >/dev/null 2>&1 || true

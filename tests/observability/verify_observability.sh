@@ -17,7 +17,9 @@ PASS=0; FAIL=0
 ok()  { echo "  PASS  $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL+1)); }
 
-APP=http://127.0.0.1:8001
+# The app on loopback, in the scheme it serves (backend/public_address.py). curl -k
+# on $APP: over https the certificate names the public host, not 127.0.0.1.
+APP=$( (cd "$(dirname "$0")/../.." && venv/bin/python -m backend.public_address local-url) 2>/dev/null || echo http://127.0.0.1:8001)
 CMETRICS=http://localhost:8888/metrics
 KEY=$(grep '^ACCESS_KEY=' .env 2>/dev/null | cut -d= -f2)
 sum() { curl -s "$CMETRICS" 2>/dev/null | grep -vE '^#' | grep -E "$1" | awk '{s+=$2} END{print s+0}'; }
@@ -44,7 +46,7 @@ lsof -nP -iTCP:4317 -sTCP:LISTEN >/dev/null 2>&1 \
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$CMETRICS" 2>/dev/null)" = "200" ] \
   && ok "collector internal telemetry (:8888) reachable" \
   || bad "collector :8888 unreachable"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$APP/health" 2>/dev/null)" = "200" ] \
+[ "$(curl -sk -o /dev/null -w '%{http_code}' "$APP/health" 2>/dev/null)" = "200" ] \
   && ok "app healthy on :8001" \
   || bad "app NOT healthy on :8001 -> start it:  ./run.sh"
 if [ $FAIL -gt 0 ]; then echo; echo "RESULT: preconditions failed ($FAIL)"; exit 1; fi
@@ -54,8 +56,8 @@ spans0=$(sum 'otelcol_exporter_sent_spans')
 mets0=$(sum 'otelcol_exporter_sent_metric_points')
 fail0=$(sum 'otelcol_exporter_send_failed_(spans|metric_points)')
 for q in "regression test: my internet keeps dropping" "regression test: i have a headache"; do
-  SID=$(curl -s -u "x:$KEY" -X POST "$APP/api/chat/session/new" | python3 -c "import sys,json;print(json.load(sys.stdin)['session_id'])" 2>/dev/null)
-  curl -s -u "x:$KEY" -X POST "$APP/api/chat/message" -H 'Content-Type: application/json' \
+  SID=$(curl -sk -u "x:$KEY" -X POST "$APP/api/chat/session/new" | python3 -c "import sys,json;print(json.load(sys.stdin)['session_id'])" 2>/dev/null)
+  curl -sk -u "x:$KEY" -X POST "$APP/api/chat/message" -H 'Content-Type: application/json' \
     -d "{\"session_id\":\"$SID\",\"message\":\"$q\",\"disclaimer_accepted\":true}" -o /dev/null
 done
 echo "  sent 2 test transactions; waiting ~75s for span + metric flush..."

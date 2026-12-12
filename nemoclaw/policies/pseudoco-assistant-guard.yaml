@@ -15,16 +15,22 @@
 # host.docker.internal) for user presets, and refuses `allowed_ips` in a
 # user-supplied file. So run-nemoclaw.sh substitutes __PSEUDOCO_ASSISTANT_HOST__ with this
 # host's private IP (hostname -I / ipconfig getifaddr en0) and trusts it.
+#
+# When the app serves HTTPS (SSL_CERTFILE, backend/public_address.py), the host
+# is instead its public name (PUBLIC_BASE_URL, e.g. i-<id>.splunk.show) and no
+# private host is trusted: OpenShell terminates the sandbox's TLS to apply the
+# rules below, then verifies the app's certificate by that name.
+# __PSEUDOCO_ASSISTANT_PORT__ is the port in either case (8001 by default).
 preset:
   name: pseudoco-assistant-guard
-  description: "PseudoCo Assistant governance seat: the tool guard on the host, port 8001"
+  description: "PseudoCo Assistant governance seat: the tool guard on the host"
 
 network_policies:
   pseudoco-assistant-guard:
     name: pseudoco-assistant-guard
     endpoints:
       - host: __PSEUDOCO_ASSISTANT_HOST__
-        port: 8001
+        port: __PSEUDOCO_ASSISTANT_PORT__
         protocol: rest
         enforcement: enforce
         rules:
