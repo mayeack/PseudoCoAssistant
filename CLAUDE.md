@@ -237,6 +237,13 @@ Inert unless `DUO_ENABLED`: with it off Labs 0-4 behave exactly as before.
 - **The Duo redirect URI comes only from `PUBLIC_BASE_URL`**
   (`settings.duo_redirect_uri`), never from the Host header; https only, on a
   DNS name, and the scheme is the trusted proxy's.
+- **A Show box without a tunnel** (4.42.0, `backend/public_address.py`):
+  `PUBLIC_BASE_URL` may hold `{ec2_instance_id}`, filled in at startup from
+  the EC2 instance metadata (never from a request), and `SSL_CERTFILE` makes
+  `run.sh` serve HTTPS on `PORT`. A cert file that does not load leaves plain
+  http and closes the `duo_signin` gate with the reason; an unfilled
+  placeholder still counts as published (SEC-19). The Show `.env` block is in
+  `docs/identity.md`.
 - Store and Duo calls run off the event loop; the middleware is pure ASGI (it
   sits on the SSE path).
 - **No identity secret in any log, at any level.** `backend/logging/redaction.py`

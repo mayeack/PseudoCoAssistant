@@ -630,7 +630,12 @@ Keychain items <code>pseudoco-lab5-duo-agent-client-id</code>, <code>-client-sec
 <tr>
 <td><code>PUBLIC_BASE_URL</code></td>
 <td>empty</td>
-<td>the instance's https name; the only source of the Duo redirect URI</td>
+<td>the instance's https name; the only source of the Duo redirect URI. May hold <code>{ec2_instance_id}</code> (below)</td>
+</tr>
+<tr>
+<td><code>SSL_CERTFILE</code>, <code>SSL_KEYFILE</code></td>
+<td>empty</td>
+<td>serve HTTPS on <code>PORT</code> with this PEM (below); empty = plain http</td>
 </tr>
 <tr>
 <td><code>IDENTITY_ALLOWED_USERS</code></td>
@@ -661,6 +666,54 @@ Keychain items <code>pseudoco-lab5-duo-agent-client-id</code>, <code>-client-sec
 </table>
 <p>Every value lives in <code>.env</code> only, never in <code>settings_store</code>, because anyone
 with the room access key can rewrite those.</p>
+<h2>A Show box without a tunnel (4.42.0)</h2>
+<p><code>lab5-setup</code> gives a box its https name through a Cloudflare tunnel, which needs
+SSH and the facilitator's Mac. A Splunk Show box set up automatically has
+neither. It does have a trusted <code>*.splunk.show</code> certificate (Splunk Web serves
+it on 443 and 8443) and a DNS name made of its EC2 instance ID. Two settings
+use them, so one <code>.env</code> block works on every box (<code>backend/public_address.py</code>):</p>
+<ul>
+<li><strong><code>SSL_CERTFILE</code></strong>: <code>run.sh</code> serves HTTPS on <code>PORT</code> with this PEM, which
+  holds the certificate chain and the key (<code>SSL_KEYFILE</code> names the key when it
+  is a separate file). The files are loaded before the server starts. A file
+  that cannot be loaded, or a key with a passphrase, leaves the app on plain
+  http, logs why, and closes the <code>duo_signin</code> gate with that reason, so the
+  other labs keep working.</li>
+<li><strong><code>PUBLIC_BASE_URL</code> with <code>{ec2_instance_id}</code></strong>: at startup, before anything
+  reads the address, the app asks the EC2 instance metadata service (IMDSv2,
+  then v1, never through a proxy) for the instance ID and fills it in. Only
+  <code>i-</code> and 8 or 17 hex digits is accepted, and it never comes from a request's
+  Host header. A box that cannot answer keeps the unfilled value: the host
+  still counts as published (SEC-19), and the gate says the address could not
+  be filled in.</li>
+</ul>
+<p>The Duo block, the same on every Show box:</p>
+<pre><code>SSL_CERTFILE=/opt/splunk/etc/auth/splunkweb/SplunkShow.pem
+PUBLIC_BASE_URL=https://{ec2_instance_id}.splunk.show:8001
+DUO_ENABLED=True
+DUO_CLIENT_ID=...
+DUO_CLIENT_SECRET=...
+DUO_API_HOST=...
+DUO_ADMIN_IKEY=...
+DUO_ADMIN_SKEY=...
+IDENTITY_ALLOWED_USERS=ravi.patel,dana.lee,sam.ortiz
+</code></pre>
+<p>What changes with it:</p>
+<ul>
+<li><strong>Port 8001 serves HTTPS only.</strong> Every link and caller uses
+  <code>https://&lt;instance-id&gt;.splunk.show:8001</code>, Splunk SOAR's PatchBot asset
+  included, and humans sign in there: the identity cookie is set on that name.</li>
+<li><strong>Local http callers stop working</strong>: NemoClaw's guard, OpenClaw, the EC2
+  bootstrap's health checks, and a tunnel to <code>http://localhost:8001</code>
+  (<code>lab5-setup</code>, <code>setup-named-tunnel.sh</code>). Leave <code>SSL_CERTFILE</code> empty on a box
+  that uses them. The app's calls to itself (the demo incident's load,
+  auto-generated sessions) follow the scheme it serves.</li>
+<li><strong>Not for a <code>lab5-setup</code> template.</strong> <code>lab5-setup</code> expects every <code>DUO_*</code> key
+  and <code>PUBLIC_BASE_URL</code> empty on a template box.</li>
+<li><strong>The Duo secrets sit on every box.</strong> Use Duo applications made for Show
+  boxes, with User access limited to the humans in <code>IDENTITY_ALLOWED_USERS</code>,
+  so they can be rotated on their own.</li>
+</ul>
 <h2>Tests</h2>
 <ul>
 <li><code>tests/test_identity_gate.py</code> covers:
@@ -711,6 +764,10 @@ token</li>
 <li>the startup and shutdown wiring, <code>.env</code> only, and the test isolation</li>
 </ul>
 </li>
+<li><code>tests/test_public_address.py</code> covers the Show box without a tunnel: the instance ID
+  from a stub metadata service (IMDSv2, v1, no proxy), what is refused, the unfilled
+  value still published, the gate's reasons, the TLS files (one PEM, separate key, no
+  key, passphrase key), the app's calls to itself, and a real HTTPS request through uvicorn.</li>
 <li><code>tests/test_duo_signin.py</code> covers sign-in, and the safeguards above:
 <ul>
 <li>a real sign-in through duo_universal, requests and urllib3 at DEBUG

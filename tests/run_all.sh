@@ -20,6 +20,7 @@ SUITES=(
   tests/test_access_gate.py
   tests/test_nvidia_provider.py
   tests/test_host_capabilities.py
+  tests/test_public_address.py
   tests/test_ec2_scripts.py
   tests/test_box_identity.py
   tests/test_lab5_setup.py

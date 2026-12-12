@@ -158,6 +158,14 @@ def _prewarm_llm_stack() -> None:
 async def startup_event():
     logger.info(f"Starting {settings.app_name} v{settings.app_version}")
     logger.info(f"Environment: {settings.environment}")
+    # PUBLIC_BASE_URL's {ec2_instance_id} (a Show box without a tunnel): filled
+    # in from the EC2 instance metadata before anything reads the address. Off
+    # the event loop; a no-op without the placeholder (backend/public_address.py).
+    try:
+        from backend import public_address
+        await asyncio.to_thread(public_address.resolve_public_base_url)
+    except Exception as e:
+        logger.error(f"Failed to fill in PUBLIC_BASE_URL: {e}")
     # A published host (PUBLIC_BASE_URL) without an ACCESS_KEY refuses every
     # request (backend/middleware/access_key.py, SEC-19); say why, once.
     from backend.middleware import access_key as access_key_mw
@@ -474,6 +482,7 @@ except Exception as e:
 
 if __name__ == "__main__":
     import uvicorn
+    from backend import public_address
     uvicorn.run(
         "backend.main:app",
         host=settings.host,
@@ -482,5 +491,8 @@ if __name__ == "__main__":
         # Don't reload on data/log churn (the app writes these as it serves),
         # otherwise the dev reloader restarts after almost every request.
         reload_excludes=["*.db", "*.db-journal", "*.db-wal", "*.log", "*.json"],
-        log_level=settings.log_level.lower()
+        log_level=settings.log_level.lower(),
+        # SSL_CERTFILE / SSL_KEYFILE: HTTPS on PORT, or {} for plain http. The
+        # files are loaded first, so a bad one leaves http instead of a crash.
+        **public_address.ssl_kwargs(settings),
     )

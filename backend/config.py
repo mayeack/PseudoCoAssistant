@@ -177,13 +177,21 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.41.0"
+    app_version: str = "4.42.0"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
     # Server
     host: str = "0.0.0.0"
     port: int = 8001
+    # Serve HTTPS on PORT (python -m backend.main / run.sh) with this PEM: the
+    # certificate chain, and the private key unless SSL_KEYFILE names it. The
+    # key must have no passphrase. Empty = plain http. A file that cannot be
+    # loaded leaves the app on http, with the reason logged
+    # (backend/public_address.py). For a Splunk Show box without a tunnel:
+    # Splunk Web's *.splunk.show PEM, /opt/splunk/etc/auth/splunkweb/SplunkShow.pem.
+    ssl_certfile: str = ""
+    ssl_keyfile: str = ""
 
     # Identity of the box serving this instance, shown in the UI footer so a
     # multi-server deployment (Mac vs EC2 vs …) is distinguishable at a glance.
@@ -578,7 +586,9 @@ class Settings(BaseSettings):
     #
     # The instance's https name, e.g. https://l5-ws-3.pseudocoassistant.com. The
     # ONLY source of the Duo redirect URI (duo_redirect_uri); never derived
-    # from a request's Host header.
+    # from a request's Host header. May hold {ec2_instance_id}
+    # (https://{ec2_instance_id}.splunk.show:8001): filled in at startup from
+    # the EC2 instance metadata (backend/public_address.py).
     public_base_url: str = ""
     # Master switch. Off = Labs 0-4 exactly as before.
     duo_enabled: bool = False
