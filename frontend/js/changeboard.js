@@ -45,7 +45,7 @@
     const seq = ++loadSeq;
     const data = await api('/changes?scope=' + scope);
     if (seq !== loadSeq) return;
-    applyOnApproval = data.apply_on_approval !== false;
+    applyOnApproval = data.apply_on_approval === true;
     $('boardHelp').textContent = data.can_decide ? 'You can approve or reject changes you did not request.' : 'Your role can read changes; a Change Approver decides them.';
     drawEstate(data.estate);
     const ul = $('changes'); ul.textContent = '';
@@ -93,8 +93,9 @@
   // Standard changes are pre-approved by their template; normal changes wait for a Change Approver.
   const std = (c) => c.change_model === 'standard';
   // Who applies an approved normal change that Splunk SOAR opened (PATCHBOT_APPLY_ON_APPROVAL; /changes says which):
-  // PatchBot on the approval itself (true, the default), or Splunk SOAR's apply change action (false).
-  let applyOnApproval = true;
+  // Splunk SOAR's apply change action (false, the default, and when /changes leaves it out), or PatchBot on the
+  // approval itself (true).
+  let applyOnApproval = false;
   const ONCE_APPROVED = { true: 'PatchBot runs it once approved', false: 'Splunk SOAR applies it once approved' };
   const WAITING_FOR_SOAR = 'approved, waiting for Splunk SOAR to apply it';
   const fromSoar = (c) => !!c.auto_execute && !std(c);
