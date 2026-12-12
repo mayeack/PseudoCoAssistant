@@ -447,7 +447,8 @@ Since 4.24.0 the app also authenticates to Duo as itself, not for a user.
 | Other key | Default | Meaning |
 |---|---|---|
 | `DUO_ENABLED` | `false` | master switch |
-| `PUBLIC_BASE_URL` | empty | the instance's https name; the only source of the Duo redirect URI |
+| `PUBLIC_BASE_URL` | empty | the instance's https name; the only source of the Duo redirect URI. May hold `{ec2_instance_id}` (below) |
+| `SSL_CERTFILE`, `SSL_KEYFILE` | empty | serve HTTPS on `PORT` with this PEM (below); empty = plain http |
 | `IDENTITY_ALLOWED_USERS` | empty | usernames this instance accepts at sign-in |
 | `IDENTITY_SESSION_TTL_MINUTES` | `720` | session lifetime |
 | `IDENTITY_STATUS_TTL_SECONDS` | `10` | Duo status cache, and how long a failed lookup is kept |
@@ -456,6 +457,58 @@ Since 4.24.0 the app also authenticates to Duo as itself, not for a user.
 
 Every value lives in `.env` only, never in `settings_store`, because anyone
 with the room access key can rewrite those.
+
+## A Show box without a tunnel (4.42.0)
+
+`lab5-setup` gives a box its https name through a Cloudflare tunnel, which needs
+SSH and the facilitator's Mac. A Splunk Show box set up automatically has
+neither. It does have a trusted `*.splunk.show` certificate (Splunk Web serves
+it on 443 and 8443) and a DNS name made of its EC2 instance ID. Two settings
+use them, so one `.env` block works on every box (`backend/public_address.py`):
+
+- **`SSL_CERTFILE`**: `run.sh` serves HTTPS on `PORT` with this PEM, which
+  holds the certificate chain and the key (`SSL_KEYFILE` names the key when it
+  is a separate file). The files are loaded before the server starts. A file
+  that cannot be loaded, or a key with a passphrase, leaves the app on plain
+  http, logs why, and closes the `duo_signin` gate with that reason, so the
+  other labs keep working.
+- **`PUBLIC_BASE_URL` with `{ec2_instance_id}`**: at startup, before anything
+  reads the address, the app asks the EC2 instance metadata service (IMDSv2,
+  then v1, never through a proxy) for the instance ID and fills it in. Only
+  `i-` and 8 or 17 hex digits is accepted, and it never comes from a request's
+  Host header. A box that cannot answer keeps the unfilled value: the host
+  still counts as published (SEC-19), and the gate says the address could not
+  be filled in.
+
+The Duo block, the same on every Show box:
+
+```
+SSL_CERTFILE=/opt/splunk/etc/auth/splunkweb/SplunkShow.pem
+PUBLIC_BASE_URL=https://{ec2_instance_id}.splunk.show:8001
+DUO_ENABLED=True
+DUO_CLIENT_ID=...
+DUO_CLIENT_SECRET=...
+DUO_API_HOST=...
+DUO_ADMIN_IKEY=...
+DUO_ADMIN_SKEY=...
+IDENTITY_ALLOWED_USERS=ravi.patel,dana.lee,sam.ortiz
+```
+
+What changes with it:
+
+- **Port 8001 serves HTTPS only.** Every link and caller uses
+  `https://<instance-id>.splunk.show:8001`, Splunk SOAR's PatchBot asset
+  included, and humans sign in there: the identity cookie is set on that name.
+- **Local http callers stop working**: NemoClaw's guard, OpenClaw, the EC2
+  bootstrap's health checks, and a tunnel to `http://localhost:8001`
+  (`lab5-setup`, `setup-named-tunnel.sh`). Leave `SSL_CERTFILE` empty on a box
+  that uses them. The app's calls to itself (the demo incident's load,
+  auto-generated sessions) follow the scheme it serves.
+- **Not for a `lab5-setup` template.** `lab5-setup` expects every `DUO_*` key
+  and `PUBLIC_BASE_URL` empty on a template box.
+- **The Duo secrets sit on every box.** Use Duo applications made for Show
+  boxes, with User access limited to the humans in `IDENTITY_ALLOWED_USERS`,
+  so they can be rotated on their own.
 
 ## Tests
 
@@ -498,6 +551,10 @@ with the room access key can rewrite those.
   - no token, secret or token URL in any log record
   - the daemon refresher never blocking startup
   - the startup and shutdown wiring, `.env` only, and the test isolation
+- `tests/test_public_address.py` covers the Show box without a tunnel: the instance ID
+  from a stub metadata service (IMDSv2, v1, no proxy), what is refused, the unfilled
+  value still published, the gate's reasons, the TLS files (one PEM, separate key, no
+  key, passphrase key), the app's calls to itself, and a real HTTPS request through uvicorn.
 - `tests/test_duo_signin.py` covers sign-in, and the safeguards above:
   - a real sign-in through duo_universal, requests and urllib3 at DEBUG
     against a local fake Duo, with no code, JWT, cookie or secret in any log

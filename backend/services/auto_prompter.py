@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 import httpx
 
+from backend import public_address
 from backend.config import settings
 
 logger = logging.getLogger(__name__)
@@ -135,11 +136,16 @@ class AutoPrompterService:
         self._expires_at: Optional[datetime] = None
         # True when the last run ended because its timer ran out, not via stop().
         self._auto_stopped = False
+        
+    @property
+    def _base_url(self) -> str:
         # Derived from settings.port, not hardcoded 8001: on any other PORT the
         # toggle appeared to start but every self-call hit a dead port, so the
-        # demo produced no traffic at all. (incident.py already did this.)
-        self._base_url = f"http://127.0.0.1:{getattr(settings, 'port', 8001)}"
-        
+        # demo produced no traffic at all. Read per call, in the scheme the app
+        # serves (SSL_CERTFILE, backend/public_address.py), which is only known
+        # once the server has started.
+        return public_address.self_base_url()
+
     @property
     def is_running(self) -> bool:
         return self._running
@@ -230,7 +236,8 @@ class AutoPrompterService:
         # (e.g. served via the tunnel); otherwise every generated turn 401s and no
         # demo traffic is produced. HTTP Basic: any username, key as the password.
         auth = ("auto-prompter", settings.access_key) if getattr(settings, "access_key", "") else None
-        async with httpx.AsyncClient(timeout=self.TURN_TIMEOUT_S, auth=auth) as client:
+        async with httpx.AsyncClient(timeout=self.TURN_TIMEOUT_S, auth=auth,
+                                     **public_address.self_client_kwargs()) as client:
             # Create new session
             response = await client.post(f"{self._base_url}/api/chat/session/new")
             response.raise_for_status()
