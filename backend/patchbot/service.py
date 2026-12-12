@@ -276,9 +276,9 @@ def decide_change(approver: roles.Initiator, change_id: str, decision: str, note
     """The Change Board decision: a human, never PatchBot (it has no tool for it).
 
     The board records the decision. Whether an approval also runs the patches of a change that
-    Splunk SOAR opened is ``PATCHBOT_APPLY_ON_APPROVAL``: on (the default) it does; off, the
-    change stays ``approved`` and unpatched until Splunk SOAR's *apply change* asks PatchBot
-    (``automation.apply_change``)."""
+    Splunk SOAR opened is ``PATCHBOT_APPLY_ON_APPROVAL``: off (the default), the change stays
+    ``approved`` and unpatched until Splunk SOAR's *apply change* asks PatchBot
+    (``automation.apply_change``); on, the approval runs them."""
     change = store.get_change(change_id)
     if change is None:
         raise LookupError("unknown change")

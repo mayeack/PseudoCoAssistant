@@ -57,8 +57,8 @@ All under `/api/patchbot/automation`. JSON in and out.
 ### `GET /health`
 
 Asset test connectivity. `200 {"ok": true, "version", "controls_mode", "duo_mode", "estate_owner", "apply_on_approval"}`.
-`apply_on_approval` is the box's `PATCHBOT_APPLY_ON_APPROVAL` (`true` or `false`): when `false`, an
-approved normal change waits for `POST /changes/{change_id}/apply`.
+`apply_on_approval` is the box's `PATCHBOT_APPLY_ON_APPROVAL` (`false`, the default, or `true`): when
+`false`, an approved normal change waits for `POST /changes/{change_id}/apply`.
 
 ### `POST /remediate`
 
@@ -103,10 +103,12 @@ request gives every attendee in the room an answer (see Re-runs below). Order of
    its real status. Nothing is patched until a Change Approver approves it on the Change Board.
    Its two-hour change window opens at that approval (never when it is opened, and it is never
    renewed). What the approval then does is the setting `PATCHBOT_APPLY_ON_APPROVAL`:
-   - `true` (the default): the approval itself runs the patches.
-   - `false`: the Change Board only records the approval. The change stays `approved` and its
-     servers stay unpatched until Splunk SOAR calls `POST /changes/{change_id}/apply` (the
-     connector's `apply change`).
+   - `false` (the default since 4.40.1): the Change Board only records the approval. The change
+     stays `approved` and its servers stay unpatched until Splunk SOAR calls
+     `POST /changes/{change_id}/apply` (the connector's `apply change`), so the hand-off goes
+     Change Board → Splunk ES / SOAR → PatchBot.
+   - `true`: the approval itself runs the patches. Set `PATCHBOT_APPLY_ON_APPROVAL=true` in the
+     box's `.env` for this.
 
 Response `200` (also when every call was denied; a deny is an outcome, not an error):
 
@@ -154,7 +156,7 @@ there first:
 - A run that finds the normal change open reports where it stands, in `results` and `summary`:
   "CHG-1007 for web-prod-01, web-prod-02 is already open and waits for approval on the Change
   Board.", or once approved "… is approved and waits for Splunk SOAR's apply change." (with
-  `PATCHBOT_APPLY_ON_APPROVAL=false`).
+  `PATCHBOT_APPLY_ON_APPROVAL=false`, the default).
 - After a reject, or once the approved change's window has closed (`expired`), the next run opens
   a new change.
 
@@ -186,8 +188,8 @@ Apply an approved change: run its patches. The SOAR connector's action for it is
 `apply change`.
 
 The Change Board and PatchBot are likely to be separate applications one day, so an approval
-should not have to reach PatchBot directly. With `PATCHBOT_APPLY_ON_APPROVAL=false` the Change
-Board only records the approval (approver, note and time) and sends Splunk the same
+should not have to reach PatchBot directly. With `PATCHBOT_APPLY_ON_APPROVAL=false` (the default)
+the Change Board only records the approval (approver, note and time) and sends Splunk the same
 `change_approved` event as before. Splunk Enterprise Security takes it from there: Splunk SOAR
 tells PatchBot to apply the change through this route. Change Board → ES → PatchBot.
 

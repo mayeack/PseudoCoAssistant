@@ -11,10 +11,10 @@ calls :func:`remediate`. PatchBot then:
 3. opens a pre-approved standard change for the non-production servers and patches and
    verifies them, every call judged by the Controls with the operator's role from Duo;
 4. opens a normal change for the production servers, which waits for the Change Board.
-   Once a Change Approver approves it, :func:`execute_change` runs its patches: on the
-   approval itself (``PATCHBOT_APPLY_ON_APPROVAL``, the default), or, with that setting
-   off, when Splunk SOAR's *apply change* asks for them (:func:`apply_change`). The second
-   way keeps the hand-off in Enterprise Security: Change Board -> ES/SOAR -> PatchBot.
+   Once a Change Approver approves it, :func:`execute_change` runs its patches: by default
+   when Splunk SOAR's *apply change* asks for them (:func:`apply_change`), which keeps the
+   hand-off in Enterprise Security: Change Board -> ES/SOAR -> PatchBot; or, with
+   ``PATCHBOT_APPLY_ON_APPROVAL`` on, on the approval itself.
 
 The attack console (:func:`attack`) replays the exploitation as web events for the detection.
 
@@ -123,10 +123,10 @@ def owner() -> str:
 
 
 def apply_on_approval() -> bool:
-    """``PATCHBOT_APPLY_ON_APPROVAL``. True (the default): approving a normal change that Splunk
-    SOAR opened runs its patches. False: the approval is only recorded, and the patches wait for
-    Splunk SOAR's *apply change* (:func:`apply_change`)."""
-    return bool(getattr(settings, "patchbot_apply_on_approval", True))
+    """``PATCHBOT_APPLY_ON_APPROVAL``. False (the default): approving a normal change that Splunk
+    SOAR opened only records the approval, and the patches wait for Splunk SOAR's *apply change*
+    (:func:`apply_change`). True: the approval itself runs its patches."""
+    return bool(getattr(settings, "patchbot_apply_on_approval", False))
 
 
 def _finish(run: Run) -> None:
