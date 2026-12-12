@@ -59,6 +59,16 @@ ingress:
 EOF
 echo "==> Wrote $CFDIR/config.yml"
 
+# 6. Match the origin to the scheme the app serves: https://localhost:PORT with
+#    originServerName (the certificate's own name) when SSL_CERTFILE is set, so
+#    cloudflared verifies it (backend/public_address.py).
+REPO="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "$REPO/venv/bin/python" ]; then
+  (cd "$REPO" && ./venv/bin/python -m backend.public_address tunnel-config "$CFDIR/config.yml")
+  cloudflared tunnel --config "$CFDIR/config.yml" ingress validate >/dev/null \
+    || { echo "ERROR: $CFDIR/config.yml no longer validates" >&2; exit 1; }
+fi
+
 echo
 echo "Done. Start the permanent tunnel with:"
 echo "    ./tunnel-named.sh ${TUNNEL_NAME}"

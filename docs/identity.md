@@ -449,6 +449,7 @@ Since 4.24.0 the app also authenticates to Duo as itself, not for a user.
 | `DUO_ENABLED` | `false` | master switch |
 | `PUBLIC_BASE_URL` | empty | the instance's https name; the only source of the Duo redirect URI. May hold `{ec2_instance_id}` (below) |
 | `SSL_CERTFILE`, `SSL_KEYFILE` | empty | serve HTTPS on `PORT` with this PEM (below); empty = plain http |
+| `SSL_SERVER_NAME` | empty | the name the box's tools verify the certificate as (a tunnel's `originServerName`); empty = derived (below) |
 | `IDENTITY_ALLOWED_USERS` | empty | usernames this instance accepts at sign-in |
 | `IDENTITY_SESSION_TTL_MINUTES` | `720` | session lifetime |
 | `IDENTITY_STATUS_TTL_SECONDS` | `10` | Duo status cache, and how long a failed lookup is kept |
@@ -499,11 +500,23 @@ What changes with it:
 - **Port 8001 serves HTTPS only.** Every link and caller uses
   `https://<instance-id>.splunk.show:8001`, Splunk SOAR's PatchBot asset
   included, and humans sign in there: the identity cookie is set on that name.
-- **Local http callers stop working**: NemoClaw's guard, OpenClaw, the EC2
-  bootstrap's health checks, and a tunnel to `http://localhost:8001`
-  (`lab5-setup`, `setup-named-tunnel.sh`). Leave `SSL_CERTFILE` empty on a box
-  that uses them. The app's calls to itself (the demo incident's load,
-  auto-generated sessions) follow the scheme it serves.
+- **The box's own tools follow the scheme** (4.43.0). Their one source is
+  `python -m backend.public_address` (`scheme`, `local-url`, `health`,
+  `origin`, `tls-name`, `tunnel-config`), which reads `.env`:
+  - On loopback (the EC2 bootstrap's health checks, the NemoClaw event
+    forwarder, the container health check, `lab5-setup` through SSH) they call
+    `https://127.0.0.1:8001` without checking the certificate, which names the
+    public host. `lab5-setup` does verify it, as the box's name.
+  - OpenClaw's container and NemoClaw's sandbox call the guard at the public
+    origin, so the certificate is verified. On a Show box that name resolves
+    to the box's private IP inside AWS, and OpenShell lets an exact hostname
+    reach it.
+  - Cloudflare tunnels (`lab5-setup`, `setup-named-tunnel.sh`,
+    `cutover-hostname.sh`, the EC2 bootstrap) point at `https://localhost:8001`
+    with `originServerName` set to the certificate's name (`SSL_SERVER_NAME`,
+    else derived), so cloudflared verifies it. Never `noTLSVerify`.
+  - The app's calls to itself (the demo incident's load, auto-generated
+    sessions) follow the scheme too.
 - **Not for a `lab5-setup` template.** `lab5-setup` expects every `DUO_*` key
   and `PUBLIC_BASE_URL` empty on a template box.
 - **The Duo secrets sit on every box.** Use Duo applications made for Show
@@ -551,6 +564,9 @@ What changes with it:
   - no token, secret or token URL in any log record
   - the daemon refresher never blocking startup
   - the startup and shutdown wiring, `.env` only, and the test isolation
+- `tests/test_box_tools_https.py` covers the box's tools against real TLS: the helper's
+  scheme, health, names and tunnel rewrite, the NemoClaw forwarder, and `lab5-setup`'s
+  TLS through SSH and its tunnel origin. `tests/test_ec2_scripts.py` pins the scripts.
 - `tests/test_public_address.py` covers the Show box without a tunnel: the instance ID
   from a stub metadata service (IMDSv2, v1, no proxy), what is refused, the unfilled
   value still published, the gate's reasons, the TLS files (one PEM, separate key, no

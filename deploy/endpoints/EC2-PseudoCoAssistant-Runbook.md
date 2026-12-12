@@ -548,7 +548,7 @@ or the app's first spans are dropped. The unit dependencies handle this.
 ## 7. Verification
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8001/health        # 200
+venv/bin/python -m backend.public_address health                         # "health 200 ...", http or https (SSL_CERTFILE)
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:11434/api/tags     # 200
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8888/metrics       # 200
 curl -s -o /dev/null -w '%{http_code}\n' https://medadvice.yeackbot.com/health  # 200

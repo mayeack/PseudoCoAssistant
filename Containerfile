@@ -54,7 +54,7 @@ EXPOSE 8001
 # Health check (docker/podman only — Kubernetes/OpenShift ignore this and use
 # the probes in deploy/openshift/deployment.yaml instead).
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')" || exit 1
+    CMD python -m backend.public_address health --timeout 5 || exit 1
 
 # umask 0002 so files the app creates at runtime (the SQLite db, log files) are
 # group-writable: on a PVC a pod restart lands a new arbitrary UID that only

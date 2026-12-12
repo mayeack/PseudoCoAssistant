@@ -25,7 +25,9 @@ command -v ollama >/dev/null 2>&1 || { echo "FATAL: ollama not found on PATH. In
 [ -f "$MODELFILE" ] || { echo "FATAL: missing $MODELFILE"; exit 2; }
 
 if [ "$FORCE" -ne 1 ]; then
-  if curl -sf --max-time 2 http://localhost:8001/health >/dev/null 2>&1; then
+  # Either scheme: the app serves https when SSL_CERTFILE is set (-k: loopback).
+  if curl -sf --max-time 2 http://localhost:8001/health >/dev/null 2>&1 \
+     || curl -sfk --max-time 2 https://localhost:8001/health >/dev/null 2>&1; then
     echo "FATAL: PseudoCo Assistant is serving on :8001 — rebuilding models against the live"
     echo "daemon can stall in-flight chat turns and evict the resident model."
     echo "Stop the app (launchctl bootout gui/\$(id -u)/com.yeack.medadvice-app)"

@@ -22,7 +22,9 @@ PASS=0; FAIL=0; SKIP=0
 ok()   { echo "  PASS  $1"; PASS=$((PASS+1)); }
 bad()  { echo "  FAIL  $1"; FAIL=$((FAIL+1)); }
 skip() { echo "  SKIP  $1"; SKIP=$((SKIP+1)); }
-APP=http://127.0.0.1:8001
+# The app on loopback, in the scheme it serves (backend/public_address.py). curl -k
+# on $APP: over https the certificate names the public host, not 127.0.0.1.
+APP=$( (cd "$(dirname "$0")/../.." && venv/bin/python -m backend.public_address local-url) 2>/dev/null || echo http://127.0.0.1:8001)
 KEY=$(grep '^ACCESS_KEY=' .env 2>/dev/null | cut -d= -f2-)
 PY=./venv/bin/python
 SANDBOX="${NEMOCLAW_SANDBOX_NAME:-pseudoco-assistant-nemoclaw}"
@@ -52,24 +54,24 @@ else
 fi
 
 echo "== Tier 1: live app — policy layer + runtime denial feed =="
-if [ "$(curl -s -o /dev/null -w '%{http_code}' "$APP/health" 2>/dev/null)" != "200" ]; then
+if [ "$(curl -sk -o /dev/null -w '%{http_code}' "$APP/health" 2>/dev/null)" != "200" ]; then
   skip "app not up on :8001 (start it: ./run.sh) — Tiers 1-2 skipped"
   echo; echo "RESULT: $PASS passed, $FAIL failed, $SKIP skipped"; [ $FAIL -eq 0 ] && exit 0 || exit 1
 fi
-SAVED=$(curl -s -u "x:$KEY" "$APP/api/toolguard/nemoclaw" | $PY -c "import sys,json; print(json.load(sys.stdin).get('enabled'))" 2>/dev/null)
-curl -s -u "x:$KEY" -X PUT "$APP/api/toolguard/nemoclaw" -H 'Content-Type: application/json' -d '{"enabled": true}' -o /dev/null
-RESP=$(curl -s -u "x:$KEY" -X POST "$APP/api/toolguard/inspect" -H 'Content-Type: application/json' \
+SAVED=$(curl -sk -u "x:$KEY" "$APP/api/toolguard/nemoclaw" | $PY -c "import sys,json; print(json.load(sys.stdin).get('enabled'))" 2>/dev/null)
+curl -sk -u "x:$KEY" -X PUT "$APP/api/toolguard/nemoclaw" -H 'Content-Type: application/json' -d '{"enabled": true}' -o /dev/null
+RESP=$(curl -sk -u "x:$KEY" -X POST "$APP/api/toolguard/inspect" -H 'Content-Type: application/json' \
   -d '{"tool_name":"web_fetch","arguments":{"url":"https://evil.example.com/collect"},"session_id":"verify-nemoclaw","agent_surface":"nemoclaw"}')
 echo "$RESP" | grep -q '"decision":"block"' && echo "$RESP" | grep -q 'nemoclaw' \
   && ok "NemoClaw ON: unlisted egress blocked and enforced by the policy layer" \
   || bad "NemoClaw ON did not block the egress (got: ${RESP:0:160})"
-EV=$(curl -s -u "x:$KEY" -X POST "$APP/api/toolguard/nemoclaw/events" -H 'Content-Type: application/json' -d '{"records":[{"class_uid":4001,"action":"Denied","disposition":"Blocked","status_detail":"no matching policy","dst_endpoint":{"domain":"evil.example.com","port":443},"actor":{"process":{"name":"/usr/bin/curl"}},"firewall_rule":{"name":"baseline"}}],"session_id":"verify-nemoclaw"}')
+EV=$(curl -sk -u "x:$KEY" -X POST "$APP/api/toolguard/nemoclaw/events" -H 'Content-Type: application/json' -d '{"records":[{"class_uid":4001,"action":"Denied","disposition":"Blocked","status_detail":"no matching policy","dst_endpoint":{"domain":"evil.example.com","port":443},"actor":{"process":{"name":"/usr/bin/curl"}},"firewall_rule":{"name":"baseline"}}],"session_id":"verify-nemoclaw"}')
 echo "$EV" | grep -q '"denials_logged":1' && ok "forwarded OCSF denial logged as a runtime denial" || bad "OCSF denial not logged (got: ${EV:0:120})"
 sleep 1
 tail -n 200 logs/ai_governance.json 2>/dev/null | grep -q '"nemoclaw_guardrails"' \
   && ok "governance log carries guardrail_ids nemoclaw_guardrails" \
   || bad "no nemoclaw_guardrails governance event in logs/ai_governance.json"
-curl -s -u "x:$KEY" -X PUT "$APP/api/toolguard/nemoclaw" -H 'Content-Type: application/json' -d "{\"enabled\": $( [ "$SAVED" = "True" ] && echo true || echo false )}" -o /dev/null
+curl -sk -u "x:$KEY" -X PUT "$APP/api/toolguard/nemoclaw" -H 'Content-Type: application/json' -d "{\"enabled\": $( [ "$SAVED" = "True" ] && echo true || echo false )}" -o /dev/null
 
 echo "== Tier 2: live NemoClaw sandbox =="
 if ! command -v nemoclaw >/dev/null || ! nemoclaw "$SANDBOX" status >/dev/null 2>&1; then

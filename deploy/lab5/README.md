@@ -109,7 +109,7 @@ Copy `deploy/lab5/workshop.example.yaml`, one per delivery. It holds no secrets:
 2. **Backup.** `.env` (byte for byte) and `medadvice.db` (SQLite online backup, safe while the app writes) go to `~/.pseudoco-lab5/backups/<workshop>-<UTC stamp>-<random>/` on the box, mode 0600 in a 0700 directory. Each run gets a new directory.
 3. **Lab 5 keys.** Only the keys of the 12.1 table change, `PUBLIC_BASE_URL` and `HEC_HOST` included. The CII key is `CII_ACCESS_TOKEN`, a token minted on the Mac (see "The CII token"); `CII_CLIENT_ID`, `CII_CLIENT_SECRET` and `CII_TOKEN_URL` are removed if an older `up` left them. The first live line of a key is replaced in place, and a missing key is appended. Every other line keeps its bytes, comments, quoting and line endings. The file is written atomically, with its mode kept. If the file changed since it was read, nothing is written.
 4. **Tunnel and DNS.** These are created through the Cloudflare API:
-   - a remotely managed tunnel `l5-<workshop>-<nn>`, with ingress `<host> -> http://localhost:8001`;
+   - a remotely managed tunnel `l5-<workshop>-<nn>`, with ingress `<host> -> http://localhost:8001`. When the box's `.env` sets `SSL_CERTFILE` (4.42.0+), the ingress is `https://localhost:8001` with `originServerName` set to the box's name (or `SSL_SERVER_NAME`), so cloudflared verifies its certificate;
    - a proxied CNAME `<host> -> <tunnel-id>.cfargotunnel.com`.
 
    `cloudflared` runs as `pseudoco-assistant-lab5-tunnel.service`. Its token sits in `/etc/pseudoco-assistant/lab5-tunnel.env` (root, 0600) and reaches cloudflared as `TUNNEL_TOKEN`, never on a command line.
@@ -120,7 +120,7 @@ Copy `deploy/lab5/workshop.example.yaml`, one per delivery. It holds no secrets:
    - `https://<host>/health` reports at least the required release;
    - `/api/server-info` shows `gated.duo_signin` enabled. If it is not, the gate's own reason is printed.
 
-The app's API is reached through an SSH-forwarded connection to the box's `127.0.0.1:8001`, so the access key never crosses the Show box's plain-http port.
+The app's API is reached through an SSH-forwarded connection to the box's `127.0.0.1:8001`, so the access key never crosses the Show box's public port. When the box's app serves HTTPS, TLS runs inside that channel, verified as the box's name (or `SSL_SERVER_NAME`).
 
 After the boxes, `up` creates a **participant account** for each box that came up (see "Participant accounts" below). Step 3 already put that account's username on the box's `IDENTITY_ALLOWED_USERS`, because the name is fixed. Then it puts the room personas' bypass codes on each card (see "Persona bypass codes").
 

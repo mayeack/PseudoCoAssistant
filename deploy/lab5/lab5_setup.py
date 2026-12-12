@@ -40,6 +40,7 @@ import argparse
 import csv
 import getpass
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -791,6 +792,9 @@ class Facts:
     app: Optional[remote.AppClient] = None
     dest: Optional[Dict[str, Any]] = None
     cloudflared: Optional[str] = None
+    # Set when the box's app serves HTTPS (SSL_CERTFILE): the name its
+    # certificate is verified as, by lab5-setup and by the tunnel (originServerName).
+    tls_name: str = ""
 
 
 @dataclass
@@ -971,7 +975,13 @@ def inspect_box(ctx: Ctx, rem: Any, box: BoxSpec, rep: BoxReport, full: bool = T
     facts.env_pin = envfile.get(lines, "APP_VERSION")
     facts.db_path = _db_path(box.checkout, lines)
     facts.code_version = _code_version(rem.read_file(f"{box.checkout}/backend/config.py"))
-    facts.app = remote.AppClient(rem, facts.access_key, box.app_port, settings_code=settings_code)
+    try:
+        facts.tls_name = box_tls_name(box, lines)
+    except Lab5Error as exc:
+        rep.block(str(exc))
+        return facts
+    facts.app = remote.AppClient(rem, facts.access_key, box.app_port, settings_code=settings_code,
+                                 tls_name=facts.tls_name)
 
     try:
         facts.health_version = str(facts.app.health().get("version") or "")
@@ -1095,8 +1105,10 @@ def check_box(ctx: Ctx, box: BoxSpec) -> BoxReport:
         view = cloudflare_view(ctx, box, record)
         for conflict in view["conflicts"]:
             rep.block(conflict)
+        service, origin_request = tunnel_origin(box, facts)
         rep.add("PLAN" if view["tunnel_action"] == "create" else "OK", "tunnel",
-                f"{view['tunnel_action']} {ws.tunnel_name(box)} -> http://localhost:{box.app_port}")
+                f"{view['tunnel_action']} {ws.tunnel_name(box)} -> {service}"
+                + (f" (originServerName {origin_request['originServerName']})" if origin_request else ""))
         rep.add("PLAN" if view["dns_action"] != "ok" else "OK", "dns",
                 f"{view['dns_action']} proxied CNAME {rep.hostname}")
         if facts.cloudflared:
@@ -1206,9 +1218,41 @@ def roll_back_env(ctx: Ctx, rem: Any, box: BoxSpec, facts: Facts, written: str,
                           "the box, then re-run up")
 
 
-def _ingress_ok(ingress: List[Dict[str, Any]], hostname: str, service: str) -> bool:
+def box_tls_name(box: BoxSpec, lines: List[str]) -> str:
+    """"" when the box's app serves plain http. When its .env sets SSL_CERTFILE
+    (4.42.0+, docs/identity.md "A Show box without a tunnel"): the name to
+    verify its certificate as, SSL_SERVER_NAME or else the box's own DNS name,
+    which a Show box's *.splunk.show certificate covers."""
+    if not (envfile.get(lines, "SSL_CERTFILE") or "").strip():
+        return ""
+    explicit = (envfile.get(lines, "SSL_SERVER_NAME") or "").strip().lower()
+    if explicit:
+        return explicit
+    host = box.host.strip().lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    raise Lab5Error(f"the app serves https (SSL_CERTFILE) but the box's host {host} is an IP address, "
+                    "which its certificate cannot name: set SSL_SERVER_NAME in the box's .env, or use "
+                    "the box's DNS name in workshop.yaml")
+
+
+def tunnel_origin(box: BoxSpec, facts: "Facts") -> Tuple[str, Dict[str, Any]]:
+    """The tunnel's origin in the scheme the box's app serves: http, or https
+    with originServerName so cloudflared verifies the certificate by its own
+    name (never noTLSVerify)."""
+    if facts.tls_name:
+        return f"https://localhost:{box.app_port}", {"originServerName": facts.tls_name}
+    return f"http://localhost:{box.app_port}", {}
+
+
+def _ingress_ok(ingress: List[Dict[str, Any]], hostname: str, service: str,
+                origin_request: Optional[Dict[str, Any]] = None) -> bool:
     return (len(ingress) >= 2 and ingress[0].get("hostname") == hostname
-            and ingress[0].get("service") == service and "hostname" not in ingress[-1])
+            and ingress[0].get("service") == service
+            and dict(ingress[0].get("originRequest") or {}) == dict(origin_request or {})
+            and "hostname" not in ingress[-1])
 
 
 def apply_tunnel(ctx: Ctx, rem: Any, box: BoxSpec, facts: Facts, record: Dict[str, Any],
@@ -1223,12 +1267,13 @@ def apply_tunnel(ctx: Ctx, rem: Any, box: BoxSpec, facts: Facts, record: Dict[st
         record["tunnel"] = {"id": tunnel_id, "name": name, "created_at": utc_now(), "deleted": False}
         ctx.state.save_box(box.nn, record)       # recorded before anything else can fail
         rep.add("CHANGED", "tunnel", f"created {name} ({tunnel_id})")
-    service = f"http://localhost:{box.app_port}"
-    if _ingress_ok(cf.tunnel_ingress(ctx.account_id, tunnel_id), fqdn, service):
-        rep.add("OK", "ingress", f"{fqdn} -> {service}")
+    service, origin_request = tunnel_origin(box, facts)
+    shown = f"{fqdn} -> {service}" + (f" (originServerName {facts.tls_name})" if facts.tls_name else "")
+    if _ingress_ok(cf.tunnel_ingress(ctx.account_id, tunnel_id), fqdn, service, origin_request):
+        rep.add("OK", "ingress", shown)
     else:
-        cf.set_tunnel_ingress(ctx.account_id, tunnel_id, fqdn, service)
-        rep.add("CHANGED", "ingress", f"{fqdn} -> {service}")
+        cf.set_tunnel_ingress(ctx.account_id, tunnel_id, fqdn, service, origin_request)
+        rep.add("CHANGED", "ingress", shown)
     token = cf.tunnel_token(ctx.account_id, tunnel_id)
     ctx.redactor.add(token)
     changed = remote.connector_install(rem, facts.cloudflared or "/usr/bin/cloudflared", ws.name, box.nn,
@@ -1688,7 +1733,12 @@ def _down_on_box(ctx: Ctx, rem: Any, box: BoxSpec, record: Dict[str, Any], rep: 
     ctx.redactor.add(key)
     settings_code = _settings_code(env_lines)
     ctx.redactor.add(settings_code)
-    app = remote.AppClient(rem, key, box.app_port, settings_code=settings_code)
+    try:
+        tls_name = box_tls_name(box, env_lines)
+    except Lab5Error as exc:
+        rep.add("WARN", "https", str(exc))
+        tls_name = ""
+    app = remote.AppClient(rem, key, box.app_port, settings_code=settings_code, tls_name=tls_name)
     scrubbed = []
     for backup in record.get("backups") or []:
         path = backup.get("env")

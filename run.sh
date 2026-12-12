@@ -127,11 +127,14 @@ python -m backend.host_capabilities 2>/dev/null || true
 echo ""
 echo "Starting PseudoCo Assistant v4..."
 echo ""
+# The scheme the app will serve: https when SSL_CERTFILE is set and loads.
+APP_URL=$(python -m backend.public_address local-url 2>/dev/null | sed 's/127\.0\.0\.1/localhost/') || true
+APP_URL=${APP_URL:-http://localhost:8001}
 echo "Access the application at:"
-echo "  📱 Chat Interface:    http://localhost:8001/app"
-echo "  📊 Admin Dashboard:   http://localhost:8001/admin-ui"
-echo "  📋 Governance Logs:   http://localhost:8001/governance-ui"
-echo "  📚 API Docs:          http://localhost:8001/docs"
+echo "  📱 Chat Interface:    $APP_URL/app"
+echo "  📊 Admin Dashboard:   $APP_URL/admin-ui"
+echo "  📋 Governance Logs:   $APP_URL/governance-ui"
+echo "  📚 API Docs:          $APP_URL/docs"
 echo ""
 echo "Press Ctrl+C to stop the server"
 echo ""

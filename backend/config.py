@@ -177,7 +177,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.42.0"
+    app_version: str = "4.43.0"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
@@ -192,6 +192,11 @@ class Settings(BaseSettings):
     # Splunk Web's *.splunk.show PEM, /opt/splunk/etc/auth/splunkweb/SplunkShow.pem.
     ssl_certfile: str = ""
     ssl_keyfile: str = ""
+    # The host name the certificate is verified as when the box's own tools
+    # connect on loopback (a Cloudflare tunnel's originServerName). Empty =
+    # derived: the PUBLIC_BASE_URL host when the certificate covers it, else
+    # its first name, else <instance-id>.<domain> for a wildcard on EC2.
+    ssl_server_name: str = ""
 
     # Identity of the box serving this instance, shown in the UI footer so a
     # multi-server deployment (Mac vs EC2 vs …) is distinguishable at a glance.

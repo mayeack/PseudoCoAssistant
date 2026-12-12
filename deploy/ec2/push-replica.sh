@@ -193,6 +193,8 @@ print(next((x['id'] for x in json.load(sys.stdin) if x.get('name')=='$TUNNEL_NAM
   fi
 
   # Purpose-built config for THIS box, advertising only its own hostname.
+  # http here; ec2-bootstrap.sh switches it to https + originServerName once
+  # the box's final .env sets SSL_CERTFILE (backend/public_address.py).
   cat > "$STAGE/config.yml" <<CFG
 tunnel: $TUNNEL_ID
 credentials-file: $HOME/.cloudflared/$TUNNEL_ID.json

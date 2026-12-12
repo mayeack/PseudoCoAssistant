@@ -111,10 +111,13 @@ class CloudflareAPI:
                             missing_ok=True) or {}
         return list(((result.get("config") or {}).get("ingress")) or [])
 
-    def set_tunnel_ingress(self, account: str, tunnel_id: str, hostname: str, service: str) -> None:
+    def set_tunnel_ingress(self, account: str, tunnel_id: str, hostname: str, service: str,
+                           origin_request: Optional[Dict[str, Any]] = None) -> None:
+        """``origin_request`` carries ``originServerName`` for an https origin, so
+        cloudflared verifies the box's certificate by its own name."""
         self._call("PUT", f"/accounts/{account}/cfd_tunnel/{tunnel_id}/configurations",
                    body={"config": {"ingress": [
-                       {"hostname": hostname, "service": service, "originRequest": {}},
+                       {"hostname": hostname, "service": service, "originRequest": dict(origin_request or {})},
                        {"service": "http_status:404"},
                    ]}})
 
