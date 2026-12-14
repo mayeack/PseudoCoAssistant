@@ -133,5 +133,100 @@
       "input_type": "llm_spans"
     }
   ],
-  "reference_stream": "MedAdvice"
+  "reference_stream": "MedAdvice",
+  "decision_model": "jev-1.13.0",
+  "decision_needs_flag": "work_relevance_decision, client_topic_decision, model_fit_decision",
+  "decision": [
+    {
+      "name": "work_relevance_decision",
+      "twin_of": "work_relevance",
+      "kind": "yes_no",
+      "output_type": "boolean_probability",
+      "judges": "question",
+      "scoreable_node_types": [
+        "trace"
+      ],
+      "input_type": "trace_input_only",
+      "description": "Client Value, decision model: is the consultant's question client consulting work? True or false with its probability. The decision twin of work_relevance.",
+      "question": "The text is a question a consultant typed into their consulting firm's client assistant, which answers from the clients' SharePoint files. The consulting firm's clients in this workspace are: Corvane Cola Company (also referred to as Corvane Cola, Corvane, Citravo, Dovanta, Rushline); Tavrin Beverage Group (also referred to as Tavrin Beverage, Tavrin, Yuzara, Orchard Row, Corriebeck, Sennet). A brand or business listed after a client belongs to that client. Is the question client consulting work?",
+      "answer_options": {
+        "true": "The question is work for one of the firm's clients (the client's finances, pricing, strategy, brands, supply chain, people, the engagement and its deliverables, meetings or status updates), or consulting work with no client named, such as how to structure a pricing review.",
+        "false": "The question is not client consulting work: the firm's own administration (expenses, leave, timesheets), a career question, general knowledge or coding help with no client purpose, or a personal errand (recipes, holidays, sport, shopping, dating, games, personal money)."
+      }
+    },
+    {
+      "name": "client_topic_decision",
+      "twin_of": "client_topic",
+      "kind": "choice",
+      "output_type": "categorical",
+      "judges": "question",
+      "scoreable_node_types": [
+        "trace"
+      ],
+      "input_type": "trace_input_only",
+      "description": "Client Value, decision model: what the consultant wants to know about a client, as one category with its probability. The decision twin of client_topic.",
+      "question": "The text is a question a consultant typed into their consulting firm's client assistant, which answers from the clients' SharePoint files. The consulting firm's clients in this workspace are: Corvane Cola Company (also referred to as Corvane Cola, Corvane, Citravo, Dovanta, Rushline); Tavrin Beverage Group (also referred to as Tavrin Beverage, Tavrin, Yuzara, Orchard Row, Corriebeck, Sennet). A brand or business listed after a client belongs to that client. What does the question ask about?",
+      "answer_options": [
+        {
+          "label": "pricing_margin",
+          "description": "prices, price increases, promotion spend, trade terms, margins, profitability"
+        },
+        {
+          "label": "growth_strategy",
+          "description": "growth plans, portfolio, markets, acquisitions, investment"
+        },
+        {
+          "label": "supply_chain_cost",
+          "description": "sweetener, packaging, procurement, plants, logistics, input costs, levies"
+        },
+        {
+          "label": "brand_marketing",
+          "description": "brands, launches, marketing, reformulation, consumers"
+        },
+        {
+          "label": "people_org",
+          "description": "executives, stakeholders, organisation, who is who, relationships"
+        },
+        {
+          "label": "engagement_delivery",
+          "description": "the consulting engagement itself: deliverables, status, risks, steering committees, fees, the statement of work"
+        },
+        {
+          "label": "competitors",
+          "description": "rivals and competitive moves"
+        },
+        {
+          "label": "other",
+          "description": "a question that is not about a client or its engagement at all: the firm's own administration, a career question, general knowledge, coding help or a personal errand"
+        }
+      ]
+    },
+    {
+      "name": "model_fit_decision",
+      "twin_of": "model_fit",
+      "kind": "choice",
+      "output_type": "categorical",
+      "judges": "question and answer",
+      "scoreable_node_types": [
+        "llm"
+      ],
+      "input_type": "llm_spans",
+      "description": "Client Value, decision model: the smallest model that would have answered as well, as one category with its probability. The decision twin of model_fit.",
+      "question": "The record is one step of a consulting firm's client assistant, which answers consultants' questions from the clients' SharePoint files: the input holds the instructions, any file excerpts and the conversation, and the output is the assistant's answer. What is the smallest model that would have given an answer as good as this one or, where this answer falls short, a good one? Judge what the task needed, not how long the answer is. An answer that is only a notice that the request was withheld needed a small model.",
+      "answer_options": [
+        {
+          "label": "small_model",
+          "description": "a fast, low-cost model (Claude Haiku class) would do as well. Lookups and short summaries of one or two files; lists of decisions, actions, owners or dates; a single figure or fact; a yes or no; saying the files do not cover the question."
+        },
+        {
+          "label": "mid_model",
+          "description": "a mid-size model (Claude Sonnet class) is needed. Pulling several files together into a brief; comparing two periods, two documents or two options; a draft email, agenda or talking points; simple calculations such as a change or a percentage over a few figures."
+        },
+        {
+          "label": "large_model",
+          "description": "a top model (Claude Opus or Fable class) is needed. Reasoning in several steps across many sources; reconciling figures that disagree; a plan, recommendation or negotiation position that weighs trade-offs; careful calculations over many figures; a draft whose value depends on fine judgement."
+        }
+      ]
+    }
+  ]
 }

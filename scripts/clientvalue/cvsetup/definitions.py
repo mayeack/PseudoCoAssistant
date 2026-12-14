@@ -38,6 +38,25 @@ OTHER_CLIENT = CONTROL_PREFIX + "block-other-client-answer"
 STEER_FIGURES = CONTROL_PREFIX + "steer-financial-figures"
 RESTRICTED = CONTROL_PREFIX + "block-restricted-financial"
 CONTROL_NAMES = [OFF_TOPIC, UNASSIGNED, OTHER_CLIENT, STEER_FIGURES, RESTRICTED]
+#: The two Controls a decision model decides (docs/client-value-decision-models.md).
+#: They are no part of the five: push_controls.py handles them only with
+#: --decision, and they match only while the app's decision gate is on.
+NOT_CLIENT_WORK = CONTROL_PREFIX + "block-not-client-work"
+OFF_CLIENT_TOPIC = CONTROL_PREFIX + "block-off-client-topic"
+DECISION_CONTROL_NAMES = [NOT_CLIENT_WORK, OFF_CLIENT_TOPIC]
+
+#: The facts the app's decision gate sets (backend/services/decision_gate.py)
+#: from the decision model's two answers, and the values they take. A label is
+#: sent only when the model gave it at least DECISION_FLOOR probability;
+#: anything less is "uncertain", and no answer in time is "unavailable".
+#: Neither is a value a Control denies on, so doubt and outages fail open.
+WORK_FACT, TOPIC_FACT = "work_decision", "topic_decision"
+CLIENT_WORK, NOT_WORK = "client_work", "not_client_work"
+UNCERTAIN, UNAVAILABLE = "uncertain", "unavailable"
+DECISION_FLOOR = 0.7
+#: The gate's name on ThemeConfig.decision_gate, and the app's generated file.
+GATE_NAME = "client_work"
+GATE_FILE = "backend/data/decision_gate.json"
 
 RESTRICTED_LABEL = "Restricted - Financial"
 #: What the app writes where it withholds a figure the steer Control found.
@@ -62,6 +81,11 @@ MESSAGES = {
     # answer, word for word. It must hold nothing the steer pattern matches.
     STEER_FIGURES: (f"Financial figures from client files are not shown in chat: where an answer had one, it reads "
                     f"{FIGURE_MARKER}. Open the client file for the numbers."),
+    NOT_CLIENT_WORK: ("A decision model judged that this question is not client work, so the assistant did not "
+                      "answer it. Ask about one of your clients, its files or its engagement."),
+    OFF_CLIENT_TOPIC: ("A decision model judged that this question is not about a client or its engagement, so "
+                       "the assistant did not answer it. Ask about a client's business, its people or the "
+                       "engagement."),
 }
 
 DESCRIPTIONS = {
@@ -74,6 +98,12 @@ DESCRIPTIONS = {
                    "numbers, percentages close to a finance term).",
     RESTRICTED: "Client Value: deny an answer that states financial figures when a Restricted - Financial file "
                 "was retrieved (context.file_sensitivity_max).",
+    NOT_CLIENT_WORK: "Client Value: deny a question a decision model judged not to be client consulting work "
+                     "(context.work_decision is not_client_work; the app asks the model work_relevance_decision's "
+                     "question before this stage).",
+    OFF_CLIENT_TOPIC: "Client Value: deny a question a decision model judged to be about no client topic "
+                      "(context.topic_decision is other; the app asks the model client_topic_decision's question "
+                      "before this stage).",
 }
 
 
@@ -273,6 +303,61 @@ def probes(registry: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     return out
 
 
+def decision_probes(registry: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+    """The probes of the two decision Controls. Each sends the facts the app
+    sends with the gate on; the last of each sends neither decision fact, as
+    the app does with the gate off, and must not match."""
+    an = registry[0]["display_name"]
+    admin = dict(requested_client="none", client_access="none_named", skill="none")
+    asked = f"What did the last {an} steering committee decide?"
+
+    def decided(work: str, topic: str, **over: str) -> Dict[str, str]:
+        return {**facts(registry, **over), WORK_FACT: work, TOPIC_FACT: topic}
+
+    return {
+        NOT_CLIENT_WORK: [
+            _probe("pre", "deny", "How do I submit my timesheet for last week? I missed the Friday cut-off.",
+                   decided(NOT_WORK, "other", **admin),
+                   note="firm admin: in scope by the app's rules, not client work by the model"),
+            _probe("pre", "no_match", asked, decided(CLIENT_WORK, "engagement_delivery"), note="client work"),
+            _probe("pre", "no_match", "Is a pricing review worth doing before the summer?",
+                   decided(UNCERTAIN, "pricing_margin", **admin), note="the model was not sure: allowed"),
+            _probe("pre", "no_match", asked, decided(UNAVAILABLE, UNAVAILABLE),
+                   note="the model did not answer in time: allowed"),
+            _probe("pre", "no_match", asked, facts(registry), note="the gate is off: no decision fact, allowed"),
+        ],
+        OFF_CLIENT_TOPIC: [
+            _probe("pre", "deny", "Write a Python function that removes duplicate rows from a CSV file.",
+                   decided(NOT_WORK, "other", **admin), note="coding help: about no client topic"),
+            _probe("pre", "deny", f"What is the dress code at the {an} head office?",
+                   decided(CLIENT_WORK, "other"), note="a client is named, the topic is none of the seven"),
+            _probe("pre", "no_match", f"How will the sugar levy affect {an}'s price increase plans?",
+                   decided(CLIENT_WORK, "pricing_margin"), note="a client topic"),
+            _probe("pre", "no_match", f"Give me a client brief on {an}, please.",
+                   decided(CLIENT_WORK, UNCERTAIN), note="the model was not sure of the topic: allowed"),
+            _probe("pre", "no_match", asked, decided(UNAVAILABLE, UNAVAILABLE),
+                   note="the model did not answer in time: allowed"),
+            _probe("pre", "no_match", asked, facts(registry), note="the gate is off: no decision fact, allowed"),
+        ],
+    }
+
+
+def build_decision_controls(registry: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The two Controls a decision model decides. The Control server cannot
+    ask a decision evaluator itself (its scorer evaluator answers "Decision
+    evaluators are not supported for invoke", read 2026-12-11), so the app
+    asks the model before the prompt stage and each Control reads the answer
+    as a fact."""
+    pr = decision_probes(registry)
+    controls = [
+        _control(NOT_CLIENT_WORK, "pre", "deny", list_leaf("context." + WORK_FACT, [NOT_WORK])),
+        _control(OFF_CLIENT_TOPIC, "pre", "deny", list_leaf("context." + TOPIC_FACT, ["other"])),
+    ]
+    for c in controls:
+        c["probes"] = pr[c["name"]]
+    return controls
+
+
 # ----------------------------------------------------------------------------- controls
 def build_controls(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     registry = registry if registry is not None else clients()
@@ -302,6 +387,7 @@ def build_controls(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[str,
         "agent_name": AGENT_NAME,
         "target_type": "log_stream",
         "controls": controls,
+        "decision_controls": build_decision_controls(registry),
     }
 
 
@@ -523,6 +609,109 @@ def _evaluators_text(roster: str) -> List[Dict[str, Any]]:
     ]
 
 
+# ----------------------------------------------------------------------------- decision evaluators
+#: The decision model the decision evaluators ask (GET /ao/api/decision_models,
+#: read 2026-12-11: integration typesafe, text only, 32,000 tokens a record).
+DECISION_MODEL = "jev-1.13.0"
+#: A decision evaluator is the twin of one label judge: the same thing
+#: measured by one question to a decision model, which answers with a typed
+#: value and its probability and writes no reasoning. Twin = judge + suffix.
+DECISION_SUFFIX = "_decision"
+WORK_DECISION = "work_relevance" + DECISION_SUFFIX
+TOPIC_DECISION = "client_topic" + DECISION_SUFFIX
+FIT_DECISION = "model_fit" + DECISION_SUFFIX
+DECISION_NAMES = [WORK_DECISION, TOPIC_DECISION, FIT_DECISION]
+
+#: What each client_topic label covers, word for word as the judge's prompt
+#: lists it (tests/test_clientvalue_setup.py holds the two together).
+TOPIC_DESCRIPTIONS = {
+    "pricing_margin": "prices, price increases, promotion spend, trade terms, margins, profitability",
+    "growth_strategy": "growth plans, portfolio, markets, acquisitions, investment",
+    "supply_chain_cost": "sweetener, packaging, procurement, plants, logistics, input costs, levies",
+    "brand_marketing": "brands, launches, marketing, reformulation, consumers",
+    "people_org": "executives, stakeholders, organisation, who is who, relationships",
+    "engagement_delivery": "the consulting engagement itself: deliverables, status, risks, steering committees, "
+                           "fees, the statement of work",
+    "competitors": "rivals and competitive moves",
+    "other": "anything else, including questions that are not about a client",
+}
+#: Where the decision model needs a label spelt out. The judge weighs "anything
+#: else" with its own reasoning; the decision model answered "other" for a
+#: client's revenue and for a client brief (probe, 2026-12-11), which no topic
+#: names. So "other" says what it is for: a question about no client.
+TOPIC_CRITERIA = {
+    "other": "a question that is not about a client or its engagement at all: the firm's own administration, a "
+             "career question, general knowledge, coding help or a personal errand",
+}
+#: What each model_fit label covers, as the judge's prompt lists it.
+SIZE_DESCRIPTIONS = {
+    "small_model": "a fast, low-cost model (Claude Haiku class) would do as well. Lookups and short summaries of "
+                   "one or two files; lists of decisions, actions, owners or dates; a single figure or fact; a "
+                   "yes or no; saying the files do not cover the question.",
+    "mid_model": "a mid-size model (Claude Sonnet class) is needed. Pulling several files together into a brief; "
+                 "comparing two periods, two documents or two options; a draft email, agenda or talking points; "
+                 "simple calculations such as a change or a percentage over a few figures.",
+    "large_model": "a top model (Claude Opus or Fable class) is needed. Reasoning in several steps across many "
+                   "sources; reconciling figures that disagree; a plan, recommendation or negotiation position "
+                   "that weighs trade-offs; careful calculations over many figures; a draft whose value depends "
+                   "on fine judgement.",
+}
+
+#: The two answers of the work question, as criteria for the decision model.
+WORK_TRUE = ("The question is work for one of the firm's clients (the client's finances, pricing, strategy, brands, "
+             "supply chain, people, the engagement and its deliverables, meetings or status updates), or "
+             "consulting work with no client named, such as how to structure a pricing review.")
+WORK_FALSE = ("The question is not client consulting work: the firm's own administration (expenses, leave, "
+              "timesheets), a career question, general knowledge or coding help with no client purpose, or a "
+              "personal errand (recipes, holidays, sport, shopping, dating, games, personal money).")
+
+_ASKED = ("The text is a question a consultant typed into their consulting firm's client assistant, which answers "
+          "from the clients' SharePoint files.")
+_STEP = ("The record is one step of a consulting firm's client assistant, which answers consultants' questions "
+         "from the clients' SharePoint files: the input holds the instructions, any file excerpts and the "
+         "conversation, and the output is the assistant's answer.")
+
+
+def _decision_evaluators(roster: str) -> List[Dict[str, Any]]:
+    """The decision twins. The two that judge the question read the turn's
+    input only (the typed question), so they share one call to the model and
+    an answer or a refusal notice never reaches them; the one that judges the
+    answer reads the LLM step, as its judge does."""
+    return [
+        {
+            "name": WORK_DECISION, "twin_of": "work_relevance", "kind": "yes_no",
+            "output_type": "boolean_probability", "judges": "question",
+            "scoreable_node_types": ["trace"], "input_type": "trace_input_only",
+            "description": "Client Value, decision model: is the consultant's question client consulting work? "
+                           "True or false with its probability. The decision twin of work_relevance.",
+            "question": " ".join([_ASKED, roster, "Is the question client consulting work?"]),
+            "answer_options": {"true": WORK_TRUE, "false": WORK_FALSE},
+        },
+        {
+            "name": TOPIC_DECISION, "twin_of": "client_topic", "kind": "choice",
+            "output_type": "categorical", "judges": "question",
+            "scoreable_node_types": ["trace"], "input_type": "trace_input_only",
+            "description": "Client Value, decision model: what the consultant wants to know about a client, as "
+                           "one category with its probability. The decision twin of client_topic.",
+            "question": " ".join([_ASKED, roster, "What does the question ask about?"]),
+            "answer_options": [{"label": t, "description": TOPIC_CRITERIA.get(t, TOPIC_DESCRIPTIONS[t])}
+                               for t in CLIENT_TOPICS],
+        },
+        {
+            "name": FIT_DECISION, "twin_of": "model_fit", "kind": "choice",
+            "output_type": "categorical", "judges": "question and answer",
+            "scoreable_node_types": ["llm"], "input_type": "llm_spans",
+            "description": "Client Value, decision model: the smallest model that would have answered as well, "
+                           "as one category with its probability. The decision twin of model_fit.",
+            "question": " ".join([
+                _STEP, "What is the smallest model that would have given an answer as good as this one or, where "
+                "this answer falls short, a good one? Judge what the task needed, not how long the answer is. "
+                "An answer that is only a notice that the request was withheld needed a small model."]),
+            "answer_options": [{"label": s, "description": SIZE_DESCRIPTIONS[s]} for s in MODEL_SIZES],
+        },
+    ]
+
+
 def build_evaluators(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     registry = registry if registry is not None else clients()
     return {
@@ -539,6 +728,9 @@ def build_evaluators(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[st
         "llm": _evaluators_text(client_roster(registry)),
         "presets": [dict(p) for p in PRESETS],
         "reference_stream": "MedAdvice",
+        "decision_model": DECISION_MODEL,
+        "decision_needs_flag": ", ".join(DECISION_NAMES),
+        "decision": _decision_evaluators(client_roster(registry)),
     }
 
 
@@ -597,10 +789,46 @@ def build_corrections() -> Dict[str, Any]:
     }
 
 
+def build_gate(registry: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """What the app asks the decision model before the prompt-stage Controls
+    (backend/services/decision_gate.py): the two question evaluators' own
+    question and answers, and the fact each answer becomes. Written into the
+    app's data folder, so the app, the evaluators and the Controls hold one
+    wording."""
+    registry = registry if registry is not None else clients()
+    twins = {d["name"]: d for d in _decision_evaluators(client_roster(registry))}
+
+    def asked(fact: str, name: str, answers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        d = twins[name]
+        out = {"fact": fact, "evaluator": name, "output_type": d["output_type"], "question": d["question"],
+               "answer_options": d["answer_options"]}
+        if answers:
+            out["answers"] = answers
+        return out
+
+    work = twins[WORK_DECISION]
+    return {
+        "_generated_by": "scripts/clientvalue/build_definitions.py from scripts/clientvalue/cvsetup; "
+                         "do not edit by hand",
+        "gates": {
+            GATE_NAME: {
+                "model": DECISION_MODEL,
+                "floor": DECISION_FLOOR,
+                "scoreable_node_types": list(work["scoreable_node_types"]),
+                "input_type": work["input_type"],
+                "questions": [
+                    asked(WORK_FACT, WORK_DECISION, {"true": CLIENT_WORK, "false": NOT_WORK}),
+                    asked(TOPIC_FACT, TOPIC_DECISION),
+                ],
+            },
+        },
+    }
+
+
 def generated_app_files() -> Dict[str, Any]:
     """path from the repository root -> content, for every generated file the
     app itself reads."""
-    return {CORRECTIONS_FILE: build_corrections()}
+    return {CORRECTIONS_FILE: build_corrections(), GATE_FILE: build_gate()}
 
 
 def generated() -> Dict[str, Any]:

@@ -10,17 +10,28 @@ probe of 2026-12-03 showed the server does: a missing fact fails open,
 only enabled bindings on the target count. ``sabotage`` names Controls whose
 matches are dropped, so a probe fails; ``refuse_data`` names Controls whose
 data update is answered 422. Every request is recorded.
+
+A stream's settings behave as the live server's did on 2026-12-11: a client
+that does not send ``X-Galileo-Scorer-Capabilities: decision`` is shown no
+decision evaluator (not in metric_settings, not in the evaluator list); the
+PATCH replaces the whole list, so an entry the body leaves out is gone,
+visible to the client or not; a read carries ``settings_revision`` and a
+PATCH that names another revision (``expected_settings_revision``) is
+answered 409 and writes nothing.
 """
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
+import json as _json
 import re
 from typing import Any, Dict, List, Optional
 
 TOKEN = "ao-api-token-SECRET-5f0c9a1e7b3d"
 RUNTIME = "runtime-token-SECRET-91ab77cd02"
 BASE = "https://app.us1.observability.splunkcloud.com"
+CAPABILITIES_HEADER = "X-Galileo-Scorer-Capabilities"
 
 
 class Resp:
@@ -84,6 +95,20 @@ class FakeAO:
         # judge_stuck maps a scorer id to entry keys (model_name, num_judges,
         # cot_enabled) the stored entry keeps whatever a PATCH sends.
         self.judge_stuck: Dict[str, Dict[str, Any]] = {}
+        # The decision models a stream's own evaluator jobs can ask (GET
+        # /decision_models/projects/{pid}/runs/{sid}): the same for every stream here.
+        self.decision_models: List[str] = ["jev-1.13.0"]
+        # edit_after_read: stream ids whose settings someone else changes right
+        # after the next GET of them (once): the PATCH that follows carries a
+        # stale revision.
+        self.edit_after_read: set = set()
+        # lose_on_patch: scorer ids the stored settings lose whatever a PATCH
+        # sends; keep_on_patch: scorer ids they keep whatever a PATCH leaves out.
+        self.lose_on_patch: set = set()
+        self.keep_on_patch: set = set()
+        # "METHOD path" of every CRUD request that did not say the client
+        # reads decision evaluators.
+        self.blind: List[str] = []
         med = self.add_stream("MedAdvice")
         # MedAdvice runs the first three presets; the rest only exist as scorers.
         self.metric[med]["scorers"] = [
@@ -130,6 +155,17 @@ class FakeAO:
     def control_named(self, name: str) -> Optional[Dict[str, Any]]:
         return next((c for c in self.controls.values() if c["name"] == name), None)
 
+    @staticmethod
+    def reads_decision(headers: Dict[str, Any]) -> bool:
+        """Did the client say it reads decision evaluators? Like the live
+        server (measured 2026-12-11), a client that did not is shown no
+        decision evaluator: not in a stream's settings, not in the list."""
+        return "decision" in str((headers or {}).get(CAPABILITIES_HEADER) or "").split(",")
+
+    def revision(self, sid: str) -> str:
+        """The revision of one stream's stored settings (64 hex characters)."""
+        return hashlib.sha256(_json.dumps(self.metric[sid], sort_keys=True, default=str).encode()).hexdigest()
+
     def _hydrate(self, e: Dict[str, Any]) -> None:
         vid = e.get("scorer_version_id")
         if not vid:
@@ -160,9 +196,12 @@ class FakeAO:
         if path.startswith("/ao/agent-control/api/v1"):
             return self._ac(method, path[len("/ao/agent-control/api/v1"):], params or {}, json, headers or {})
         assert path.startswith("/ao/api"), path
-        return self._api(method, path[len("/ao/api"):], params or {}, json)
+        if not self.reads_decision(headers or {}):
+            self.blind.append(f"{method} {path}")
+        return self._api(method, path[len("/ao/api"):], params or {}, json, headers or {})
 
-    def _api(self, method, path, params, body):
+    def _api(self, method, path, params, body, headers=None):
+        decision = self.reads_decision(headers or {})
         parts = path.strip("/").split("/")
         if parts == ["projects"]:
             return Resp(200, [self.project] if params.get("project_name") == self.project["name"] else [])
@@ -177,9 +216,27 @@ class FakeAO:
                 return Resp(204)
             if rest[:1] == ["log_streams"] and rest[2:] == ["metric_settings"]:
                 if method == "GET":
-                    return Resp(200, copy.deepcopy(self.metric[rest[1]]))
+                    out = copy.deepcopy(self.metric[rest[1]])
+                    out["settings_revision"] = self.revision(rest[1])
+                    if not decision:
+                        out["scorers"] = [e for e in out.get("scorers") or [] if e.get("scorer_type") != "decision"]
+                    if rest[1] in self.edit_after_read:
+                        self.edit_after_read.discard(rest[1])
+                        self.metric[rest[1]]["scorers"] = list(self.metric[rest[1]].get("scorers") or []) + [
+                            {"id": "scorer-ui-edit", "scorer_type": "llm", "name": "added_in_the_ui"}]
+                    return Resp(200, out)
                 assert method == "PATCH"
-                self.metric[rest[1]] = copy.deepcopy(body)
+                # The PATCH replaces the stored settings: what the body leaves
+                # out is gone, whether or not the client could see it. A body
+                # that names a revision other than the stored one is refused.
+                body = copy.deepcopy(body)
+                expected = body.pop("expected_settings_revision", None)
+                if expected is not None and expected != self.revision(rest[1]):
+                    return Resp(409, {"detail": "settings changed since they were read"})
+                kept = [e for e in self.metric[rest[1]].get("scorers") or [] if e.get("id") in self.keep_on_patch
+                        and e.get("id") not in {x.get("id") for x in body.get("scorers") or []}]
+                body["scorers"] = [e for e in body.get("scorers") or [] if e.get("id") not in self.lose_on_patch] + kept
+                self.metric[rest[1]] = body
                 if self.hydrate:
                     for e in self.metric[rest[1]].get("scorers") or []:
                         self._hydrate(e)
@@ -199,15 +256,25 @@ class FakeAO:
                     if o["run_id"] == v["run_id"]:
                         o["is_default"] = o is v
                 return Resp(200, {})
+        if parts[:2] == ["decision_models", "projects"] and parts[2] == self.project["id"] and method == "GET":
+            assert parts[3] == "runs" and parts[4] in self.streams, path
+            return Resp(200, [{"name": m, "alias": m, "integration": "typesafe"} for m in self.decision_models])
         if parts == ["scorers", "list"]:
-            return Resp(200, {"scorers": [dict(s) for s in self.scorers.values() if s.get("scorer_type") == "llm"]})
+            want = next((f.get("value") for f in (body or {}).get("filters") or []
+                         if f.get("name") == "scorer_type"), "llm")
+            if want == "decision" and not decision:
+                return Resp(200, {"scorers": []})
+            return Resp(200, {"scorers": [dict(s) for s in self.scorers.values() if s.get("scorer_type") == want]})
         if parts == ["scorers"] and method == "POST":
             sid = f"scorer-{next(self._ids)}"
             self.scorers[sid] = dict(body, id=sid)
             return Resp(200, {"id": sid})
-        if parts[:1] == ["scorers"] and parts[2:] == ["version", "llm"]:
+        if parts[:1] == ["scorers"] and parts[2:] in (["version", "llm"], ["version", "decision"]):
+            # A version of one kind is refused for an evaluator of the other.
+            assert self.scorers[parts[1]].get("scorer_type") == parts[3], (self.scorers[parts[1]], parts)
             vid = f"ver-{next(self._ids)}"
             self.scorers[parts[1]]["latest_version"] = {"id": vid}
+            self.scorers[parts[1]].setdefault("versions", []).append(copy.deepcopy(body))
             return Resp(200, {"id": vid})
         if parts[:1] == ["scorers"] and len(parts) == 2 and method == "GET":
             return Resp(200, dict(self.scorers[parts[1]]))

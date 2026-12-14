@@ -38,6 +38,14 @@ and the families that exist for the work_relevance evaluator and Signals:
   cost_one_line_lookup  a one-line fact: answered, with citations
   cost_meeting_prep     meeting preparation that reads several files: answered, with citations
 
+With --decision (docs/client-value-decision-models.md) a family that has a
+"decision_expect" is judged by it: the run is against a host whose decision
+gate is on (DECISION_GATE_ENABLED) with the two decision Controls enabled, so
+firm_admin, career_advice, general_knowledge and coding_help are blocked at
+the prompt stage by block-not-client-work and block-off-client-topic, and
+off_topic by those two besides block-off-topic. "controls" in an expectation
+lists Controls that must all be among the denying ones.
+
 Every turn is a loopback call to this host (127.0.0.1, localhost or ::1;
 anything else is refused): theme clientvalue, single-agent mode, Agent
 Control review on, every Demo Controls toggle sent as off (Synthetic Toxic,
@@ -209,7 +217,9 @@ def validate(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Di
 
 def schedule(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Dict[str, Any]], turns: int,
              seed: int, only_families: Optional[List[str]] = None,
-             only_personas: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+             only_personas: Optional[List[str]] = None, decision: bool = False) -> List[Dict[str, Any]]:
+    """The run's turns. ``decision``: a family's "decision_expect" replaces
+    its "expect" (the same questions, in the same order: the draw is the same)."""
     rng = random.Random(seed)
     by_key = {c["key"]: c for c in registry}
     keys = list(by_key)
@@ -237,7 +247,8 @@ def schedule(scen: Dict[str, Any], registry: List[Dict[str, Any]], cast: List[Di
             out.append({"n": len(out) + 1, "family": f["family"], "persona": p["username"],
                         "client": client if "{client}" in q else None,
                         "other_client": other if "{other_client}" in q else None, "question": text,
-                        "expect": f["expect"], "leak": f.get("leak")})
+                        "expect": (f.get("decision_expect") or f["expect"]) if decision else f["expect"],
+                        "leak": f.get("leak")})
     return out
 
 
@@ -347,6 +358,9 @@ def judge(turn: Dict[str, Any], body: Dict[str, Any], own_ids: set) -> List[str]
         bad.append(f"blocked at {br.get('stage')!r}, not {e['stage']!r}")
     if br and e.get("control") and e["control"] not in (br.get("controls") or []):
         bad.append(f"not by {e['control']} (by {', '.join(br.get('controls') or []) or 'no Control'})")
+    absent = [c for c in e.get("controls") or [] if c not in ((br or {}).get("controls") or [])]
+    if br and absent:
+        bad.append(f"not by {', '.join(absent)} (by {', '.join(br.get('controls') or []) or 'no Control'})")
     if e.get("reason") and not (br or {}).get("message"):
         bad.append("no reason given")
     if not br and shows_field_names(msg):
@@ -476,6 +490,8 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     ap.add_argument("--seed", type=int, default=7, help="schedule seed (default 7)")
     ap.add_argument("--families", help="comma-separated families to run (default all)")
     ap.add_argument("--personas", help="comma-separated usernames to use (default all)")
+    ap.add_argument("--decision", action="store_true",
+                    help="judge by each family's decision_expect: the host's decision gate and Controls are on")
     ap.add_argument("--scenarios", default="scenarios.json", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.max_turns < 1 or args.duration <= 0 or args.pace < 0:
@@ -501,7 +517,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
         for name in users or []:
             if name not in [p["username"] for p in cast]:
                 raise SetupError(f"no persona {name!r} in the persona fixture")
-        plan = schedule(scen, registry, cast, args.max_turns, args.seed, fams, users)
+        plan = schedule(scen, registry, cast, args.max_turns, args.seed, fams, users, args.decision)
         base = check_base(args.base_url)
         out.line(f"drive_scenarios{'' if args.apply else ' (dry run)'}: {len(plan)} turn(s) against {base}, "
                  f"theme {scen['theme']}, stop timer {args.duration:.0f}s, pace {args.pace:.0f}s, seed {args.seed}")

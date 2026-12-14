@@ -182,6 +182,13 @@ class ThemeConfig:
     # were; the global override, when on, wins for every theme.
     emit_model: str = ""
     emit_provider: str = ""
+    # The decision gate this theme's prompts go through (since 4.42.0,
+    # docs/client-value-decision-models.md): the name of a gate in
+    # backend/data/decision_gate.json, whose questions a decision model
+    # answers before the Agent Control prompt stage so the Controls can read
+    # the answers as facts. Empty (the default) or DECISION_GATE_ENABLED off:
+    # the theme's chain is exactly what it was. Read it, never the theme key.
+    decision_gate: str = ""
 
     @property
     def workspace_dir(self) -> Optional[Path]:

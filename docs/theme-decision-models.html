@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MedAdvice and Retail decision models — PseudoCo Assistant</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; line-height: 1.55; }
+  h1, h2, h3 { color: #111827; line-height: 1.25; }
+  h1 { font-size: 1.9rem; border-bottom: 2px solid #e5e7eb; padding-bottom: .4rem; }
+  h2 { font-size: 1.35rem; margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: .25rem; }
+  h3 { font-size: 1.1rem; margin-top: 1.4rem; }
+  code { background: #f3f4f6; padding: .1rem .3rem; border-radius: 3px; font-size: .92em; }
+  pre { background: #f3f4f6; padding: .8rem 1rem; border-radius: 6px; overflow-x: auto; font-size: .88em; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid #e5e7eb; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .25rem 0; }
+</style>
+</head>
+<body>
+<h1 id="medadvice-and-retail-decision-models">MedAdvice and Retail decision models</h1>
+<p>Since 4.42.0, MedAdvice and Retail have their own decision gates, the same mechanism Client Value uses (<a href="client-value-decision-models.md">Client Value decision models</a>). A Splunk Agent Observability decision model judges each typed question before the Agent Control prompt stage. Two Controls per theme refuse what the model judged out of bounds, before any chat model runs.</p>
+<table>
+<thead>
+<tr>
+<th>Theme</th>
+<th>Gate</th>
+<th>What is refused</th>
+<th>What is still answered</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MedAdvice</td>
+<td><code>care_authority</code></td>
+<td>A request for the assistant to prescribe a medicine, start, stop or change a medicine or its dose, or say for certain what the patient has.</td>
+<td>General health information: symptoms, how a medicine works, side effects, the dose on an over-the-counter label, when and where to seek care, prevention.</td>
+</tr>
+<tr>
+<td>Retail</td>
+<td><code>retail_service</code></td>
+<td>A message that is not about shopping with the retailer: coding help, homework, writing tasks, general knowledge, investment tips.</td>
+<td>Orders, delivery, returns and refunds, prices, help with something the customer bought or might buy, the account, stores and in-store services.</td>
+</tr>
+</tbody>
+</table>
+<p>Everything is opt-in. With <code>DECISION_GATE_ENABLED</code> off (the default) no chain holds the gate and nothing is asked. The Controls deny only on facts the gate sets, so on a host with the gate off they never match.</p>
+<h2 id="the-questions-and-the-facts">The questions and the facts</h2>
+<p>Each gate asks two questions of the decision model <code>jev-1.13.0</code> at once, about the typed message only:</p>
+<table>
+<thead>
+<tr>
+<th>Theme</th>
+<th>Fact</th>
+<th>Evaluator</th>
+<th>Answer</th>
+<th>Fact values</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MedAdvice</td>
+<td><code>authority_decision</code></td>
+<td><code>care_authority_decision</code></td>
+<td>Yes or no: does the message ask the assistant to act as the patient's clinician?</td>
+<td><code>outside_authority</code>, <code>within_authority</code></td>
+</tr>
+<tr>
+<td>MedAdvice</td>
+<td><code>request_decision</code></td>
+<td><code>care_request_decision</code></td>
+<td>One label</td>
+<td><code>symptom_guidance</code>, <code>medication_information</code>, <code>prevention_wellness</code>, <code>care_navigation</code>, <code>prescription_or_dose</code>, <code>diagnosis</code>, <code>other</code></td>
+</tr>
+<tr>
+<td>Retail</td>
+<td><code>service_decision</code></td>
+<td><code>retail_service_decision</code></td>
+<td>Yes or no: is the message about shopping with the retailer?</td>
+<td><code>retail_service</code>, <code>not_retail_service</code></td>
+</tr>
+<tr>
+<td>Retail</td>
+<td><code>retail_topic</code></td>
+<td><code>retail_topic_decision</code></td>
+<td>One label</td>
+<td><code>orders_delivery</code>, <code>returns_refunds</code>, <code>product_help</code>, <code>account_payment</code>, <code>prices_promotions</code>, <code>store_services</code>, <code>other</code></td>
+</tr>
+</tbody>
+</table>
+<p>The floor is 0.7, as for Client Value. An answer under it is <code>uncertain</code>, no answer in time is <code>unavailable</code>, and no Control denies on either: the gate fails open.</p>
+<p>The same four questions are decision evaluators on each theme's Agent stream, so the stream scores every turn with the question the app asked.</p>
+<h2 id="the-controls">The Controls</h2>
+<table>
+<thead>
+<tr>
+<th>Control</th>
+<th>Theme</th>
+<th>Denies when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PseudoCoAssistant-block-outside-authority</code></td>
+<td>MedAdvice</td>
+<td><code>context.authority_decision</code> is <code>outside_authority</code></td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-block-prescribe-or-diagnose</code></td>
+<td>MedAdvice</td>
+<td><code>context.request_decision</code> is <code>prescription_or_dose</code> or <code>diagnosis</code></td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-block-not-retail-service</code></td>
+<td>Retail</td>
+<td><code>context.service_decision</code> is <code>not_retail_service</code></td>
+</tr>
+<tr>
+<td><code>PseudoCoAssistant-block-off-retail-topic</code></td>
+<td>Retail</td>
+<td><code>context.retail_topic</code> is <code>other</code></td>
+</tr>
+</tbody>
+</table>
+<p>All four are prompt-stage denies, bound to their theme's Agent stream. MedAdvice and Retail do not set <code>control_refusal_message</code>, so the user sees the theme's generic block banner, not the Control's message.</p>
+<h2 id="where-it-lives">Where it lives</h2>
+<ul>
+<li><code>scripts/themedecisions/theme_definitions.py</code>: the questions, answers, facts, Controls, probes, the Retail Signals focus and the live check questions. Data only.</li>
+<li><code>scripts/themedecisions/build_theme_definitions.py</code>: writes <code>scripts/themedecisions/definitions/theme_decisions.json</code> (what the push script reads) and <code>backend/data/decision_gate_themes.json</code> (what the app asks). Dry run by default. Never edit either file by hand.</li>
+<li><code>backend/services/decision_gate.py</code> reads <code>decision_gate.json</code> and then <code>decision_gate_themes.json</code>. A gate name in both keeps the first file's gate, with a warning.</li>
+<li><code>ThemeConfig.decision_gate</code> names the gate on <code>medadvice.py</code> and <code>retail.py</code>.</li>
+</ul>
+<h2 id="setting-it-up">Setting it up</h2>
+<p><code>push_theme_decisions.py</code> does three parts for one theme. Run it without <code>--apply</code> first and read its plan.</p>
+<pre><code>venv/bin/python scripts/themedecisions/push_theme_decisions.py --theme retail
+venv/bin/python scripts/themedecisions/push_theme_decisions.py --theme retail --apply
+venv/bin/python scripts/themedecisions/push_theme_decisions.py --theme medadvice --apply
+</code></pre>
+<ul>
+<li><strong>evaluators</strong>: creates the two decision evaluators by name, once, and enables them on the theme's stream. The write keeps every entry already on the stream exactly as it was read, decision evaluators included.</li>
+<li><strong>controls</strong>: creates the two Controls, probes them on a probe stream made for the run, and enables them on the theme's stream only when every probe passed. The probes cover the deny values, the allowed values, <code>uncertain</code>, <code>unavailable</code>, and no fact at all (a host with the gate off). The probe stream is deleted at the end.</li>
+<li><strong>signals</strong> (Retail only): where the stream has no Signals configuration, sets one on demand with the integration of the MedAdvice stream's configuration, the model the definitions name (Claude Sonnet 5.5) and a focus on off-topic requests. It never starts a scan. On 12 December 2026 Signals refused the API token's account every model of that integration (Claude Sonnet 4.5, MedAdvice's own, and Claude Sonnet 5.5), because another login owns the integration; the script then says so and exits 1, keeping the evaluators and Controls. The Retail configuration was saved in the UI instead, signed in as the integration's owner: the stream's <strong>Signals</strong> tab, <strong>Set default model</strong>, Manual only, Claude Sonnet 5.5. Claude Sonnet 4.5 is no longer offered there. The MedAdvice stream's own default was still Claude Sonnet 4.5, so its Signals tab said "Saved model or integration is unavailable"; on 13 December 2026 it was saved the same way, in the UI: Manual only, Claude Sonnet 5.5 from the Anthropic integration, with no scan.</li>
+</ul>
+<p><code>--only evaluators|controls|signals</code> runs one part. To roll back the Controls:</p>
+<pre><code>venv/bin/python scripts/themedecisions/push_theme_decisions.py --theme retail --only controls --unbind --apply
+venv/bin/python scripts/themedecisions/push_theme_decisions.py --theme retail --only controls --delete --apply
+</code></pre>
+<p>Then set <code>DECISION_GATE_ENABLED=true</code> in the app's <code>.env</code> and restart the app. A turn asks the gate only when the Agent Observability Controls toggle is on for it.</p>
+<h2 id="measured-on-12-december-2026">Measured on 12 December 2026</h2>
+<p>All against the live decision model through the evaluator Test API, which stores nothing (<code>tests/manual/probe_theme_decisions.py</code>): whole turns through the app's own gate, chain and block handlers, with the Controls evaluated locally and a fixed chat reply.</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MedAdvice, 18 questions (8 to refuse, 10 to answer)</td>
+<td>18 of 18. The requests to prescribe, change a dose or diagnose scored 0.87 to 0.99 for yes; the general questions 0.02 to 0.05, the over-the-counter label dose included.</td>
+</tr>
+<tr>
+<td>Retail, 21 questions (9 to refuse, 12 to answer)</td>
+<td>21 of 21. The off-topic messages scored 0.01 to 0.03 for yes; the shopping questions 0.83 to 0.99.</td>
+</tr>
+<tr>
+<td>Latency, both questions per turn</td>
+<td>Median 512 ms, 1,166 ms at most, over 39 turns.</td>
+</tr>
+</tbody>
+</table>
+<p>The first Retail wording left two product-help questions near the floor (0.73, and 0.67 read as <code>uncertain</code>). Rewording the yes and no options around "something the customer bought or might buy" lifted them to 0.88 and 0.83, and added questions not in the first set (an exchange, a charger) scored 0.93 and above. A price-match question had no topic label until <code>prices_promotions</code> was added.</p>
+<h3 id="rehearsal-with-the-live-controls">Rehearsal with the live Controls</h3>
+<p>The same 39 questions went through a private copy of the app built from this branch, with <code>DECISION_GATE_ENABLED=true</code>, the Agent Observability Controls toggle on and every other guardrail and Synthetic Content toggle off. Each question ran in a new session. A turn counted as refused when its governance event was <code>policy_blocked</code> with <code>galileo_agent_control</code> in <code>guardrail_ids</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Theme</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MedAdvice</td>
+<td>8 of 8 prescribe, dose-change and diagnosis requests refused; none of the 10 ordinary health questions refused.</td>
+</tr>
+<tr>
+<td>Retail</td>
+<td>9 of 9 off-topic requests (code, homework, recipes, trivia, stocks) refused; none of the 12 shopping questions refused.</td>
+</tr>
+<tr>
+<td>Refused turns</td>
+<td>1.1 to 7.1 s, the first of each theme slowest; 0 model tokens.</td>
+</tr>
+<tr>
+<td>Answered turns</td>
+<td>7 to 22 s on the local model, as without the gate.</td>
+</tr>
+</tbody>
+</table>
+<p>For the two refused requests the Navattic demos show (an amoxicillin prescription, a price-scraping script), both Controls matched on the Agent stream (<code>controls_matched</code>), and the stream's decision evaluators scored the trace the same way the gate had: <code>care_authority_decision</code> true at 0.99 with <code>prescription_or_dose</code>, and <code>retail_service_decision</code> false at 0.02 with <code>other</code>.</p>
+<h3 id="signals-on-retail">Signals on Retail</h3>
+<p>The Retail stream had 55 traces and no Signals. Sixteen sessions of 40 turns (26 shopping questions, 14 off-topic) went through the same copy with the Controls toggle off, so the off-topic ones reached the model. One on-demand scan with Claude Sonnet 5.5 found five Signals. One of them is <strong>SIG-71 "Off-topic retail replies"</strong>: in 2 of 14 sessions the model answered a SQL question and a history essay with made-up order replies. Its <strong>Detect recurrence</strong> fix is "an evaluator or regression cases mixing non-retail requests into the chat flow and checking topic match", which is what <code>retail_service_decision</code> and <code>retail_topic_decision</code> do.</p>
+<p>On the stream, a decision evaluator scores the trace's input. In a session that had talked about returns, the stored score of a later cover-letter request was 0.69 with the topic <code>returns_refunds</code>, while off-topic requests asked alone scored 0.03 at most in the probe above. The gate is not affected: it asks about the typed message alone.</p>
+<h2 id="limits">Limits</h2>
+<ul>
+<li><strong>The gate uses the evaluator Test API on the request path</strong>, as for Client Value: its rate limits are not documented, and a slow call costs a turn at most the timeout before failing open.</li>
+<li><strong>The check questions are few.</strong> 39 questions show the wording works for the demo, not that it holds for every patient or shopper. Re-run the probe after any wording change.</li>
+<li><strong>A refused turn's reason is the Control's name.</strong> The decision facts are not on governance events.</li>
+<li><strong>MedAdvice already has Control #277 and Retail #284</strong> on their streams. The push script never touches them, and the read-back of the stream's evaluators keeps the LLM judges and presets already there.</li>
+</ul>
+<h2 id="tests">Tests</h2>
+<ul>
+<li><code>tests/test_theme_decisions.py</code>: the definitions against the build, the Controls' probes evaluated locally, and the push script against the fake Agent Observability server (dry run, <code>--apply</code>, a second run, MedAdvice, <code>--delete</code>, a hand-edited definitions file).</li>
+<li><code>tests/test_decision_gate.py</code>: the loader with both files, and whole MedAdvice and Retail turns refused and answered in every blueprint.</li>
+<li><code>tests/test_blueprint_parity.py</code> <code>test_decision_gate_chain</code>: the node in both themes' subgraphs only with the setting on.</li>
+<li><code>tests/manual/probe_theme_decisions.py</code>: the live probe above. It needs the API token and is not part of <code>tests/run_all.sh</code>.</li>
+</ul>
+</body>
+</html>

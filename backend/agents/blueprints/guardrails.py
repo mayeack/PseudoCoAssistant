@@ -13,6 +13,12 @@ error). Adding a guardrail means adding it HERE (and to ``PRE_NODES`` /
 ``POST_NODES``), never inside a blueprint's core, so both architectures get it
 in the same change — tests/test_blueprint_parity.py asserts every compiled
 subgraph contains exactly this chain.
+
+A theme's data can add PRE nodes, only through ``pre_nodes_for(theme_config)``:
+``client_scope`` and ``client_workspace`` for a client-workspace theme, and
+``decision_gate`` (docs/client-value-decision-models.md), right before
+``agent_control_prompt``, for a theme that names a gate while
+DECISION_GATE_ENABLED is on.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ from backend.agents.nodes.attachment import attachment_intake_node
 from backend.agents.nodes.client_scope import client_scope_node
 from backend.agents.nodes.client_workspace import client_workspace_node
 from backend.agents.nodes.compliance import compliance_node
+from backend.agents.nodes.decision_gate import decision_gate_node
 from backend.agents.nodes.defense import prompt_defense_node, response_defense_node
 from backend.agents.nodes.ehr import ehr_lookup_node
 from backend.agents.nodes.identity import identity_risk_node
@@ -39,6 +46,7 @@ from backend.agents.nodes.policy import policy_block_node
 from backend.agents.nodes.safety import safety_node
 from backend.agents.nodes.scheduling import scheduling_intake_node, scheduling_node
 from backend.agents.state import PseudoCoAssistantState
+from backend.config import settings
 
 # attachment_intake (backend/agents/nodes/attachment.py, docs/attachments.md) is
 # FIRST: when the turn carries a document it reads the text layer as a governed
@@ -82,17 +90,34 @@ PRE_NODES: List[str] = [
 # theme's chain is PRE_NODES exactly; pre_nodes_for is the one place that
 # decides.
 WORKSPACE_PRE_NODES: List[str] = ["client_scope", "client_workspace"]
+# decision_gate (backend/agents/nodes/decision_gate.py,
+# docs/client-value-decision-models.md, since 4.42.0) joins the chain only for
+# a theme that names a gate (ThemeConfig.decision_gate) on a host with
+# DECISION_GATE_ENABLED on: right before agent_control_prompt, so a prompt
+# Cisco AI Defense blocked is never sent to the decision model and the facts
+# the model's answers become reach the Agent Control prompt stage. One call
+# per question to the decision model, no chat model, never terminal. With the
+# setting off (the default) every theme's chain is what it was.
+DECISION_PRE_NODES: List[str] = ["decision_gate"]
+
+
+def decision_gate_wired(theme_config) -> bool:
+    """Does this theme's chain hold the ``decision_gate`` node on this host?"""
+    return bool(getattr(theme_config, "decision_gate", "")) and bool(settings.decision_gate_enabled)
 
 
 def pre_nodes_for(theme_config) -> List[str]:
     """The PRE chain of one theme: ``PRE_NODES``, plus ``client_scope`` right
     after ``policy`` and ``client_workspace`` right after ``internal_docs``
-    when the theme has a client workspace."""
-    if not getattr(theme_config, "workspace", None):
-        return list(PRE_NODES)
+    when the theme has a client workspace, plus ``decision_gate`` right
+    before ``agent_control_prompt`` when the theme names a decision gate and
+    the host has it on."""
     nodes = list(PRE_NODES)
-    nodes.insert(nodes.index("policy") + 1, "client_scope")
-    nodes.insert(nodes.index("internal_docs") + 1, "client_workspace")
+    if getattr(theme_config, "workspace", None):
+        nodes.insert(nodes.index("policy") + 1, "client_scope")
+        nodes.insert(nodes.index("internal_docs") + 1, "client_workspace")
+    if decision_gate_wired(theme_config):
+        nodes.insert(nodes.index("agent_control_prompt"), "decision_gate")
     return nodes
 
 
@@ -112,6 +137,7 @@ _NODE_FNS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "policy": policy_block_node,
     "client_scope": client_scope_node,
     "prompt_defense": prompt_defense_node,
+    "decision_gate": decision_gate_node,
     "agent_control_prompt": agent_control_prompt_node,
     "nemo_input_rails": nemo_input_rails_node,
     "scheduling_intake": scheduling_intake_node,

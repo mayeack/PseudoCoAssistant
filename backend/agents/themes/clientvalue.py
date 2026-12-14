@@ -180,6 +180,7 @@ THEME = ThemeConfig(
     # data contract, "Models") unless the global emission
     # override is on: a Sonnet-class id the override offers and the price
     # table prices by its "claude-sonnet-4" prefix.
+    decision_gate="client_work",
     emit_model="claude-sonnet-4-5-20250929",
     emit_provider="anthropic",
 )

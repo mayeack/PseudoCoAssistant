@@ -6,7 +6,8 @@ descriptions) and the repo's existing scripts use:
 
 - CRUD API ``/ao/api``: projects, log streams (paginated list, create),
   metric_settings (GET/PATCH), scorers (list, create, version, get),
-  project views (list, create, set-default).
+  project views (list, create, set-default), and (read 2026-12-11) the
+  decision models a stream can ask and a decision evaluator's version.
 - Agent Control ``/ao/agent-control/api/v1``: controls (list by name, create
   with PUT, update data with PUT .../data, delete), control bindings (list by
   target, create with PUT, PATCH enabled, DELETE), the runtime-token exchange
@@ -15,6 +16,17 @@ descriptions) and the repo's existing scripts use:
 Every request carries the API token on ``X-SF-Token``; an evaluation also
 carries the target-bound runtime token on ``X-Agent-Control-Runtime-Token``.
 Neither header is ever printed.
+
+Every CRUD request also says that this client reads decision evaluators
+(``X-Galileo-Scorer-Capabilities: decision``, the header the splunk-ao SDK
+sends). Without it the server leaves every decision evaluator out of a
+stream's metric_settings and out of the evaluator list (measured 2026-12-11),
+and the PATCH of metric_settings replaces the whole list: a script that read
+the settings without the header and wrote them back took every decision
+evaluator off the stream, also one a person had enabled in the UI. With it
+they are read like any other entry and written back exactly as read. A write
+names the revision that was read (``expected_settings_revision``), so a
+change made in between is refused by the server (409), never overwritten.
 """
 from __future__ import annotations
 
@@ -24,6 +36,12 @@ from .common import Redactor, SetupError, Transport, error_detail
 
 SF_TOKEN_HEADER = "X-SF-Token"
 RUNTIME_TOKEN_HEADER = "X-Agent-Control-Runtime-Token"
+#: The scorer types this client reads. Sent on every CRUD request: without it
+#: a read of a stream's settings hides its decision evaluators, and the write
+#: that follows drops them.
+SCORER_CAPABILITIES_HEADER = "X-Galileo-Scorer-Capabilities"
+SCORER_CAPABILITIES = "decision"
+CRUD_PREFIX = "/ao/api"
 TARGET_TYPE = "log_stream"
 STREAM_PAGE = 100
 MAX_PAGES = 50
@@ -58,6 +76,8 @@ class AO:
     def _call(self, method: str, prefix: str, path: str, *, params=None, json=None,
               extra_headers: Optional[Dict[str, str]] = None, ok=(200, 201, 204)) -> Any:
         headers = {SF_TOKEN_HEADER: self._token, "accept": "application/json"}
+        if prefix == CRUD_PREFIX:
+            headers[SCORER_CAPABILITIES_HEADER] = SCORER_CAPABILITIES
         if json is not None:
             headers["Content-Type"] = "application/json"
         headers.update(extra_headers or {})
@@ -70,7 +90,7 @@ class AO:
         return resp.body
 
     def api(self, method: str, path: str, **kw) -> Any:
-        return self._call(method, "/ao/api", path, **kw)
+        return self._call(method, CRUD_PREFIX, path, **kw)
 
     def ac(self, method: str, path: str, **kw) -> Any:
         return self._call(method, "/ao/agent-control/api/v1", path, **kw)
@@ -113,10 +133,27 @@ class AO:
         self.api("DELETE", f"/projects/{pid}/log_streams/{sid}")
 
     def metric_settings(self, pid: str, sid: str) -> Dict[str, Any]:
+        """One stream's evaluator settings: every entry, the decision
+        evaluators included (the capability header), and the revision read."""
         return self.api("GET", f"/projects/{pid}/log_streams/{sid}/metric_settings") or {}
 
-    def patch_metric_settings(self, pid: str, sid: str, body: Dict[str, Any]) -> Any:
-        return self.api("PATCH", f"/projects/{pid}/log_streams/{sid}/metric_settings", json=body)
+    def patch_metric_settings(self, pid: str, sid: str, body: Dict[str, Any],
+                              read: Optional[Dict[str, Any]] = None) -> Any:
+        """Replace one stream's evaluator settings with ``body``. The server
+        keeps nothing ``body`` leaves out, so ``body`` is built from a read
+        made through ``metric_settings``; pass that read as ``read`` and the
+        write names its revision: when the settings changed in between the
+        server answers 409 and nothing is written."""
+        revision = (read or {}).get("settings_revision")
+        if revision:
+            body = dict(body, expected_settings_revision=revision)
+        path = f"/projects/{pid}/log_streams/{sid}/metric_settings"
+        out = self.api("PATCH", path, json=body, ok=(200, 201, 204, 409))
+        if self.last_status == 409:
+            raise SetupError(f"PATCH {CRUD_PREFIX}{path}: HTTP 409: the stream's evaluator settings changed after "
+                             "this run read them (someone is editing them, or another run is writing). Nothing "
+                             "was written; run this again.")
+        return out
 
     # ------------------------------------------------------------------ Signals configuration
     def signals_configuration(self, pid: str, sid: str) -> Optional[Dict[str, Any]]:
@@ -154,11 +191,27 @@ class AO:
         return self.api("POST", f"/projects/{pid}/views/{view_id}/set-default")
 
     # ------------------------------------------------------------------ scorers
-    def llm_scorers(self) -> Dict[str, Dict[str, Any]]:
+    def scorers_of(self, scorer_type: str) -> Dict[str, Dict[str, Any]]:
+        """name -> evaluator, for every evaluator of one type this token can
+        list. Decision evaluators are listed only to a client that says it
+        reads them (the capability header, on every request here)."""
         body = self.api("POST", "/scorers/list",
-                        json={"filters": [{"name": "scorer_type", "value": "llm", "operator": "eq"}]})
+                        json={"filters": [{"name": "scorer_type", "value": scorer_type, "operator": "eq"}]})
         items = body.get("scorers", []) if isinstance(body, dict) else (body or [])
         return {s["name"]: s for s in items if isinstance(s, dict) and s.get("name")}
+
+    def llm_scorers(self) -> Dict[str, Dict[str, Any]]:
+        return self.scorers_of("llm")
+
+    def decision_scorers(self) -> Dict[str, Dict[str, Any]]:
+        return self.scorers_of("decision")
+
+    def decision_models(self, pid: str, sid: str) -> List[str]:
+        """The decision models one stream's evaluator jobs can ask. A stream's
+        jobs use the integrations of the account that created the stream, so
+        this is the list that counts, not the caller's own."""
+        body = self.api("GET", f"/decision_models/projects/{pid}/runs/{sid}")
+        return [str(m["name"]) for m in (body or []) if isinstance(m, dict) and m.get("name")]
 
     def scorer(self, scorer_id: str) -> Dict[str, Any]:
         return self.api("GET", f"/scorers/{scorer_id}") or {}
@@ -168,6 +221,10 @@ class AO:
 
     def create_llm_version(self, scorer_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
         return self.api("POST", f"/scorers/{scorer_id}/version/llm", json=body) or {}
+
+    def create_decision_version(self, scorer_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        """A decision evaluator's version: its question, its answers and its model."""
+        return self.api("POST", f"/scorers/{scorer_id}/version/decision", json=body) or {}
 
     # ------------------------------------------------------------------ controls
     def controls_named(self, prefix: str) -> Dict[str, Dict[str, Any]]:

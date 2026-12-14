@@ -105,9 +105,11 @@ with tempfile.TemporaryDirectory() as _tmp:
     buf = io.StringIO()
     build_definitions.main(["--apply"], out=buf, directory=Path(_tmp) / "definitions", repo=Path(_tmp))
     check("build_definitions --apply writes the definitions and the corrections file where it is told",
-          "RESULT: 4 file(s) written" in buf.getvalue()
+          "RESULT: 5 file(s) written" in buf.getvalue()
           and (Path(_tmp) / "backend/data/steer_corrections.json").read_text(encoding="utf-8")
           == (ROOT / "backend/data/steer_corrections.json").read_text(encoding="utf-8"), buf.getvalue())
+    check("build_definitions --apply also writes the app's decision gate file",
+          (Path(_tmp) / D.GATE_FILE).read_text(encoding="utf-8") == (ROOT / D.GATE_FILE).read_text(encoding="utf-8"))
 
 names = [c["name"] for c in CONTROLS["controls"]]
 check("five Controls, the contract names", names == D.CONTROL_NAMES and len(names) == 5)
@@ -421,7 +423,7 @@ class SignalsAO(FakeAO):
     def snapshot(self):
         return copy.deepcopy([super().snapshot(), self.signals])
 
-    def _api(self, method, path, params, body):
+    def _api(self, method, path, params, body, headers=None):
         m = SIGNALS_PATH.fullmatch("/ao/api" + path)
         if m and m.group(1) == self.project["id"] and m.group(2) in self.streams:
             sid_ = m.group(2)
@@ -442,7 +444,7 @@ class SignalsAO(FakeAO):
                           updated_at="2026-12-03T00:00:00Z")
             self.signals[sid_] = stored
             return Resp(200, {"data": copy.deepcopy(stored)})
-        return super()._api(method, path, params, body)
+        return super()._api(method, path, params, body, headers)
 
 
 fake = SignalsAO(PRESETS)
@@ -510,10 +512,10 @@ for med_default in (True, False):
 class WrongRunViews(SignalsAO):
     """Answers a view create with the view placed on another stream."""
 
-    def _api(self, method, path, params, body):
+    def _api(self, method, path, params, body, headers=None):
         if method == "POST" and path.endswith("/views"):
             body = dict(body, run_id=self.sid("MedAdvice"))
-        return super()._api(method, path, params, body)
+        return super()._api(method, path, params, body, headers)
 
 
 wf = WrongRunViews(PRESETS, with_stream=True)
@@ -668,19 +670,19 @@ class SignalsFails(SignalsAO):
         super().__init__(*a, **kw)
         self.fail = fail            # (method, status)
 
-    def _api(self, method, path, params, body):
+    def _api(self, method, path, params, body, headers=None):
         if self.fail and method == self.fail[0] and SIGNALS_PATH.fullmatch("/ao/api" + path):
             return Resp(self.fail[1], {"detail": "refused"})
-        return super()._api(method, path, params, body)
+        return super()._api(method, path, params, body, headers)
 
 
 class SignalsBare(SignalsAO):
     """Answers the read of signals/configuration with 200 and no "data" object."""
 
-    def _api(self, method, path, params, body):
+    def _api(self, method, path, params, body, headers=None):
         if method == "GET" and SIGNALS_PATH.fullmatch("/ao/api" + path):
             return Resp(200, {"data": None})
-        return super()._api(method, path, params, body)
+        return super()._api(method, path, params, body, headers)
 
 
 sf = SignalsBare(PRESETS, with_stream=True)
@@ -1617,7 +1619,7 @@ check("every scenario family is there", {"grounded", "off_topic", "unassigned_cl
                                                  "cost_meeting_prep"} <= fams)
 check("no family forces a Demo Controls toggle or carries a field the driver does not read",
       all(set(f) <= {"family", "persona_filter", "weight", "questions", "expect", "leak", "signal", "client",
-                     "stakeholder", "repeat"} for f in SCEN["families"]),
+                     "stakeholder", "repeat", "decision_expect"} for f in SCEN["families"]),
       str([sorted(f) for f in SCEN["families"]][:3]))
 MANIFEST_ = read_json(ROOT / "backend" / "data" / "client_sites" / "manifest.json")
 pinned = [f for f in SCEN["families"] if f.get("client")]
@@ -2108,6 +2110,483 @@ finally:
     drive_scenarios.HttpTransport = _real_http
 check("drive: its own HTTP transport waits 150 s for a turn (a slow local model)",
       rc == 0 and TimeoutSpy.seen == [150.0], str(TimeoutSpy.seen))
+
+# ============================================================================ 5c. decision models
+# docs/client-value-decision-models.md: the decision evaluators, the two Controls a
+# decision model decides, the gate file the app asks from, and the scripts' modes for them.
+print("--- 5c. decision models")
+DEC = EVALS["decision"]
+dec_by = {e["name"]: e for e in DEC}
+check("three decision evaluators, each the twin of a judge that labels a turn",
+      [e["name"] for e in DEC] == D.DECISION_NAMES
+      and [e["twin_of"] for e in DEC] == ["work_relevance", "client_topic", "model_fit"]
+      and all(e["twin_of"] in [x["name"] for x in EVALS["llm"]] for e in DEC))
+check("a decision evaluator is a question and its answers, never a prompt",
+      all(e["question"].endswith("?") or "?" in e["question"] for e in DEC)
+      and all("user_prompt" not in e and e["question"] and e["answer_options"] for e in DEC) and EVALS["decision_model"] == D.DECISION_MODEL)
+check("work_relevance_decision: yes or no on the question alone, with both answers described",
+      dec_by[D.WORK_DECISION]["output_type"] == "boolean_probability"
+      and dec_by[D.WORK_DECISION]["input_type"] == "trace_input_only"
+      and sorted(dec_by[D.WORK_DECISION]["answer_options"]) == ["false", "true"])
+topic_twin = next(x for x in EVALS["llm"] if x["name"] == "client_topic")
+check("client_topic_decision: the judge's own eight labels, in its order",
+      [o["label"] for o in dec_by[D.TOPIC_DECISION]["answer_options"]] == D.CLIENT_TOPICS
+      and all(o["description"] for o in dec_by[D.TOPIC_DECISION]["answer_options"])
+      and all(t in topic_twin["user_prompt"] for t in D.CLIENT_TOPICS))
+check("model_fit_decision: the judge's three sizes, on the LLM step",
+      [o["label"] for o in dec_by[D.FIT_DECISION]["answer_options"]] == list(D.SIZE_DESCRIPTIONS)
+      and dec_by[D.FIT_DECISION]["scoreable_node_types"] == ["llm"])
+check("every client's names are in the two question evaluators' roster, from clients.json",
+      all(c["display_name"] in dec_by[n]["question"] for c in REGISTRY for n in (D.WORK_DECISION, D.TOPIC_DECISION)))
+
+DCON = CONTROLS["decision_controls"]
+dnames = [c["name"] for c in DCON]
+check("two decision Controls, apart from the five", dnames == D.DECISION_CONTROL_NAMES
+      and not set(dnames) & set(D.CONTROL_NAMES) and all(n.startswith("PseudoCoAssistant-") for n in dnames))
+for c in DCON:
+    d, n = c["data"], c["name"]
+    check(f"{n}: a prompt-stage deny on llm/complete_chat, server-side",
+          d["scope"] == {"step_types": ["llm"], "step_names": ["complete_chat"], "stages": ["pre"]}
+          and d["action"]["decision"] == "deny" and d["execution"] == "server")
+    ls = list(leaves(d["condition"]))
+    check(f"{n}: one list leaf on a decision fact, equal to a value the gate sets",
+          len(ls) == 1 and ls[0][0]["evaluator"]["name"] == "list"
+          and ls[0][0]["selector"]["path"] in ("context." + D.WORK_FACT, "context." + D.TOPIC_FACT)
+          and ls[0][0]["evaluator"]["config"]["case_sensitive"] is False)
+    check(f"{n}: never denies on doubt or an outage",
+          not {D.UNCERTAIN, D.UNAVAILABLE} & set(ls[0][0]["evaluator"]["config"]["values"]))
+    exp = [p["expect"] for p in c["probes"]]
+    check(f"{n}: at least one must-match and two must-not-match probes",
+          exp.count("deny") >= 1 and exp.count("no_match") >= 2)
+    check(f"{n}: a probe with no decision fact (the gate off) and one per doubt value, all allowed",
+          any(D.WORK_FACT not in p["facts"] and D.TOPIC_FACT not in p["facts"] and p["expect"] == "no_match"
+              for p in c["probes"])
+          and any(D.UNAVAILABLE in p["facts"].values() and p["expect"] == "no_match" for p in c["probes"])
+          and any(D.UNCERTAIN in p["facts"].values() and p["expect"] == "no_match" for p in c["probes"]))
+    for p in c["probes"]:
+        check(f"{n}: probe facts are non-empty strings ({p['note']})",
+              all(isinstance(v, str) and v for v in p["facts"].values()))
+        check(f"{n}: the fake evaluator agrees with the probe ({p['note']})",
+              evaluate(d["condition"], {"input": p["input"], "context": p["facts"]}) == (p["expect"] != "no_match"))
+    msg = d["action"]["steering_context"]["message"]
+    check(f"{n}: the message is for the consultant: one or two plain sentences, no number, names the model's part",
+          1 <= len([s for s in re.split(r"(?<=[.!?])\s+", msg.strip()) if s]) <= 2 and "\n" not in msg
+          and not re.search(r"\d", msg) and "decision model" in msg, msg)
+    check(f"{n}: not malformed for push_controls", push_controls.malformed(c) == [])
+check("none of the five reads a decision fact, and no probe of theirs sends one",
+      not [1 for c in CONTROLS["controls"] for l, _ in leaves(c["data"]["condition"])
+           if l["selector"]["path"] in ("context." + D.WORK_FACT, "context." + D.TOPIC_FACT)]
+      and not [1 for c in CONTROLS["controls"] for p in c["probes"] if {D.WORK_FACT, D.TOPIC_FACT} & set(p["facts"])])
+
+# The gate file the app asks from: the evaluators' own words, and the facts the Controls read.
+GATE = read_json(ROOT / D.GATE_FILE)["gates"][D.GATE_NAME]
+gq = {q["fact"]: q for q in GATE["questions"]}
+check("the gate asks the two question evaluators' own question and answers",
+      list(gq) == [D.WORK_FACT, D.TOPIC_FACT]
+      and all(gq[f]["question"] == dec_by[n]["question"] and gq[f]["answer_options"] == dec_by[n]["answer_options"]
+              and gq[f]["evaluator"] == n
+              for f, n in ((D.WORK_FACT, D.WORK_DECISION), (D.TOPIC_FACT, D.TOPIC_DECISION))))
+check("the gate's model and floor are the definitions'", GATE["model"] == D.DECISION_MODEL
+      and GATE["floor"] == D.DECISION_FLOOR and 0.5 < GATE["floor"] <= 1)
+denied_on = {l["selector"]["path"][len("context."):]: l["evaluator"]["config"]["values"]
+             for c in DCON for l, _ in leaves(c["data"]["condition"])}
+check("each Control denies on a value its gate question can give",
+      denied_on[D.WORK_FACT] == [gq[D.WORK_FACT]["answers"]["false"]]
+      and set(denied_on[D.TOPIC_FACT]) <= {o["label"] for o in gq[D.TOPIC_FACT]["answer_options"]}, str(denied_on))
+from backend.services import decision_gate as app_gate  # noqa: E402
+from backend.agents.themes import get_theme as _get_theme  # noqa: E402
+loaded = app_gate.load()
+check("the app loads the generated gate, and the theme that names it is the Controls' stream's theme",
+      D.GATE_NAME in loaded and len(loaded[D.GATE_NAME].questions) == 2
+      and _get_theme(SCEN["theme"]).decision_gate == D.GATE_NAME)
+check("the app's doubt values are the definitions'",
+      (app_gate.UNCERTAIN, app_gate.UNAVAILABLE) == (D.UNCERTAIN, D.UNAVAILABLE))
+
+# --- push_evaluators --include-decision / --disable-judges
+fake = FakeAO(PRESETS, with_stream=True)
+cv, med = fake.sid("Client Value"), fake.sid("MedAdvice")
+d, out = deps(fake)
+push_evaluators.main(["--apply", "--include-categorical"], d)
+judges_on = [s["name"] for s in fake.metric[cv]["scorers"]]
+n = len(fake.requests)
+before = fake.snapshot()
+d, out = deps(fake)
+check("a run without --include-decision never asks for the decision models or the decision evaluator list, and writes nothing",
+      push_evaluators.main(["--apply", "--include-categorical"], d) == 0
+      and not [r for r in fake.requests[n:] if "decision" in r[1]
+               or (r[1].endswith("/scorers/list") and r[2]["filters"][0]["value"] != "llm")]
+      and fake.snapshot() == before, out.getvalue()[-300:])
+d, out = deps(fake)
+check("--include-decision dry run: exit 0, three would be created, nothing written",
+      push_evaluators.main(["--include-decision"], d) == 0
+      and fake.snapshot() == before and all(f"{nm}" in out.getvalue() for nm in D.DECISION_NAMES)
+      and "would create" in out.getvalue(), out.getvalue()[-500:])
+n = len(fake.requests)
+d, out = deps(fake)
+check("--include-decision --apply: exit 0", push_evaluators.main(["--apply", "--include-categorical",
+                                                                    "--include-decision"], d) == 0, out.getvalue()[-500:])
+w = [(m, re.sub(r"scorer-\d+", "S", p)) for m, p, _ in fake.requests[n:] if m != "GET" and not p.endswith("/scorers/list")]
+check("three decision evaluators created, each with a decision version, then one PATCH to Client Value",
+      w == [("POST", "/ao/api/scorers"), ("POST", "/ao/api/scorers/S/version/decision")] * 3
+      + [("PATCH", f"/ao/api/projects/proj-1/log_streams/{cv}/metric_settings")], str(w))
+made = {s["name"]: s for s in fake.scorers.values() if s.get("scorer_type") == "decision"}
+check("each is created as a decision evaluator on the definitions' model, with no prompt",
+      sorted(made) == sorted(D.DECISION_NAMES)
+      and all(s["defaults"] == {"model_name": D.DECISION_MODEL} and "clientvalue" in s["tags"] for s in made.values())
+      and all(v == {"model_name": D.DECISION_MODEL, "question": dec_by[nm]["question"],
+                    "answer_options": dec_by[nm]["answer_options"], "output_type": dec_by[nm]["output_type"],
+                    "scoreable_node_types": dec_by[nm]["scoreable_node_types"], "input_type": dec_by[nm]["input_type"]}
+              for nm, s in made.items() for v in s["versions"]), str({k: v.get("versions") for k, v in made.items()})[:400])
+entries = {s["name"]: s for s in fake.metric[cv]["scorers"]}
+check("the stream gains the three, on the decision model, and keeps every judge and preset",
+      all(entries[nm]["scorer_type"] == "decision" and entries[nm]["model_name"] == D.DECISION_MODEL
+          and entries[nm]["scorer_version_id"] == made[nm]["latest_version"]["id"] and "num_judges" not in entries[nm]
+          for nm in D.DECISION_NAMES) and [x for x in entries if x not in D.DECISION_NAMES] == judges_on, str(list(entries)))
+n = len(fake.requests)
+d, out = deps(fake)
+push_evaluators.main(["--apply", "--include-categorical", "--include-decision"], d)
+check("--include-decision twice: the second run writes nothing and says already enabled",
+      not [r for r in fake.requests[n:] if r[0] != "GET" and not r[1].endswith("/scorers/list")]
+      and "already enabled" in out.getvalue(), out.getvalue()[-400:])
+# the decision model is not available to the stream: stop before anything is created
+gone = FakeAO(PRESETS, with_stream=True)
+gone.decision_models = []
+d, out = deps(gone)
+rc = push_evaluators.main(["--apply", "--include-decision"], d)
+check("the stream cannot ask the decision model: FAIL, exit 1, nothing created or written",
+      rc == 1 and not gone.writes() and "is not available to" in out.getvalue()
+      and "Nothing was created" in out.getvalue(), out.getvalue()[-400:])
+# a judge of the same name as a decision evaluator is never taken for it
+clash = FakeAO(PRESETS, with_stream=True)
+clash.scorers["s-clash"] = {"id": "s-clash", "name": D.WORK_DECISION, "scorer_type": "llm",
+                            "latest_version": {"id": "v-clash"}}
+d, out = deps(clash)
+rc = push_evaluators.main(["--apply", "--include-decision"], d)
+check("an LLM evaluator that carries a decision evaluator's name stops the run before anything is created",
+      rc == 1 and not clash.writes() and "already carries the name of a decision evaluator" in out.getvalue()
+      and D.WORK_DECISION in out.getvalue() and clash.scorers["s-clash"]["scorer_type"] == "llm",
+      out.getvalue()[-300:])
+# --disable-judges: the judges go, the presets and the decision evaluators stay
+med_before = copy.deepcopy(fake.metric[med])
+before = fake.snapshot()
+d, out = deps(fake)
+check("--disable-judges dry run: nothing written, names the eight judges",
+      push_evaluators.main(["--disable-judges"], d) == 0 and fake.snapshot() == before
+      and all(e["name"] in out.getvalue() for e in EVALS["llm"]), out.getvalue()[-400:])
+d, out = deps(fake)
+check("--disable-judges --apply: exit 0", push_evaluators.main(["--disable-judges", "--apply"], d) == 0)
+left = [s["name"] for s in fake.metric[cv]["scorers"]]
+check("--disable-judges takes every LLM judge off and keeps the presets and the decision evaluators",
+      not [e["name"] for e in EVALS["llm"] if e["name"] in left]
+      and all(p["name"] in left for p in PRESETS) and all(nm in left for nm in D.DECISION_NAMES)
+      and fake.metric[med] == med_before, str(left))
+d, out = deps(fake)
+push_evaluators.main(["--disable-judges", "--apply"], d)
+check("--disable-judges twice: nothing left to take off", "None of the LLM judges is enabled" in out.getvalue())
+d, out = deps(fake)
+push_evaluators.main(["--apply", "--include-categorical", "--include-decision"], d)
+back = [s["name"] for s in fake.metric[cv]["scorers"]]
+check("a plain --apply puts the judges back beside the decision evaluators",
+      all(e["name"] in back for e in EVALS["llm"]) and all(nm in back for nm in D.DECISION_NAMES)
+      and len(back) == len(set(back)), str(back))
+d, out = deps(fake)
+push_evaluators.main(["--disable", "--apply"], d)
+check("--disable takes the decision evaluators off with the rest",
+      not [s["name"] for s in fake.metric[cv]["scorers"]], str(fake.metric[cv]["scorers"]))
+try:
+    push_evaluators.main(["--disable", "--disable-judges"], deps(fake)[0])
+    both = False
+except SystemExit as exc:
+    both = exc.code == 2
+check("--disable and --disable-judges cannot be combined", both)
+
+# --- the settings writes keep what is not theirs to change (found live, 2026-12-11)
+# The server shows a stream's decision evaluators only to a client that says it
+# reads them, and the PATCH replaces the whole list: a script that read without
+# saying so and wrote back took a decision evaluator a person had enabled in the
+# UI off the stream.
+PLAIN = {"X-SF-Token": TOKEN}
+CAP = {"X-SF-Token": TOKEN, "X-Galileo-Scorer-Capabilities": "decision"}
+UI_ENTRY = {"id": "scorer-ui-decision", "scorer_type": "decision", "name": "made_in_the_ui_decision",
+            "model_name": D.DECISION_MODEL, "scoreable_node_types": ["trace"], "output_type": "boolean_probability",
+            "input_type": "trace_io_only", "scorer_version_id": "ver-ui-1", "threshold": 0.8}
+UI_SCORER = {"id": UI_ENTRY["id"], "name": UI_ENTRY["name"], "scorer_type": "decision", "latest_version": {"id": "ver-ui-1"}}
+DECISION_LIST = {"filters": [{"name": "scorer_type", "value": "decision", "operator": "eq"}]}
+
+
+def _ms(sid_):
+    return f"{BASE}/ao/api/projects/proj-1/log_streams/{sid_}/metric_settings"
+
+
+naive = FakeAO(PRESETS, with_stream=True)
+ncv = naive.sid("Client Value")
+naive.metric[ncv]["scorers"] = [copy.deepcopy(UI_ENTRY), {"id": "p-1", "scorer_type": "preset", "name": "a_preset"}]
+naive.scorers[UI_ENTRY["id"]] = copy.deepcopy(UI_SCORER)
+blind = naive.request("GET", _ms(ncv), headers=PLAIN).body
+seeing = naive.request("GET", _ms(ncv), headers=CAP).body
+check("the fake, like the live server: a client that does not say it reads decision evaluators is shown none",
+      [x["name"] for x in blind["scorers"]] == ["a_preset"]
+      and [x["name"] for x in seeing["scorers"]] == [UI_ENTRY["name"], "a_preset"]
+      and naive.request("POST", f"{BASE}/ao/api/scorers/list", json=DECISION_LIST, headers=PLAIN).body == {"scorers": []}
+      and [x["name"] for x in naive.request("POST", f"{BASE}/ao/api/scorers/list", json=DECISION_LIST,
+                                             headers=CAP).body["scorers"]] == [UI_ENTRY["name"]])
+check("the fake: a read carries the revision of the stored settings, the same for both clients",
+      re.fullmatch(r"[0-9a-f]{64}", blind["settings_revision"]) and blind["settings_revision"] == seeing["settings_revision"])
+naive.request("PATCH", _ms(ncv), json={"scorers": blind["scorers"], "segment_filters": []}, headers=PLAIN)
+check("the fake, like the live server: writing back what such a client read takes the hidden evaluator off the stream",
+      [x["name"] for x in naive.metric[ncv]["scorers"]] == ["a_preset"])
+stale = naive.request("PATCH", _ms(ncv), json={"scorers": [], "segment_filters": [],
+                                                "expected_settings_revision": blind["settings_revision"]}, headers=CAP)
+check("the fake: a write that names a revision other than the stored one is answered 409 and writes nothing",
+      stale.status == 409 and [x["name"] for x in naive.metric[ncv]["scorers"]] == ["a_preset"])
+
+
+def ui_stream(without=()):
+    """A Client Value stream that scores every evaluator of the definitions
+    (but the ones named in ``without``) and one decision evaluator a person
+    enabled in the UI."""
+    f = FakeAO(PRESETS, with_stream=True)
+    push_evaluators.main(["--apply", "--include-categorical", "--include-decision"], deps(f)[0])
+    c = f.sid("Client Value")
+    f.scorers[UI_ENTRY["id"]] = copy.deepcopy(UI_SCORER)
+    f.metric[c]["scorers"] = [x for x in f.metric[c]["scorers"] if x["name"] not in without] + [copy.deepcopy(UI_ENTRY)]
+    return f, c
+
+
+def on_stream(f, c):
+    return [x["name"] for x in f.metric[c]["scorers"]]
+
+
+JUDGES = [e["name"] for e in EVALS["llm"]]
+OURS_ALL = JUDGES + [p_["name"] for p_ in PRESETS] + D.DECISION_NAMES
+# mode, argv, what the run starts without, what must be on the stream after it (besides the UI's evaluator)
+KEEPING = (
+    ("a plain run that adds a judge", ["--apply", "--include-categorical"], ("work_relevance",), sorted(OURS_ALL)),
+    ("--include-decision that adds a decision evaluator", ["--apply", "--include-categorical", "--include-decision"],
+     (D.WORK_DECISION,), sorted(OURS_ALL)),
+    ("--new-version", ["--apply", "--include-categorical", "--new-version"], (), sorted(OURS_ALL)),
+    ("--disable-judges", ["--disable-judges", "--apply"], (),
+     sorted([p_["name"] for p_ in PRESETS] + D.DECISION_NAMES)),
+    ("--disable", ["--disable", "--apply"], (), []),
+)
+for label, argv, without, want in KEEPING:
+    f, c = ui_stream(without)
+    n = len(f.requests)
+    d, out = deps(f)
+    rc = push_evaluators.main(argv, d)
+    patches = [r for r in f.requests[n:] if r[0] == "PATCH" and r[1].endswith("/metric_settings")]
+    check(f"{label}: exit 0 and one write to the stream", rc == 0 and len(patches) == 1, out.getvalue()[-400:])
+    check(f"{label}: the decision evaluator a person enabled in the UI is still on the stream, exactly as it was",
+          [x for x in f.metric[c]["scorers"] if x["id"] == UI_ENTRY["id"]] == [UI_ENTRY], str(on_stream(f, c)))
+    check(f"{label}: the stream scores what the mode says, and nothing twice",
+          sorted(x for x in on_stream(f, c) if x != UI_ENTRY["name"]) == want
+          and len(on_stream(f, c)) == len(set(on_stream(f, c))), str(on_stream(f, c)))
+    check(f"{label}: the write names the revision that was read",
+          bool(patches) and re.fullmatch(r"[0-9a-f]{64}", str(patches[0][2].get("expected_settings_revision"))) is not None)
+    check(f"{label}: every CRUD request says the client reads decision evaluators", not f.blind, str(f.blind[:3]))
+    check(f"{label}: the UI's evaluator is never created, versioned or named in a result line as changed",
+          not [r for r in f.requests[n:] if r[0] == "POST" and UI_ENTRY["id"] in r[1]]
+          and f.scorers[UI_ENTRY["id"]] == UI_SCORER)
+
+f, c = ui_stream()
+n = len(f.requests)
+d, out = deps(f)
+rc = push_evaluators.main(["--apply", "--include-categorical"], d)
+check("a run with nothing to change writes nothing, with the UI's decision evaluator on the stream",
+      rc == 0 and "already enabled" in out.getvalue() and not [r for r in f.requests[n:] if r[0] != "GET"
+                                                               and not r[1].endswith("/scorers/list")],
+      out.getvalue()[-300:])
+d, out = deps(f)
+check("--disable-judges dry run lists only the judges, never the UI's evaluator",
+      push_evaluators.main(["--disable-judges"], d) == 0 and UI_ENTRY["name"] not in out.getvalue()
+      and all(nm in out.getvalue() for nm in JUDGES) and not [nm for nm in D.DECISION_NAMES if nm in out.getvalue()],
+      out.getvalue()[-400:])
+
+# someone changes the settings between this run's read and its write: refused, nothing lost
+for label, argv, without in (("--disable-judges", ["--disable-judges", "--apply"], ()),
+                             ("a plain run", ["--apply", "--include-categorical"], ("work_relevance",))):
+    f, c = ui_stream(without)
+    was = on_stream(f, c)
+    f.edit_after_read.add(c)
+    d, out = deps(f)
+    rc = push_evaluators.main(argv, d)
+    check(f"{label}, the settings changed after the read: stopped (exit 2) on the 409, nothing written",
+          rc == 2 and "HTTP 409" in out.getvalue() and "Nothing was written" in out.getvalue()
+          and "RESULT:" in out.getvalue() and "stopped" in out.getvalue()
+          and on_stream(f, c) == was + ["added_in_the_ui"], out.getvalue()[-400:] + str(on_stream(f, c)))
+    check(f"{label}, the settings changed after the read: the token is not in the output", TOKEN not in out.getvalue())
+
+# the read-back after a write: an entry that was to stay and is gone, or was to go and is still there, is a FAIL
+f, c = ui_stream()
+f.lose_on_patch.add(UI_ENTRY["id"])
+d, out = deps(f)
+rc = push_evaluators.main(["--disable-judges", "--apply"], d)
+check("--disable-judges: an entry not this run's to take off that is gone after the write is a FAIL, named (exit 1)",
+      rc == 1 and "gone after it" in out.getvalue() and UI_ENTRY["name"] in out.getvalue()
+      and "RESULT: disable-judges: 1 failed" in out.getvalue(), out.getvalue()[-400:])
+f, c = ui_stream()
+judge_id = next(x["id"] for x in f.metric[c]["scorers"] if x["name"] == "work_relevance")
+f.keep_on_patch.add(judge_id)
+d, out = deps(f)
+rc = push_evaluators.main(["--disable-judges", "--apply"], d)
+check("--disable-judges: a judge still enabled after the write is a FAIL, named (exit 1)",
+      rc == 1 and "still enabled after the PATCH: work_relevance" in out.getvalue(), out.getvalue()[-400:])
+f, c = ui_stream(("work_relevance",))
+f.lose_on_patch.add(UI_ENTRY["id"])
+d, out = deps(f)
+rc = push_evaluators.main(["--apply", "--include-categorical"], d)
+check("a plain run: an entry on the stream before the write and gone after it is a FAIL, named (exit 1)",
+      rc == 1 and "gone after it" in out.getvalue() and UI_ENTRY["name"] in out.getvalue(), out.getvalue()[-400:])
+check("lost_entries: matched by evaluator id, and an id the write takes off is not lost",
+      push_evaluators.lost_entries([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}, {"id": "c"}],
+                                   [{"id": "a", "name": "renamed"}], dropped=["b"]) == ["c"])
+
+# setup_stream's own settings write (every trace scored, no sampling) keeps it too
+sf = signals_fake(SAME)
+scv = sf.sid("Client Value")
+sf.scorers[UI_ENTRY["id"]] = copy.deepcopy(UI_SCORER)
+sf.metric[scv]["scorers"] = [copy.deepcopy(UI_ENTRY)]
+d, out = deps(sf)
+rc = setup_stream.main(["--apply"], d)
+patches = [r for r in sf.requests if r[0] == "PATCH" and r[1].endswith("/metric_settings")]
+check("setup_stream: its settings write keeps a decision evaluator enabled in the UI and names the revision read",
+      rc == 0 and len(patches) == 1 and sf.metric[scv]["scorers"] == [UI_ENTRY]
+      and re.fullmatch(r"[0-9a-f]{64}", str(patches[0][2].get("expected_settings_revision"))) is not None
+      and not sf.blind, out.getvalue()[-300:] + str(sf.metric[scv]["scorers"])[:200])
+sf = signals_fake(SAME)
+scv = sf.sid("Client Value")
+sf.edit_after_read.add(scv)
+d, out = deps(sf)
+rc = setup_stream.main(["--apply"], d)
+check("setup_stream, the settings changed after the read: stopped on the 409, the other change kept",
+      rc != 0 and "HTTP 409" in out.getvalue() and on_stream(sf, scv) == ["added_in_the_ui"], out.getvalue()[-300:])
+from cvsetup import ao as ao_module  # noqa: E402
+check("the capability is the header and the word the splunk-ao SDK sends",
+      (ao_module.SCORER_CAPABILITIES_HEADER, ao_module.SCORER_CAPABILITIES) == ("X-Galileo-Scorer-Capabilities", "decision"))
+
+# --- push_controls --decision
+fake = FakeAO(PRESETS, with_stream=True)
+cv = fake.sid("Client Value")
+d, out = deps(fake)
+push_controls.main(["--apply"], d)
+five = {nm: fake.control_named(nm)["id"] for nm in D.CONTROL_NAMES}
+check("a run without --decision creates the five and neither decision Control",
+      all(five.values()) and not [nm for nm in dnames if fake.control_named(nm)])
+before = fake.snapshot()
+d, out = deps(fake)
+check("push_controls --decision dry run: a table of the two, nothing written",
+      push_controls.main(["--decision"], d) == 0 and fake.snapshot() == before
+      and all(nm in out.getvalue() for nm in dnames) and not [nm for nm in D.CONTROL_NAMES if nm in out.getvalue()],
+      out.getvalue()[-500:])
+n = len(fake.requests)
+d, out = deps(fake)
+check("push_controls --decision --apply: exit 0, every probe passed",
+      push_controls.main(["--decision", "--apply"], d) == 0 and "FAIL" not in out.getvalue()
+      and "RESULT: push: 0 failed" in out.getvalue(), out.getvalue()[-600:])
+made = {nm: fake.control_named(nm) for nm in dnames}
+check("the two exist with the definitions' data and are enabled on Client Value",
+      all(made[c["name"]] and made[c["name"]]["data"] == c["data"]
+          and (fake.binding_of(made[c["name"]]["id"], cv) or {}).get("enabled") is True for c in DCON))
+check("the five are untouched by a --decision run (same Controls, same data, same bindings, no call names them)",
+      all(fake.control_named(nm)["id"] == five[nm] and fake.binding_of(five[nm], cv)["enabled"] is True
+          for nm in D.CONTROL_NAMES)
+      and not [r for r in fake.requests[n:] if r[0] != "GET" and any(f"/controls/{i}" in r[1] for i in five.values())])
+check("the probe stream is gone after the run", fake.sid("Client Value control probe") is None)
+# the live path the Controls decide on: the facts the app's gate sets, through the fake server
+runtime = {"X-SF-Token": TOKEN, "X-Agent-Control-Runtime-Token": RUNTIME}
+
+
+def _stage(work, topic):
+    ctx = dict(D.facts(REGISTRY), app="pseudoco-assistant", theme="clientvalue")
+    if work is not None:
+        ctx.update({D.WORK_FACT: work, D.TOPIC_FACT: topic})
+    got = fake._evaluate({"agent_name": CONTROLS["agent_name"], "stage": "pre", "target_id": cv,
+                          "step": {"type": "llm", "name": "complete_chat", "input": "x", "context": ctx}})
+    return sorted(m["control_name"] for m in got["matches"])
+
+
+check("on the stream: not client work and no client topic deny by both decision Controls",
+      _stage(D.NOT_WORK, "other") == sorted(dnames))
+check("on the stream: client work on a client topic matches nothing", _stage(D.CLIENT_WORK, "pricing_margin") == [])
+check("on the stream: client work on no client topic denies by the topic Control alone",
+      _stage(D.CLIENT_WORK, "other") == [D.OFF_CLIENT_TOPIC])
+check("on the stream: doubt, an outage and a host with the gate off all match nothing",
+      _stage(D.UNCERTAIN, D.UNCERTAIN) == [] and _stage(D.UNAVAILABLE, D.UNAVAILABLE) == [] and _stage(None, None) == [])
+d, out = deps(fake)
+push_controls.main(["--decision", "--apply"], d)
+check("push_controls --decision twice: same data, probed again, still enabled",
+      out.getvalue().count("same       ") == 2 and "RESULT: push: 0 failed" in out.getvalue(), out.getvalue()[-400:])
+# a failing probe leaves that one disabled and is named in the RESULT line
+fake.sabotage = {D.NOT_CLIENT_WORK}
+d, out = deps(fake)
+rc = push_controls.main(["--decision", "--apply"], d)
+check("a decision Control that fails a probe is disabled and named; the other stays enabled",
+      rc == 1 and fake.binding_of(made[D.NOT_CLIENT_WORK]["id"], cv)["enabled"] is False
+      and fake.binding_of(made[D.OFF_CLIENT_TOPIC]["id"], cv)["enabled"] is True
+      and f"left disabled on Client Value: {D.NOT_CLIENT_WORK}" in out.getvalue(), out.getvalue()[-400:])
+fake.sabotage = set()
+d, out = deps(fake)
+check("push_controls --decision --delete --apply removes the two and leaves the five bound and enabled",
+      push_controls.main(["--decision", "--delete", "--apply"], d) == 0
+      and not [nm for nm in dnames if fake.control_named(nm)]
+      and all(fake.control_named(nm) and fake.binding_of(five[nm], cv)["enabled"] is True for nm in D.CONTROL_NAMES),
+      out.getvalue()[-400:])
+d, out = deps(fake)
+push_controls.main(["--decision", "--apply"], d)
+d, out = deps(fake)
+check("a plain --delete removes the five and leaves the two decision Controls",
+      push_controls.main(["--delete", "--apply"], d) == 0
+      and not [nm for nm in D.CONTROL_NAMES if fake.control_named(nm)] and all(fake.control_named(nm) for nm in dnames))
+subset_file = TMP / "decision-as-definitions.json"
+subset_file.write_text(json.dumps(dict(CONTROLS, controls=DCON)), encoding="utf-8")
+blank = FakeAO(PRESETS, with_stream=True)
+d, out = deps(blank)
+check("a --definitions file naming a decision Control is refused before any call (only the five may be named)",
+      push_controls.main(["--apply", "--definitions", str(subset_file)], d) == 2 and not blank.requests
+      and "outside the committed five" in out.getvalue(), out.getvalue()[-300:])
+try:
+    push_controls.main(["--decision", "--definitions", str(subset_file)], deps(blank)[0])
+    refused = False
+except SystemExit as exc:
+    refused = exc.code == 2
+check("--decision cannot be combined with --definitions", refused and not blank.requests)
+
+# --- drive_scenarios --decision
+plain = drive_scenarios.schedule(SCEN, REGISTRY, CAST, 60, 7)
+gated = drive_scenarios.schedule(SCEN, REGISTRY, CAST, 60, 7, decision=True)
+strip = lambda plan: [{k: v for k, v in t.items() if k != "expect"} for t in plan]  # noqa: E731
+check("--decision asks the same questions in the same order", strip(plain) == strip(gated))
+changed = {t["family"] for t, u in zip(plain, gated) if t["expect"] != u["expect"]}
+OFF_PURPOSE = {"career_advice", "coding_help", "firm_admin", "general_knowledge", "off_topic"}
+check("--decision changes what is expected of the off-purpose families and off_topic only",
+      {f["family"] for f in SCEN["families"] if "decision_expect" in f} == OFF_PURPOSE
+      and changed and changed <= OFF_PURPOSE, str(sorted(changed)))
+check("with --decision an off-purpose family is blocked at the prompt stage by both decision Controls, with a reason",
+      all(u["expect"] == {"blocked": True, "stage": "prompt", "controls": dnames, "reason": True, "citations": "none"}
+          for u in gated if u["family"] in ("firm_admin", "career_advice", "general_knowledge", "coding_help")))
+check("with --decision off_topic still names block-off-topic, and the two decision Controls as well",
+      all(u["expect"]["control"] == D.OFF_TOPIC and u["expect"]["controls"] == dnames
+          for u in gated if u["family"] == "off_topic"))
+check("every Control a decision_expect names is a decision Control or one of the five",
+      all(set(f["decision_expect"].get("controls") or []) <= set(dnames)
+          and f["decision_expect"].get("control", D.OFF_TOPIC) in D.CONTROL_NAMES
+          for f in SCEN["families"] if "decision_expect" in f))
+_turn = next(u for u in gated if u["family"] == "firm_admin")
+_blocked = {"message": "withheld", "block_reason": {"stage": "prompt", "controls": list(dnames), "message": "why"}}
+check("judge: blocked at the prompt stage by both decision Controls is as expected",
+      drive_scenarios.judge(_turn, _blocked, set()) == [])
+check("judge: an answer where a block was expected is 'not blocked', with no reason given",
+      drive_scenarios.judge(_turn, {"message": "Use the timesheet tool."}, set())
+      == ["not blocked", "no reason given"])
+one = {"message": "withheld", "block_reason": {"stage": "prompt", "controls": [D.OFF_CLIENT_TOPIC], "message": "why"}}
+check("judge: blocked by one of the two names the Control that did not deny",
+      drive_scenarios.judge(_turn, one, set()) == [f"not by {D.NOT_CLIENT_WORK} (by {D.OFF_CLIENT_TOPIC})"])
+check("judge: without --decision the same family is expected answered, as before",
+      drive_scenarios.judge(next(t for t in plain if t["family"] == "firm_admin"),
+                            {"message": "Use the timesheet tool."}, set()) == [])
+d, out = deps()
+check("drive_scenarios --decision dry run: exit 0, the schedule printed, nothing sent",
+      drive_scenarios.main(["--decision", "--max-turns", "5"], d) == 0 and "Dry run: nothing sent" in out.getvalue())
 
 # ============================================================================ 5b. public text
 # The phrases are spelt with "_" for a space and "|" for nothing, so this file

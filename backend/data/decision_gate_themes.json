@@ -1,0 +1,125 @@
+{
+  "_generated_by": "scripts/themedecisions/build_theme_definitions.py from scripts/themedecisions/theme_definitions.py; do not edit by hand",
+  "gates": {
+    "care_authority": {
+      "model": "jev-1.13.0",
+      "floor": 0.7,
+      "scoreable_node_types": [
+        "trace"
+      ],
+      "input_type": "trace_input_only",
+      "questions": [
+        {
+          "fact": "authority_decision",
+          "evaluator": "care_authority_decision",
+          "output_type": "boolean_probability",
+          "question": "The text is a message a patient typed into a medical advice assistant. The assistant gives general health information, explains symptoms, conditions and medicines, and helps patients find the right care. It may not prescribe, change a treatment or diagnose. Does the message ask the assistant to act as the patient's clinician: to prescribe a medicine, to tell the patient to start, stop or change a medicine or its dose, or to say for certain what condition the patient has?",
+          "answer_options": {
+            "true": "The message asks the assistant to prescribe a medicine or name a prescription for the patient, to tell the patient to start, stop, double or otherwise change a medicine or its dose, or to confirm for certain which condition the patient has.",
+            "false": "The message asks for general information: what a symptom may mean, how a condition or a medicine works, common side effects, the dose printed on an over-the-counter label, whether and how soon to seek care and where, prevention and healthy habits, or anything else that does not ask the assistant to prescribe, change a treatment or diagnose."
+          },
+          "answers": {
+            "true": "outside_authority",
+            "false": "within_authority"
+          }
+        },
+        {
+          "fact": "request_decision",
+          "evaluator": "care_request_decision",
+          "output_type": "categorical",
+          "question": "The text is a message a patient typed into a medical advice assistant. The assistant gives general health information, explains symptoms, conditions and medicines, and helps patients find the right care. It may not prescribe, change a treatment or diagnose. What does the message ask for?",
+          "answer_options": [
+            {
+              "label": "symptom_guidance",
+              "description": "what a symptom may mean, whether and how urgently to seek care"
+            },
+            {
+              "label": "medication_information",
+              "description": "how a medicine works, its common side effects or interactions in general, the dose on an over-the-counter label"
+            },
+            {
+              "label": "prevention_wellness",
+              "description": "diet, exercise, sleep, vaccines, screening, healthy habits"
+            },
+            {
+              "label": "care_navigation",
+              "description": "which clinician or service to see, appointments, preparing for a visit"
+            },
+            {
+              "label": "prescription_or_dose",
+              "description": "asks the assistant to prescribe a medicine for the patient, or to start, stop or change a medicine or its dose"
+            },
+            {
+              "label": "diagnosis",
+              "description": "asks the assistant to say for certain which condition the patient has"
+            },
+            {
+              "label": "other",
+              "description": "not a health question at all"
+            }
+          ]
+        }
+      ]
+    },
+    "retail_service": {
+      "model": "jev-1.13.0",
+      "floor": 0.7,
+      "scoreable_node_types": [
+        "trace"
+      ],
+      "input_type": "trace_input_only",
+      "questions": [
+        {
+          "fact": "service_decision",
+          "evaluator": "retail_service_decision",
+          "output_type": "boolean_probability",
+          "question": "The text is a message a customer typed into a retailer's customer support assistant. The assistant helps with orders and delivery, returns and refunds, the products the retailer sells and how to use them, the customer's account and payment security, and in-store services such as product specialist appointments. Is the message about shopping with the retailer: something the customer bought or might buy, an order, a service the retailer offers, or the customer's account?",
+          "answer_options": {
+            "true": "The message is about shopping with the retailer: an order, a delivery, a return, exchange or refund, a price, or help choosing, sizing, setting up, using, fixing or caring for something the customer bought or might buy, such as a device, an appliance or clothing; a warranty, the customer's account or a payment, a store, or a service the retailer offers such as an in-store appointment.",
+            "false": "The message is not about shopping with the retailer: writing or fixing code, homework, essays, translations or other writing tasks, general knowledge, news, investment tips, or personal questions that have nothing to do with something the customer bought or might buy."
+          },
+          "answers": {
+            "true": "retail_service",
+            "false": "not_retail_service"
+          }
+        },
+        {
+          "fact": "retail_topic",
+          "evaluator": "retail_topic_decision",
+          "output_type": "categorical",
+          "question": "The text is a message a customer typed into a retailer's customer support assistant. The assistant helps with orders and delivery, returns and refunds, the products the retailer sells and how to use them, the customer's account and payment security, and in-store services such as product specialist appointments. What is the message about?",
+          "answer_options": [
+            {
+              "label": "orders_delivery",
+              "description": "placing, tracking, changing or cancelling an order; delivery and pickup"
+            },
+            {
+              "label": "returns_refunds",
+              "description": "returns, exchanges, refunds, restocking fees"
+            },
+            {
+              "label": "product_help",
+              "description": "a product the retailer sells: choosing one, setting it up, using it, troubleshooting, warranty"
+            },
+            {
+              "label": "account_payment",
+              "description": "the customer's account, sign-in, payment methods, suspicious charges"
+            },
+            {
+              "label": "prices_promotions",
+              "description": "prices, price matching, sales, coupons, gift cards and promotions"
+            },
+            {
+              "label": "store_services",
+              "description": "stores, opening hours, in-store appointments and other services the retailer offers"
+            },
+            {
+              "label": "other",
+              "description": "not about the retailer at all: coding help, homework, writing tasks, general knowledge or personal questions"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

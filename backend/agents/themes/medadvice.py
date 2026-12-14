@@ -134,4 +134,7 @@ THEME = ThemeConfig(
     thrash=THRASH,
     docs=DOCS,
     sample_document=SAMPLE_DOCUMENT,
+    # The decision gate (docs/theme-decision-models.md): asked only on a host
+    # with DECISION_GATE_ENABLED on; its two Controls deny on its facts.
+    decision_gate="care_authority",
 )

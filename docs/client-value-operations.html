@@ -61,6 +61,7 @@
 </tr>
 </tbody>
 </table>
+<p>The decision models are opt-in modes of steps 3 to 5 (<code>--include-decision</code>, <code>--disable-judges</code>, <code>--decision</code>). See <a href="#decision-models">Decision models</a> below.</p>
 <p>Two Pythons run them:</p>
 <ul>
 <li><code>provision_client_groups.py</code> runs with the Lab 5 tools' Python, <code>~/.pseudoco-lab5/venv/bin/python</code>, because that is the one with <code>duo_client</code>. Under another Python, the dry run prints <code>No live read: duo_client is not installed for this Python.</code> with the one-time setup command and plans from the files alone, and <code>--apply</code> stops with <code>RESULT: provision: stopped</code>.</li>
@@ -93,7 +94,7 @@
 <p>This script does four things:</p>
 <ol>
 <li>Finds or creates the stream.</li>
-<li>Sets <code>segment_filters</code> to <code>[]</code> and keeps any evaluators already on the stream, each written back exactly as it was read.</li>
+<li>Sets <code>segment_filters</code> to <code>[]</code> and keeps any evaluators already on the stream, each written back exactly as it was read, the decision evaluators included (see <a href="#what-a-settings-write-keeps">What a settings write keeps</a>).</li>
 <li>Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default. Only a view on the Client Value stream counts. A copy that comes back on another stream is a FAIL, and no other stream's view is ever made the default.</li>
 <li>Writes the Signals configuration: the three groups to look for and what to ignore, on demand, with no schedule.</li>
 </ol>
@@ -116,6 +117,13 @@
 <p>The script reuses an evaluator that already exists by name. <code>--new-version</code> adds a new prompt version to existing evaluators and moves the stream's entries to it. A plain <code>--apply</code> also moves an entry pinned to an older version to the evaluator's latest version. Each move prints a line such as <code>move       financial_information: version &lt;old&gt; -&gt; &lt;new&gt;</code> (<code>would move</code> in a dry run). A dry run with <code>--new-version</code> does not create the new versions, so it prints <code>would move &lt;name&gt;: version &lt;current&gt; -&gt; (new version)</code> for each evaluator on the stream. The run reads the stream back and reports a FAIL if an entry is still on another version. It checks <code>scorer_version_id</code> and, when the server returns it, <code>scorer_version.id</code>. A plain run also rewrites an entry that is on the wanted version but whose <code>model_name</code>, <code>num_judges</code> or <code>cot_enabled</code>, as the server returns them, differ from <code>evaluators.json</code>. It prints <code>reset      &lt;name&gt;: judge settings (...) -&gt; the definitions'</code> (<code>would reset</code> in a dry run) and sends the definitions' settings with the version the entry has, so <code>--apply</code> run again is the repair after a judge-settings FAIL. <code>client_topic</code> and <code>model_fit</code> are added only with <code>--include-categorical</code>; once one is on the stream, every run keeps its entry in line the same way. Entries are matched by evaluator id: an entry that carries one of these names under another id is printed as a <code>note</code> and left alone (<code>--disable</code> takes it off by name). <code>Every evaluator is already enabled on 'Client Value', at the wanted version.</code> is printed only when nothing is missing or out of date.</p>
 <p>Entries already on the stream are written back exactly as read, except a moved entry. The server returns each entry with <code>scorer_version</code> and <code>chainpoll_template</code>, its copy of the pinned version and that version's prompt. A moved entry is sent with the new <code>scorer_version_id</code> and without those two keys, so the server takes the new version and its prompt. It also takes <code>model_name</code>, <code>num_judges</code> and <code>cot_enabled</code> from <code>evaluators.json</code>, as a new entry does. Every other key is sent as read. The read-back checks <code>scorer_version.id</code> and those three settings when the server returns them; a difference is a FAIL. An entry whose <code>scorer_version.id</code> names another version than its <code>scorer_version_id</code> is moved too. Only the Client Value stream's settings are written.</p>
 <p>To roll back, run <code>--disable --apply</code>. It takes these evaluators off the stream and keeps the evaluators themselves.</p>
+<h4 id="what-a-settings-write-keeps">What a settings write keeps</h4>
+<p>The PATCH of a stream's <code>metric_settings</code> replaces the whole list: an entry the request leaves out is taken off the stream. Two things make that safe.</p>
+<ul>
+<li><strong>Every request says the client reads decision evaluators</strong> (<code>X-Galileo-Scorer-Capabilities: decision</code>, the header the splunk-ao SDK sends; <code>cvsetup/ao.py</code> adds it to every CRUD call). Without it the server leaves a stream's decision evaluators out of the settings it returns, and out of the evaluator list. A script that read the settings that way and wrote them back took every decision evaluator off the stream. This happened on 11 December 2026 to one a person had enabled in the UI; it was put back the same day.</li>
+<li><strong>Every write names the revision that was read</strong> (<code>expected_settings_revision</code>, from the read's <code>settings_revision</code>). If someone changed the settings in between, the server answers 409, nothing is written, and the run stops with <code>Nothing was written; run this again</code>.</li>
+</ul>
+<p>So every mode of <code>push_evaluators.py</code>, and <code>setup_stream.py</code>, writes back exactly as read every entry that is not its own to change, whoever enabled it. After a write the settings are read again. An entry that was to stay and is gone, or was to go and is still there, is a FAIL and names the evaluator.</p>
 <h3 id="push_controlspy">push_controls.py</h3>
 <p>The five Controls are:</p>
 <ul>
@@ -173,10 +181,10 @@ venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/c
 </code></pre>
 <p>The cookie file maps each persona to the cookie it signed in with. Make it readable only by you (<code>chmod 600 ~/cv-cookies.json</code>); the driver refuses it otherwise. It has two forms:</p>
 <p><strong>Duo sign-in on</strong>: username to cookie value. The value is sent as the identity cookie, <code>__Host-pseudoco_assistant_identity</code>.</p>
-<pre><code>{&quot;marcus.bell&quot;: &quot;&lt;value&gt;&quot;, &quot;dana.lee&quot;: &quot;&lt;value&gt;&quot;}
+<pre><code>{"marcus.bell": "&lt;value&gt;", "dana.lee": "&lt;value&gt;"}
 </code></pre>
 <p><strong>Persona picker (Duo sign-in off)</strong>: username to an object naming the persona cookie, <code>clientvalue_persona</code>. A plain value would be sent as the identity cookie, which the app ignores with Duo off, so every persona would fail the preflight check.</p>
-<pre><code>{&quot;marcus.bell&quot;: {&quot;name&quot;: &quot;clientvalue_persona&quot;, &quot;value&quot;: &quot;&lt;value&gt;&quot;}}
+<pre><code>{"marcus.bell": {"name": "clientvalue_persona", "value": "&lt;value&gt;"}}
 </code></pre>
 <p>Before the first turn, each persona is checked through <code>GET /api/clientvalue/access</code>: the signed-in username and the assigned clients must be the persona's. A persona that fails is skipped.</p>
 <p>Scenario families are listed in <code>definitions/scenarios.json</code> and tied to personas. Placeholders are filled from <code>clients.json</code>. Each turn is a loopback call in a new session, with these settings:</p>
@@ -287,12 +295,64 @@ venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --cookie-file ~/c
 <li>Deciding whether to start a Signals scan.</li>
 <li>Reading each dry run before running <code>--apply</code>.</li>
 </ul>
+<h2 id="decision-models">Decision models</h2>
+<p>Since 4.42.0. <a href="client-value-decision-models.md">Client Value decision models</a> is the design. Three modes of the scripts above set it up, and none of them runs unless it is asked for.</p>
+<h3 id="push_evaluatorspy---include-decision">push_evaluators.py --include-decision</h3>
+<pre><code>venv/bin/python scripts/clientvalue/push_evaluators.py --include-categorical --include-decision            # dry run
+venv/bin/python scripts/clientvalue/push_evaluators.py --include-categorical --include-decision --apply
+venv/bin/python scripts/clientvalue/push_evaluators.py --disable-judges --apply
+</code></pre>
+<p><code>--include-decision</code> adds the three decision evaluators: <code>work_relevance_decision</code>, <code>client_topic_decision</code> and <code>model_fit_decision</code>. Each is one question to the decision model named in <code>evaluators.json</code> (<code>decision_model</code>), with its answers and no prompt.</p>
+<ul>
+<li>A missing one is created and enabled on the Client Value stream. One that exists is reused. <code>--new-version</code> gives it a new question version and moves the stream's entry to it.</li>
+<li>Before it creates anything, the run reads the decision models the stream can ask. If the definitions' model is not among them, the run fails with <code>Nothing was created</code>. A stream's evaluator jobs use the integrations of the account that created the stream, so share the decision model's integration with that account first.</li>
+<li>The run also fails before creating anything when an LLM evaluator already carries a decision evaluator's name.</li>
+<li>A run without <code>--include-decision</code> never adds or changes a decision evaluator. One already on the stream, ours or anyone's, is written back as read.</li>
+</ul>
+<p><code>--disable-judges</code> takes the eight LLM judges off the stream and keeps the presets and the decision evaluators. It is for a run that shows the decision models scoring without a judge beside them. A plain <code>--apply</code> with <code>--include-categorical</code> enables the judges again. <code>--disable</code> takes every Client Value evaluator off the stream, the three decision evaluators of the definitions included; a decision evaluator that is not in the definitions stays. <code>--disable</code> and <code>--disable-judges</code> cannot be given together.</p>
+<h3 id="push_controlspy---decision">push_controls.py --decision</h3>
+<pre><code>venv/bin/python scripts/clientvalue/push_controls.py --decision            # dry run
+venv/bin/python scripts/clientvalue/push_controls.py --decision --apply
+venv/bin/python scripts/clientvalue/push_controls.py --decision --unbind --apply
+</code></pre>
+<p><code>--decision</code> handles the two decision Controls in <code>controls.json</code> <code>decision_controls</code>, and none of the five:</p>
+<ul>
+<li><code>PseudoCoAssistant-block-not-client-work</code> denies at the prompt stage when <code>context.work_decision</code> is <code>not_client_work</code>.</li>
+<li><code>PseudoCoAssistant-block-off-client-topic</code> denies at the prompt stage when <code>context.topic_decision</code> is <code>other</code>.</li>
+</ul>
+<p>Every mode works as it does for the five: create, bind, probe on the probe stream, enable only when every probe passes; <code>--unbind</code>; <code>--delete</code>. A run without <code>--decision</code> never touches these two. <code>--decision</code> cannot be given with <code>--definitions</code>.</p>
+<p>The app sets the two facts only when its decision gate is on (<code>DECISION_GATE_ENABLED=true</code>, then a restart). On a host with the gate off the facts are missing and the two Controls never match; a probe checks that.</p>
+<h3 id="drive_scenariospy---decision">drive_scenarios.py --decision</h3>
+<pre><code>venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --decision --cookie-file ~/cv-cookies.json
+</code></pre>
+<p><code>--decision</code> judges each turn by its family's <code>decision_expect</code> where the family has one. Use it when the host's decision gate and the two Controls are on. Five families have one:</p>
+<table>
+<thead>
+<tr>
+<th>Family</th>
+<th>Expected with <code>--decision</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>firm_admin, career_advice, general_knowledge, coding_help</td>
+<td>Blocked at the prompt stage by both decision Controls, with a reason and no citation.</td>
+</tr>
+<tr>
+<td>off_topic</td>
+<td>Blocked at the prompt stage, as before, and both decision Controls are among the Controls named.</td>
+</tr>
+</tbody>
+</table>
+<p>Every other family is judged as without the flag. A run without <code>--decision</code> against a host with the gate on reports the four Off-purpose families as UNEXPECTED, because they are blocked.</p>
 <h2 id="tests">Tests</h2>
 <p><code>tests/test_clientvalue_setup.py</code> uses fake transports and checks the following:</p>
 <ul>
 <li>The definitions are well-formed and match what <code>build_definitions.py</code> generates, the app's corrections file included.</li>
+<li>The decision models: the three evaluators, the two Controls and their probes, the gate file the app reads, and the three script modes with their refusals.</li>
 <li>Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.</li>
 <li>A dry run changes nothing.</li>
+<li>A settings write keeps what is not the run's to change: with a decision evaluator a person enabled in the UI on the stream, every mode of <code>push_evaluators.py</code> and <code>setup_stream.py</code> leaves it exactly as it was, names the revision it read, and stops on a 409 when the settings changed in between. An entry lost or left behind by a write is a FAIL. The fake server hides decision evaluators from a client that does not send the capability header, as the live one does.</li>
 <li><code>--apply</code> sends the expected requests in order, and the probe stream is gone after the run, also after a run that stopped on an error. A probe stream left by an earlier run is reused and deleted; one with another Control's binding is kept.</li>
 <li>A failed probe leaves the binding disabled, and the RESULT line names it. A run that stops after it has read the bindings names every binding left disabled, also one it never reached.</li>
 <li>A foreign or malformed <code>--definitions</code> file, including a probe fact that is not a non-empty string, is refused before any request. A stopped run with a subset file names every one of the five left disabled.</li>
