@@ -194,6 +194,13 @@ class ThemeConfig:
     # has its clients' sites instead and sets none. Read it, never the theme
     # key, to decide.
     knowledge_site: KnowledgeSiteProfile = field(default=DEFAULT_KNOWLEDGE_SITE)
+    # The decision gate this theme's prompts go through (since 4.44.0,
+    # docs/client-value-decision-models.md): the name of a gate in
+    # backend/data/decision_gate.json, whose questions a decision model
+    # answers before the Agent Control prompt stage so the Controls can read
+    # the answers as facts. Empty (the default) or DECISION_GATE_ENABLED off:
+    # the theme's chain is exactly what it was. Read it, never the theme key.
+    decision_gate: str = ""
 
     @property
     def workspace_dir(self) -> Optional[Path]:

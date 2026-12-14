@@ -127,10 +127,12 @@ def setup(ao, run: Run, defs: Dict[str, Any], model: Optional[str] = None,
     if (current.get("segment_filters") or []) == want and current.get("segment_filters") is not None:
         run.line("ok         metric settings: every trace scored, no sampling")
     elif run.apply:
-        # The evaluators already enabled go back exactly as they were read.
+        # The evaluators already enabled go back exactly as they were read:
+        # every one of them, the decision evaluators included (cvsetup/ao.py
+        # reads them with the capability header), at the revision read.
         ao.patch_metric_settings(pid, sid, {"scorers": [s for s in current.get("scorers") or []
                                                         if isinstance(s, dict)],
-                                            "segment_filters": want})
+                                            "segment_filters": want}, read=current)
         run.line("set        metric settings: every trace scored, no sampling (evaluators kept)")
     else:
         run.line("would set  metric settings: every trace scored, no sampling")

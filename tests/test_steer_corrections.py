@@ -457,7 +457,8 @@ print("\n[2] the data file")
 import build_definitions  # noqa: E402
 
 app_files = D.generated_app_files()
-check("build_definitions writes one app file, the corrections", list(app_files) == ["backend/data/steer_corrections.json"])
+check("build_definitions writes two app files: the corrections, and the decision gate (4.44.0)",
+      list(app_files) == ["backend/data/steer_corrections.json", "backend/data/decision_gate.json"])
 for name, content in app_files.items():
     check(f"{name}: committed file equals the generated one",
           (ROOT / name).read_text(encoding="utf-8") == build_definitions.render(content))

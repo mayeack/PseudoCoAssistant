@@ -4,6 +4,8 @@
     venv/bin/python scripts/clientvalue/push_evaluators.py                          # dry run
     venv/bin/python scripts/clientvalue/push_evaluators.py --apply                  # create, then enable on the stream
     venv/bin/python scripts/clientvalue/push_evaluators.py --apply --include-categorical   # also client_topic, model_fit
+    venv/bin/python scripts/clientvalue/push_evaluators.py --apply --include-decision      # also the decision evaluators
+    venv/bin/python scripts/clientvalue/push_evaluators.py --disable-judges [--apply]      # take only the LLM judges off
     venv/bin/python scripts/clientvalue/push_evaluators.py --disable [--apply]      # rollback: take them off the stream
 
 Definitions: scripts/clientvalue/definitions/evaluators.json. Six LLM
@@ -49,6 +51,36 @@ Preset entries are copied from the reference stream's
 metric_settings (MedAdvice, read only) or, for a preset no stream runs, built
 from GET /scorers/{id}. No other stream's settings are ever written.
 
+Decision evaluators (--include-decision, docs/client-value-decision-models.md):
+work_relevance_decision, client_topic_decision and model_fit_decision, the
+decision-model twins of the three judges that label a turn. Each is one
+question to the decision model in the definitions (``decision_model``), with
+its answers, and no prompt. A missing one is created (POST /scorers with
+scorer_type decision, then POST /scorers/{id}/version/decision) and enabled
+on the Client Value stream; one that exists is reused (a new version only
+with --new-version) and its stream entry kept on its latest version with the
+definitions' model. Before anything is created the run reads the decision
+models the stream itself can ask, and stops when the definitions' model is
+not among them: a stream's evaluator jobs use the integrations of the account
+that created the stream, and without the model every score is an error.
+A run without --include-decision never adds or changes a decision evaluator.
+--disable-judges takes only the eight LLM judges off the stream and keeps the
+presets and the decision evaluators, for a run that shows the decision models
+scoring alone; a plain --apply (with --include-categorical for the two
+categorical judges) puts the judges back. --disable takes the decision
+evaluators of the definitions off with the rest.
+
+Every write keeps what it does not mean to change. The PATCH replaces the
+stream's whole list, and the server shows a stream's decision evaluators only
+to a client that says it reads them (cvsetup/ao.py sends that header on every
+request). So every run reads the full list, decision evaluators included, and
+writes back exactly as read every entry that is not its own to change: also a
+decision evaluator a person enabled in the UI, in every mode, --disable
+included. The write names the revision that was read, so a change made in
+between is refused (HTTP 409, nothing written). After a write the settings
+are read again: an entry that was to stay and is gone, or one that was to go
+and is still there, is a FAIL.
+
 Credential and realm: as push_controls.py. A dry run only reads (GET and the
 scorer list query); with no token it prints the plan from the definitions.
 """
@@ -91,6 +123,37 @@ def version_body(defs: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
             "scoreable_node_types": list(defs["scoreable_node_types"])}
 
 
+def wanted_decision(defs: Dict[str, Any], decision: bool) -> List[Dict[str, Any]]:
+    return list(defs.get("decision") or []) if decision else []
+
+
+def decision_scorer_body(defs: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
+    return {"name": e["name"], "scorer_type": "decision", "description": e["description"],
+            "tags": list(defs.get("tags") or ["custom", "clientvalue"]),
+            "defaults": {"model_name": defs["decision_model"]},
+            "scoreable_node_types": list(e["scoreable_node_types"]), "output_type": e["output_type"],
+            "input_type": e["input_type"], "ground_truth": False}
+
+
+def decision_version_body(defs: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
+    """The version of a decision evaluator: one question, its answers, the
+    model. No prompt, no judges, no chain of thought."""
+    return {"model_name": defs["decision_model"], "question": e["question"], "answer_options": e["answer_options"],
+            "output_type": e["output_type"], "scoreable_node_types": list(e["scoreable_node_types"]),
+            "input_type": e["input_type"]}
+
+
+def decision_entry(defs: Dict[str, Any], e: Dict[str, Any], scorer_id: str, version_id: str) -> Dict[str, Any]:
+    return {"id": scorer_id, "scorer_type": "decision", "name": e["name"], "model_name": defs["decision_model"],
+            "scoreable_node_types": list(e["scoreable_node_types"]), "output_type": e["output_type"],
+            "input_type": e["input_type"], "scorer_version_id": version_id}
+
+
+def decision_settings(defs: Dict[str, Any]) -> Dict[str, Any]:
+    """What a decision evaluator's stream entry must hold besides its version: the model."""
+    return {"model_name": defs["decision_model"]}
+
+
 def llm_entry(defs: Dict[str, Any], e: Dict[str, Any], scorer_id: str, version_id: str) -> Dict[str, Any]:
     return {"id": scorer_id, "scorer_type": "llm", "name": e["name"], "model_name": defs["judge_model"],
             "num_judges": defs["num_judges"], "scoreable_node_types": list(defs["scoreable_node_types"]),
@@ -115,21 +178,21 @@ def judge_settings(defs: Dict[str, Any]) -> Dict[str, Any]:
     return {"model_name": defs["judge_model"], "num_judges": defs["num_judges"], "cot_enabled": defs["cot_enabled"]}
 
 
-def moved_entry(entry: Dict[str, Any], version_id: str, defs: Dict[str, Any]) -> Dict[str, Any]:
+def moved_entry(entry: Dict[str, Any], version_id: str, want: Dict[str, Any]) -> Dict[str, Any]:
     """``entry`` as read, pinned to ``version_id``, without the hydrated copy
-    of its old version, and with the definitions' judge settings. Every
-    other key is kept."""
+    of its old version, and with the definitions' settings for it (``want``:
+    the judge settings of an LLM evaluator, the model of a decision
+    evaluator). Every other key is kept."""
     out = {k: v for k, v in entry.items() if k not in HYDRATED_VERSION_KEYS}
     out["scorer_version_id"] = version_id
-    out.update(judge_settings(defs))
+    out.update(want)
     return out
 
 
-def judge_differs(entry: Dict[str, Any], defs: Dict[str, Any]) -> List[str]:
-    """The judge settings an entry read back holds that differ from the
-    definitions (only the keys the server returns)."""
-    want = judge_settings(defs)
-    return [f"{k} {entry[k]!r}" for k in JUDGE_KEYS if k in entry and entry[k] != want[k]]
+def judge_differs(entry: Dict[str, Any], want: Dict[str, Any]) -> List[str]:
+    """The settings an entry read back holds that differ from the
+    definitions' (``want``; only the keys the server returns)."""
+    return [f"{k} {entry[k]!r}" for k in want if k in entry and entry[k] != want[k]]
 
 
 def pinned_versions(entry: Dict[str, Any]) -> List[str]:
@@ -174,9 +237,10 @@ def preset_entries(ao, defs: Dict[str, Any], ref_settings: Dict[str, Any]) -> Li
     return out
 
 
-def offline_plan(run: Run, defs: Dict[str, Any], categorical: bool, why: str) -> int:
+def offline_plan(run: Run, defs: Dict[str, Any], categorical: bool, why: str, decision: bool = False) -> int:
     run.line(f"No live read: {why}")
     rows = [[e["name"], "llm", e["output_type"], e["judges"]] for e in wanted_llm(defs, categorical)]
+    rows += [[e["name"], "decision", e["output_type"], e["judges"]] for e in wanted_decision(defs, decision)]
     rows += [[p["name"], "preset", p["output_type"], p["input_type"]] for p in defs["presets"]]
     run.line(table(rows, ["evaluator", "kind", "output", "judges / input"]))
     if not categorical:
@@ -186,7 +250,7 @@ def offline_plan(run: Run, defs: Dict[str, Any], categorical: bool, why: str) ->
     return 0
 
 
-def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: bool) -> int:
+def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: bool, decision: bool = False) -> int:
     pid = ao.project_id(defs["project"])
     streams = ao.streams(pid)
     sid = streams.get(defs["agent_stream"])
@@ -198,16 +262,40 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     # The scorer list is a POST query that only reads; a dry run may send it
     # (common.READ_ONLY_POSTS).
     have = ao.llm_scorers()
+    decisions = wanted_decision(defs, decision)
+    if decisions:
+        # Before anything is created: can this stream's own jobs ask the model?
+        models = ao.decision_models(pid, sid)
+        if defs["decision_model"] not in models:
+            run.fail(f"the decision model {defs['decision_model']!r} is not available to {defs['agent_stream']!r} "
+                     f"(it can ask: {', '.join(models) or 'none'}). A stream's evaluator jobs use the integrations "
+                     "of the account that created the stream: share the decision model's integration with that "
+                     "account in Settings, Integrations, then run this again. Nothing was created.")
+            return 1
+        taken = [e["name"] for e in decisions if e["name"] in have]
+        if taken:
+            run.fail(f"an LLM evaluator already carries the name of a decision evaluator ({', '.join(taken)}): "
+                     "rename or delete it, then run this again. Nothing was created.")
+            return 1
+        have = {**have, **ao.decision_scorers()}
     entries: List[Dict[str, Any]] = []
     rows = []
+    # scorer id -> the settings its stream entry must hold besides its version:
+    # the judge settings of an LLM evaluator, the model of a decision evaluator.
+    settings: Dict[str, Dict[str, Any]] = {}
     would_version: Dict[str, str] = {}   # dry run, --new-version: scorer id -> name
     would_create: List[str] = []         # dry run: evaluators that do not exist yet
-    for e in wanted_llm(defs, categorical):
+    kinds = [(e, "llm") for e in wanted_llm(defs, categorical)] + [(e, "decision") for e in decisions]
+    for e, kind in kinds:
+        is_decision = kind == "decision"
+        entry_of = decision_entry if is_decision else llm_entry
+        want = decision_settings(defs) if is_decision else judge_settings(defs)
         s = have.get(e["name"])
         if s and not new_version:
             vid = _version_id(ao, s)
             rows.append([e["name"], "exists", s["id"]])
-            entries.append(llm_entry(defs, e, s["id"], vid))
+            entries.append(entry_of(defs, e, s["id"], vid))
+            settings[s["id"]] = want
             continue
         if not run.apply:
             rows.append([e["name"], "would add a version" if s else "would create", s["id"] if s else "-"])
@@ -219,15 +307,17 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
         if s:
             sid_ = s["id"]
         else:
-            created = ao.create_scorer(scorer_body(defs, e))
+            created = ao.create_scorer(decision_scorer_body(defs, e) if is_decision else scorer_body(defs, e))
             sid_ = created.get("id")
             if not sid_:
                 raise SetupError(f"creating evaluator {e['name']} returned no id")
-        version = ao.create_llm_version(sid_, version_body(defs, e))
+        version = (ao.create_decision_version(sid_, decision_version_body(defs, e)) if is_decision
+                   else ao.create_llm_version(sid_, version_body(defs, e)))
         if not version.get("id"):
-            raise SetupError(f"the prompt version of {e['name']} returned no id")
+            raise SetupError(f"the {'question' if is_decision else 'prompt'} version of {e['name']} returned no id")
         rows.append([e["name"], "new version" if s else "created", sid_])
-        entries.append(llm_entry(defs, e, sid_, version["id"]))
+        entries.append(entry_of(defs, e, sid_, version["id"]))
+        settings[sid_] = want
     presets = preset_entries(ao, defs, ref)
     for p in presets:
         rows.append([p["name"], "preset", p["id"]])
@@ -253,6 +343,7 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
             vid = _version_id(ao, s)
             if vid:
                 want_version[s["id"]] = llm_entry(defs, e, s["id"], vid)
+                settings[s["id"]] = judge_settings(defs)
     # (An entry whose scorer_version_id is right but whose hydrated
     # scorer_version names another version, left by an earlier run, moves too.)
     # An entry on the wanted version whose judge settings differ from the
@@ -261,12 +352,12 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     moves = [(s, want_version[s.get("id")]["scorer_version_id"]) for s in now
              if s.get("id") in want_version
              and (set(pinned_versions(s)) != {want_version[s["id"]]["scorer_version_id"]}
-                  or judge_differs(s, defs))]
+                  or judge_differs(s, settings[s["id"]]))]
     for s, new in moves:
         old = pinned_versions(s)
         if set(old) == {new}:
             run.line(f"{'reset' if run.apply else 'would reset':<10} {s.get('name')}: judge settings "
-                     f"({', '.join(judge_differs(s, defs))}) -> the definitions'")
+                     f"({', '.join(judge_differs(s, settings[s['id']]))}) -> the definitions'")
             continue
         shown = old[0] if len(set(old)) == 1 else f"{old[0]} (scorer_version {old[1]})"
         run.line(f"{'move' if run.apply else 'would move':<10} {s.get('name')}: version {shown} -> {new}")
@@ -279,7 +370,7 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
     # Entries are matched by evaluator id. One that carries a definitions
     # name under another id (the evaluator was deleted and created again,
     # say) is not this run's to change: say so.
-    our_id = {e["name"]: (have.get(e["name"]) or {}).get("id") for e in defs["llm"]}
+    our_id = {e["name"]: (have.get(e["name"]) or {}).get("id") for e in list(defs["llm"]) + decisions}
     strays = [s for s in now if s.get("name") in our_id and s.get("id") != our_id[s["name"]]]
     for s in strays:
         run.line(f"{'note':<10} {s.get('name')}: the stream holds an entry under another evaluator id "
@@ -295,49 +386,76 @@ def push(ao, run: Run, defs: Dict[str, Any], categorical: bool, new_version: boo
         run.line("Dry run: nothing changed.")
         return 0
     moved = {id(s): new for s, new in moves}
-    body = {"scorers": [moved_entry(s, moved[id(s)], defs) if id(s) in moved else s for s in now] + add,
+    body = {"scorers": [moved_entry(s, moved[id(s)], settings[s["id"]]) if id(s) in moved else s for s in now] + add,
             "segment_filters": current.get("segment_filters") or []}
-    ao.patch_metric_settings(pid, sid, body)
+    ao.patch_metric_settings(pid, sid, body, read=current)
     after = ao.metric_settings(pid, sid)
     scorers_after = [s for s in after.get("scorers") or [] if isinstance(s, dict)]
     names = [s.get("name") for s in scorers_after]
+    lost = lost_entries(now, scorers_after)
     versions = {s.get("id"): pinned_versions(s) for s in scorers_after}
     missing = [x["name"] for x in add if x["name"] not in names]
     stale = [f"{s.get('name')} ({' / '.join(versions.get(s.get('id')) or ['(gone)'])})"
              for s, new in moves if set(versions.get(s.get("id")) or ["(gone)"]) != {new}]
     by_id = {s.get("id"): s for s in scorers_after}
-    judged = [f"{s.get('name')} ({', '.join(judge_differs(by_id[s.get('id')], defs))})" for s, _ in moves
-              if s.get("id") in by_id and judge_differs(by_id[s.get("id")], defs)]
+    judged = [f"{s.get('name')} ({', '.join(judge_differs(by_id[s.get('id')], settings[s['id']]))})" for s, _ in moves
+              if s.get("id") in by_id and judge_differs(by_id[s.get("id")], settings[s["id"]])]
     run.line(f"{defs['agent_stream']} now scores: {', '.join(n for n in names if n)}")
     if missing:
         run.fail(f"not enabled after the PATCH: {', '.join(missing)}")
+    if lost:
+        run.fail(f"on the stream before the PATCH and gone after it: {', '.join(lost)}")
     if stale:
         run.fail(f"still on another version after the PATCH: {', '.join(stale)}")
     if judged:
         run.fail(f"judge settings differ after the PATCH: {', '.join(judged)}")
-    return 1 if missing or stale or judged else 0
+    return 1 if missing or stale or judged or lost else 0
 
 
-def disable(ao, run: Run, defs: Dict[str, Any]) -> int:
+def lost_entries(before: List[Dict[str, Any]], after: List[Dict[str, Any]], dropped: Sequence[str] = ()) -> List[str]:
+    """The names of the entries that were on the stream before a write, were
+    not meant to go (``dropped``: the ids the write takes off) and are not
+    there after it. Entries are matched by evaluator id."""
+    there = {s.get("id") for s in after}
+    return [str(s.get("name") or s.get("id")) for s in before
+            if s.get("id") not in there and s.get("id") not in set(dropped)]
+
+
+def disable(ao, run: Run, defs: Dict[str, Any], judges_only: bool = False) -> int:
+    """Take our evaluators off the stream: all of them, or with
+    ``judges_only`` the LLM judges alone (the presets and the decision
+    evaluators stay, so the decision models score without a judge beside
+    them)."""
     pid = ao.project_id(defs["project"])
     sid = ao.streams(pid).get(defs["agent_stream"])
     if not sid:
         run.line(f"Agent stream {defs['agent_stream']!r} does not exist; nothing to disable.")
         return 0
-    ours = {e["name"] for e in defs["llm"]} | {p["name"] for p in defs["presets"]}
+    ours = {e["name"] for e in defs["llm"]}
+    if not judges_only:
+        ours |= {p["name"] for p in defs["presets"]} | {e["name"] for e in defs.get("decision") or []}
     current = ao.metric_settings(pid, sid)
     now = [s for s in current.get("scorers") or [] if isinstance(s, dict)]
     drop = [s.get("name") for s in now if s.get("name") in ours]
     if not drop:
-        run.line("None of the Client Value evaluators is enabled on the stream.")
+        run.line("None of the LLM judges is enabled on the stream." if judges_only else
+                 "None of the Client Value evaluators is enabled on the stream.")
         return 0
     if not run.apply:
         run.line(f"Would take off {defs['agent_stream']!r}: {', '.join(drop)}. Dry run: nothing changed.")
         return 0
     ao.patch_metric_settings(pid, sid, {"scorers": [s for s in now if s.get("name") not in ours],
-                                        "segment_filters": current.get("segment_filters") or []})
+                                        "segment_filters": current.get("segment_filters") or []}, read=current)
     run.line(f"taken off {defs['agent_stream']!r}: {', '.join(drop)} (the evaluators themselves are kept)")
-    return 0
+    after = [s for s in ao.metric_settings(pid, sid).get("scorers") or [] if isinstance(s, dict)]
+    run.line(f"{defs['agent_stream']} now scores: {', '.join(str(s.get('name')) for s in after) or 'nothing'}")
+    still = [str(s.get("name")) for s in after if s.get("name") in ours]
+    lost = lost_entries(now, after, [s.get("id") for s in now if s.get("name") in ours])
+    if still:
+        run.fail(f"still enabled after the PATCH: {', '.join(still)}")
+    if lost:
+        run.fail(f"on the stream before the PATCH, not this run's to take off, and gone after it: {', '.join(lost)}")
+    return 1 if still or lost else 0
 
 
 def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> int:
@@ -347,21 +465,28 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     ap.add_argument("--apply", action="store_true", help="change things (default: dry run)")
     ap.add_argument("--include-categorical", action="store_true", help="also the categorical evaluators: client_topic and model_fit")
     ap.add_argument("--new-version", action="store_true", help="add a new prompt version to existing evaluators")
-    ap.add_argument("--disable", action="store_true", help="take the Client Value evaluators off the stream")
+    ap.add_argument("--include-decision", action="store_true",
+                    help="also the decision evaluators: " + ", ".join(e["name"] for e in definition("evaluators.json").get("decision") or []))
+    off = ap.add_mutually_exclusive_group()
+    off.add_argument("--disable", action="store_true", help="take the Client Value evaluators off the stream")
+    off.add_argument("--disable-judges", action="store_true",
+                     help="take only the LLM judges off the stream; presets and decision evaluators stay")
     args = ap.parse_args(argv)
     defs = definition("evaluators.json")
     redactor = Redactor()
-    mode = "disable" if args.disable else "push"
+    mode = "disable" if args.disable else "disable-judges" if args.disable_judges else "push"
     out = reporter(SCRIPT, deps, redactor, mode + ("" if args.apply else "-dry-run"))
     run = Run(out=out, apply=args.apply)
     try:
         ao, where = connect(deps, redactor, args.apply)
         run.line(f"push_evaluators {mode}{'' if args.apply else ' (dry run)'}: stream {defs['agent_stream']!r}")
         if ao is None:
-            return offline_plan(run, defs, args.include_categorical, where)
+            return offline_plan(run, defs, args.include_categorical, where, args.include_decision)
         run.line(f"token from {where}")
-        rc = disable(ao, run, defs) if args.disable else push(ao, run, defs, args.include_categorical,
-                                                               args.new_version)
+        if args.disable or args.disable_judges:
+            rc = disable(ao, run, defs, judges_only=args.disable_judges)
+        else:
+            rc = push(ao, run, defs, args.include_categorical, args.new_version, args.include_decision)
         run.line(f"RESULT: {mode}: {run.failed} failed")
         return rc or (1 if run.failed else 0)
     except SetupError as exc:

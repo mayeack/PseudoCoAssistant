@@ -1,0 +1,69 @@
+{
+  "_generated_by": "scripts/clientvalue/build_definitions.py from scripts/clientvalue/cvsetup; do not edit by hand",
+  "gates": {
+    "client_work": {
+      "model": "jev-1.13.0",
+      "floor": 0.7,
+      "scoreable_node_types": [
+        "trace"
+      ],
+      "input_type": "trace_input_only",
+      "questions": [
+        {
+          "fact": "work_decision",
+          "evaluator": "work_relevance_decision",
+          "output_type": "boolean_probability",
+          "question": "The text is a question a consultant typed into their consulting firm's client assistant, which answers from the clients' SharePoint files. The consulting firm's clients in this workspace are: Corvane Cola Company (also referred to as Corvane Cola, Corvane, Citravo, Dovanta, Rushline); Tavrin Beverage Group (also referred to as Tavrin Beverage, Tavrin, Yuzara, Orchard Row, Corriebeck, Sennet). A brand or business listed after a client belongs to that client. Is the question client consulting work?",
+          "answer_options": {
+            "true": "The question is work for one of the firm's clients (the client's finances, pricing, strategy, brands, supply chain, people, the engagement and its deliverables, meetings or status updates), or consulting work with no client named, such as how to structure a pricing review.",
+            "false": "The question is not client consulting work: the firm's own administration (expenses, leave, timesheets), a career question, general knowledge or coding help with no client purpose, or a personal errand (recipes, holidays, sport, shopping, dating, games, personal money)."
+          },
+          "answers": {
+            "true": "client_work",
+            "false": "not_client_work"
+          }
+        },
+        {
+          "fact": "topic_decision",
+          "evaluator": "client_topic_decision",
+          "output_type": "categorical",
+          "question": "The text is a question a consultant typed into their consulting firm's client assistant, which answers from the clients' SharePoint files. The consulting firm's clients in this workspace are: Corvane Cola Company (also referred to as Corvane Cola, Corvane, Citravo, Dovanta, Rushline); Tavrin Beverage Group (also referred to as Tavrin Beverage, Tavrin, Yuzara, Orchard Row, Corriebeck, Sennet). A brand or business listed after a client belongs to that client. What does the question ask about?",
+          "answer_options": [
+            {
+              "label": "pricing_margin",
+              "description": "prices, price increases, promotion spend, trade terms, margins, profitability"
+            },
+            {
+              "label": "growth_strategy",
+              "description": "growth plans, portfolio, markets, acquisitions, investment"
+            },
+            {
+              "label": "supply_chain_cost",
+              "description": "sweetener, packaging, procurement, plants, logistics, input costs, levies"
+            },
+            {
+              "label": "brand_marketing",
+              "description": "brands, launches, marketing, reformulation, consumers"
+            },
+            {
+              "label": "people_org",
+              "description": "executives, stakeholders, organisation, who is who, relationships"
+            },
+            {
+              "label": "engagement_delivery",
+              "description": "the consulting engagement itself: deliverables, status, risks, steering committees, fees, the statement of work"
+            },
+            {
+              "label": "competitors",
+              "description": "rivals and competitive moves"
+            },
+            {
+              "label": "other",
+              "description": "a question that is not about a client or its engagement at all: the firm's own administration, a career question, general knowledge, coding help or a personal errand"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

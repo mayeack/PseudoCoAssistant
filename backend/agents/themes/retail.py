@@ -153,4 +153,7 @@ THEME = ThemeConfig(
     docs=DOCS,
     sample_document=SAMPLE_DOCUMENT,
     knowledge_site=KNOWLEDGE_SITE,
+    # The decision gate (docs/theme-decision-models.md): asked only on a host
+    # with DECISION_GATE_ENABLED on; its two Controls deny on its facts.
+    decision_gate="retail_service",
 )

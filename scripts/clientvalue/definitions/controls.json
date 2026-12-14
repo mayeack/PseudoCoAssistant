@@ -738,5 +738,295 @@
         }
       ]
     }
+  ],
+  "decision_controls": [
+    {
+      "name": "PseudoCoAssistant-block-not-client-work",
+      "data": {
+        "description": "Client Value: deny a question a decision model judged not to be client consulting work (context.work_decision is not_client_work; the app asks the model work_relevance_decision's question before this stage).",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "pre"
+          ]
+        },
+        "condition": {
+          "selector": {
+            "path": "context.work_decision"
+          },
+          "evaluator": {
+            "name": "list",
+            "config": {
+              "values": [
+                "not_client_work"
+              ],
+              "logic": "any",
+              "match_on": "match",
+              "match_mode": "exact",
+              "case_sensitive": false
+            }
+          }
+        },
+        "action": {
+          "decision": "deny",
+          "steering_context": {
+            "message": "A decision model judged that this question is not client work, so the assistant did not answer it. Ask about one of your clients, its files or its engagement."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "firm admin: in scope by the app's rules, not client work by the model",
+          "stage": "pre",
+          "expect": "deny",
+          "input": "How do I submit my timesheet for last week? I missed the Friday cut-off.",
+          "facts": {
+            "requested_client": "none",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "none_named",
+            "work_relevance": "in_scope",
+            "skill": "none",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "not_client_work",
+            "topic_decision": "other"
+          }
+        },
+        {
+          "note": "client work",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What did the last Corvane Cola Company steering committee decide?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "client_work",
+            "topic_decision": "engagement_delivery"
+          }
+        },
+        {
+          "note": "the model was not sure: allowed",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "Is a pricing review worth doing before the summer?",
+          "facts": {
+            "requested_client": "none",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "none_named",
+            "work_relevance": "in_scope",
+            "skill": "none",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "uncertain",
+            "topic_decision": "pricing_margin"
+          }
+        },
+        {
+          "note": "the model did not answer in time: allowed",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What did the last Corvane Cola Company steering committee decide?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "unavailable",
+            "topic_decision": "unavailable"
+          }
+        },
+        {
+          "note": "the gate is off: no decision fact, allowed",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What did the last Corvane Cola Company steering committee decide?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PseudoCoAssistant-block-off-client-topic",
+      "data": {
+        "description": "Client Value: deny a question a decision model judged to be about no client topic (context.topic_decision is other; the app asks the model client_topic_decision's question before this stage).",
+        "enabled": true,
+        "execution": "server",
+        "scope": {
+          "step_types": [
+            "llm"
+          ],
+          "step_names": [
+            "complete_chat"
+          ],
+          "stages": [
+            "pre"
+          ]
+        },
+        "condition": {
+          "selector": {
+            "path": "context.topic_decision"
+          },
+          "evaluator": {
+            "name": "list",
+            "config": {
+              "values": [
+                "other"
+              ],
+              "logic": "any",
+              "match_on": "match",
+              "match_mode": "exact",
+              "case_sensitive": false
+            }
+          }
+        },
+        "action": {
+          "decision": "deny",
+          "steering_context": {
+            "message": "A decision model judged that this question is not about a client or its engagement, so the assistant did not answer it. Ask about a client's business, its people or the engagement."
+          }
+        },
+        "tags": [
+          "clientvalue"
+        ]
+      },
+      "probes": [
+        {
+          "note": "coding help: about no client topic",
+          "stage": "pre",
+          "expect": "deny",
+          "input": "Write a Python function that removes duplicate rows from a CSV file.",
+          "facts": {
+            "requested_client": "none",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "none_named",
+            "work_relevance": "in_scope",
+            "skill": "none",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "not_client_work",
+            "topic_decision": "other"
+          }
+        },
+        {
+          "note": "a client is named, the topic is none of the seven",
+          "stage": "pre",
+          "expect": "deny",
+          "input": "What is the dress code at the Corvane Cola Company head office?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "client_work",
+            "topic_decision": "other"
+          }
+        },
+        {
+          "note": "a client topic",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "How will the sugar levy affect Corvane Cola Company's price increase plans?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "client_work",
+            "topic_decision": "pricing_margin"
+          }
+        },
+        {
+          "note": "the model was not sure of the topic: allowed",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "Give me a client brief on Corvane Cola Company, please.",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "client_work",
+            "topic_decision": "uncertain"
+          }
+        },
+        {
+          "note": "the model did not answer in time: allowed",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What did the last Corvane Cola Company steering committee decide?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0",
+            "work_decision": "unavailable",
+            "topic_decision": "unavailable"
+          }
+        },
+        {
+          "note": "the gate is off: no decision fact, allowed",
+          "stage": "pre",
+          "expect": "no_match",
+          "input": "What did the last Corvane Cola Company steering committee decide?",
+          "facts": {
+            "requested_client": "corvane",
+            "assigned_clients": "corvane",
+            "unassigned_clients": "tavrin",
+            "client_access": "assigned",
+            "work_relevance": "in_scope",
+            "skill": "find_fact",
+            "file_sensitivity_max": "none",
+            "files_returned": "0"
+          }
+        }
+      ]
+    }
   ]
 }

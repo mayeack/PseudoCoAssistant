@@ -81,6 +81,42 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 
 
 # --------------------------------------------------------------------------- static
+def test_decision_gate_chain() -> None:
+    """The decision gate (docs/client-value-decision-models.md) is a shared-chain
+    node: with DECISION_GATE_ENABLED on, every blueprint's subgraph of a theme
+    that names a gate holds it right before the Agent Control prompt stage, and
+    no other theme's does; with it off (the default) no subgraph holds it.
+    tests/test_decision_gate.py runs the turns through every blueprint."""
+    from backend.agents import graph
+    from backend.agents.graph import build_theme_subgraph
+
+    saved = settings.decision_gate_enabled
+    try:
+        for on in (False, True):
+            settings.decision_gate_enabled = on
+            graph.clear_compiled()
+            for bp in bp_registry.list_blueprints():
+                for theme_key in ("medadvice", "retail", "telecomchatbot", "clientvalue"):
+                    cfg = THEMES[theme_key]
+                    chain = pre_nodes_for(cfg)
+                    g = build_theme_subgraph(cfg, bp).get_graph()
+                    edges = {(e.source, e.target) for e in g.edges}
+                    want = on and bool(cfg.decision_gate)
+                    check(f"[{bp.key}/{theme_key}] decision gate {'on' if on else 'off'}: the node is "
+                          f"{'in' if want else 'not in'} the chain and the subgraph",
+                          ("decision_gate" in chain) is want and ("decision_gate" in g.nodes) is want)
+                    check(f"[{bp.key}/{theme_key}] decision gate {'on' if on else 'off'}: PRE chain in order",
+                          all((a, b) in edges for a, b in zip(chain, chain[1:])))
+                    if want:
+                        check(f"[{bp.key}/{theme_key}] decision_gate sits between prompt_defense and "
+                              "agent_control_prompt and cannot end the turn",
+                              ("prompt_defense", "decision_gate") in edges
+                              and [t for s, t in edges if s == "decision_gate"] == ["agent_control_prompt"])
+    finally:
+        settings.decision_gate_enabled = saved
+        graph.clear_compiled()
+
+
 def test_static_chain() -> None:
     from backend.agents.graph import build_theme_subgraph
 
@@ -1342,7 +1378,8 @@ def test_core_state_contract() -> None:
 
 
 def main() -> int:
-    for fn in (test_static_chain, test_toggles_reach_the_state, test_core_state_contract, test_dynamic_parity):
+    for fn in (test_static_chain, test_decision_gate_chain, test_toggles_reach_the_state,
+               test_core_state_contract, test_dynamic_parity):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

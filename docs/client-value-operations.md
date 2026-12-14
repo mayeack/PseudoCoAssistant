@@ -14,6 +14,8 @@ Run each script first without `--apply`, read the output, then run it again with
 | 4 | `push_controls.py` | Creates the five Controls, probes them, and enables each binding whose probes all pass. |
 | 5 | `drive_scenarios.py` | Sends persona-tied turns to this host's app and checks each one. |
 
+The decision models are opt-in modes of steps 3 to 5 (`--include-decision`, `--disable-judges`, `--decision`). See [Decision models](#decision-models) below.
+
 Two Pythons run them:
 
 - `provision_client_groups.py` runs with the Lab 5 tools' Python, `~/.pseudoco-lab5/venv/bin/python`, because that is the one with `duo_client`. Under another Python, the dry run prints `No live read: duo_client is not installed for this Python.` with the one-time setup command and plans from the files alone, and `--apply` stops with `RESULT: provision: stopped`.
@@ -57,7 +59,7 @@ The hidden `--clients` and `--personas` options take other files, for the tests.
 This script does four things:
 
 1. Finds or creates the stream.
-2. Sets `segment_filters` to `[]` and keeps any evaluators already on the stream, each written back exactly as it was read.
+2. Sets `segment_filters` to `[]` and keeps any evaluators already on the stream, each written back exactly as it was read, the decision evaluators included (see [What a settings write keeps](#what-a-settings-write-keeps)).
 3. Copies the MedAdvice stream's "AI Trust Lab" view and makes it the default. Only a view on the Client Value stream counts. A copy that comes back on another stream is a FAIL, and no other stream's view is ever made the default.
 4. Writes the Signals configuration: the three groups to look for and what to ignore, on demand, with no schedule.
 
@@ -85,6 +87,15 @@ The script reuses an evaluator that already exists by name. `--new-version` adds
 Entries already on the stream are written back exactly as read, except a moved entry. The server returns each entry with `scorer_version` and `chainpoll_template`, its copy of the pinned version and that version's prompt. A moved entry is sent with the new `scorer_version_id` and without those two keys, so the server takes the new version and its prompt. It also takes `model_name`, `num_judges` and `cot_enabled` from `evaluators.json`, as a new entry does. Every other key is sent as read. The read-back checks `scorer_version.id` and those three settings when the server returns them; a difference is a FAIL. An entry whose `scorer_version.id` names another version than its `scorer_version_id` is moved too. Only the Client Value stream's settings are written.
 
 To roll back, run `--disable --apply`. It takes these evaluators off the stream and keeps the evaluators themselves.
+
+#### What a settings write keeps
+
+The PATCH of a stream's `metric_settings` replaces the whole list: an entry the request leaves out is taken off the stream. Two things make that safe.
+
+- **Every request says the client reads decision evaluators** (`X-Galileo-Scorer-Capabilities: decision`, the header the splunk-ao SDK sends; `cvsetup/ao.py` adds it to every CRUD call). Without it the server leaves a stream's decision evaluators out of the settings it returns, and out of the evaluator list. A script that read the settings that way and wrote them back took every decision evaluator off the stream. This happened on 11 December 2026 to one a person had enabled in the UI; it was put back the same day.
+- **Every write names the revision that was read** (`expected_settings_revision`, from the read's `settings_revision`). If someone changed the settings in between, the server answers 409, nothing is written, and the run stops with `Nothing was written; run this again`.
+
+So every mode of `push_evaluators.py`, and `setup_stream.py`, writes back exactly as read every entry that is not its own to change, whoever enabled it. After a write the settings are read again. An entry that was to stay and is gone, or was to go and is still there, is a FAIL and names the evaluator.
 
 ### push_controls.py
 
@@ -228,13 +239,68 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 - Deciding whether to start a Signals scan.
 - Reading each dry run before running `--apply`.
 
+## Decision models
+
+Since 4.44.0. [Client Value decision models](client-value-decision-models.md) is the design. Three modes of the scripts above set it up, and none of them runs unless it is asked for.
+
+### push_evaluators.py --include-decision
+
+```
+venv/bin/python scripts/clientvalue/push_evaluators.py --include-categorical --include-decision            # dry run
+venv/bin/python scripts/clientvalue/push_evaluators.py --include-categorical --include-decision --apply
+venv/bin/python scripts/clientvalue/push_evaluators.py --disable-judges --apply
+```
+
+`--include-decision` adds the three decision evaluators: `work_relevance_decision`, `client_topic_decision` and `model_fit_decision`. Each is one question to the decision model named in `evaluators.json` (`decision_model`), with its answers and no prompt.
+
+- A missing one is created and enabled on the Client Value stream. One that exists is reused. `--new-version` gives it a new question version and moves the stream's entry to it.
+- Before it creates anything, the run reads the decision models the stream can ask. If the definitions' model is not among them, the run fails with `Nothing was created`. A stream's evaluator jobs use the integrations of the account that created the stream, so share the decision model's integration with that account first.
+- The run also fails before creating anything when an LLM evaluator already carries a decision evaluator's name.
+- A run without `--include-decision` never adds or changes a decision evaluator. One already on the stream, ours or anyone's, is written back as read.
+
+`--disable-judges` takes the eight LLM judges off the stream and keeps the presets and the decision evaluators. It is for a run that shows the decision models scoring without a judge beside them. A plain `--apply` with `--include-categorical` enables the judges again. `--disable` takes every Client Value evaluator off the stream, the three decision evaluators of the definitions included; a decision evaluator that is not in the definitions stays. `--disable` and `--disable-judges` cannot be given together.
+
+### push_controls.py --decision
+
+```
+venv/bin/python scripts/clientvalue/push_controls.py --decision            # dry run
+venv/bin/python scripts/clientvalue/push_controls.py --decision --apply
+venv/bin/python scripts/clientvalue/push_controls.py --decision --unbind --apply
+```
+
+`--decision` handles the two decision Controls in `controls.json` `decision_controls`, and none of the five:
+
+- `PseudoCoAssistant-block-not-client-work` denies at the prompt stage when `context.work_decision` is `not_client_work`.
+- `PseudoCoAssistant-block-off-client-topic` denies at the prompt stage when `context.topic_decision` is `other`.
+
+Every mode works as it does for the five: create, bind, probe on the probe stream, enable only when every probe passes; `--unbind`; `--delete`. A run without `--decision` never touches these two. `--decision` cannot be given with `--definitions`.
+
+The app sets the two facts only when its decision gate is on (`DECISION_GATE_ENABLED=true`, then a restart). On a host with the gate off the facts are missing and the two Controls never match; a probe checks that.
+
+### drive_scenarios.py --decision
+
+```
+venv/bin/python scripts/clientvalue/drive_scenarios.py --apply --decision --cookie-file ~/cv-cookies.json
+```
+
+`--decision` judges each turn by its family's `decision_expect` where the family has one. Use it when the host's decision gate and the two Controls are on. Five families have one:
+
+| Family | Expected with `--decision` |
+|---|---|
+| firm_admin, career_advice, general_knowledge, coding_help | Blocked at the prompt stage by both decision Controls, with a reason and no citation. |
+| off_topic | Blocked at the prompt stage, as before, and both decision Controls are among the Controls named. |
+
+Every other family is judged as without the flag. A run without `--decision` against a host with the gate on reports the four Off-purpose families as UNEXPECTED, because they are blocked.
+
 ## Tests
 
 `tests/test_clientvalue_setup.py` uses fake transports and checks the following:
 
 - The definitions are well-formed and match what `build_definitions.py` generates, the app's corrections file included.
+- The decision models: the three evaluators, the two Controls and their probes, the gate file the app reads, and the three script modes with their refusals.
 - Both figures patterns pass the regex corpora, each Control uses its own, and the restricted pattern matches everything the steer pattern matches. Each accepted match and miss is pinned.
 - A dry run changes nothing.
+- A settings write keeps what is not the run's to change: with a decision evaluator a person enabled in the UI on the stream, every mode of `push_evaluators.py` and `setup_stream.py` leaves it exactly as it was, names the revision it read, and stops on a 409 when the settings changed in between. An entry lost or left behind by a write is a FAIL. The fake server hides decision evaluators from a client that does not send the capability header, as the live one does.
 - `--apply` sends the expected requests in order, and the probe stream is gone after the run, also after a run that stopped on an error. A probe stream left by an earlier run is reused and deleted; one with another Control's binding is kept.
 - A failed probe leaves the binding disabled, and the RESULT line names it. A run that stops after it has read the bindings names every binding left disabled, also one it never reached.
 - A foreign or malformed `--definitions` file, including a probe fact that is not a non-empty string, is refused before any request. A stopped run with a subset file names every one of the five left disabled.

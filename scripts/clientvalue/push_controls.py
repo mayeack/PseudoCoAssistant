@@ -5,6 +5,8 @@
     venv/bin/python scripts/clientvalue/push_controls.py --apply            # create or update, probe, then enable
     venv/bin/python scripts/clientvalue/push_controls.py --unbind [--apply] # rollback: remove their bindings
     venv/bin/python scripts/clientvalue/push_controls.py --delete [--apply] # rollback: delete them and the probe stream
+    venv/bin/python scripts/clientvalue/push_controls.py --decision [--apply | --unbind | --delete]
+                                                                            # the two decision Controls instead
 
 The definitions are scripts/clientvalue/definitions/controls.json (generated
 from clients.json by build_definitions.py). Only the five Controls named
@@ -46,6 +48,17 @@ the first change, the list starts with every one of the five whose Client
 Value binding is missing or disabled, and a Control leaves it only when its
 probes pass. A re-run that passes its probes enables them.
 
+--decision (docs/client-value-decision-models.md): the run handles the two
+Controls of ``decision_controls`` in controls.json in place of the five, in
+every mode, the same way: created or updated, probed on the probe stream,
+enabled on the Client Value stream only when every probe passed; --unbind
+and --delete remove these two and leave the five alone. A run without
+--decision never reads, creates, binds or deletes them. Each of the two
+denies on a fact the app's decision gate sets from a decision model's answer
+(``context.work_decision``, ``context.topic_decision``), so on a host whose
+gate is off (DECISION_GATE_ENABLED, the default) they never match. Not with
+--definitions.
+
 Credential: SPLUNK_AO_CONTROL_TOKEN (or SPLUNK_AO_O11Y_API_TOKEN) in the
 environment, else the Keychain item pseudoco-splunk-ao-control-token: an API
 token with the agent_observability_admin role. Never printed. Realm from
@@ -78,7 +91,7 @@ def _by_control(bindings: List[Dict[str, Any]], ours: Dict[int, str]) -> Dict[in
 
 def probe_body(defs: Dict[str, Any], probe: Dict[str, Any], target_id: str) -> Dict[str, Any]:
     context: Dict[str, Any] = {"app": "pseudoco-assistant", "session_id": "push-controls-probe",
-                               "theme": "clientvalue", "model": "probe", "user": "push-controls-probe",
+                               "theme": defs.get("probe_theme") or "clientvalue", "model": "probe", "user": "push-controls-probe",
                                "agent_stream": defs["probe_stream"]}
     context.update(probe["facts"])
     step: Dict[str, Any] = {"type": "llm", "name": "complete_chat", "input": probe["input"], "context": context}
@@ -424,13 +437,20 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     ap.add_argument("--definitions", type=Path, default=None,
                     help="a controls.json other than the committed one: only the committed five Controls, project "
                          "and streams (anything else is refused before any call)")
+    ap.add_argument("--decision", action="store_true",
+                    help="handle the two Controls a decision model decides (decision_controls), not the five")
     args = ap.parse_args(argv)
+    if args.decision and args.definitions:
+        ap.error("--decision works on the committed definitions only; it cannot be used with --definitions")
     redactor = Redactor()
     left_disabled: List[str] = []
     mode_name = "delete" if args.delete else "unbind" if args.unbind else "push"
     out = reporter(SCRIPT, deps, redactor, mode_name + ("" if args.apply else "-dry-run"))
     run = Run(out=out, apply=args.apply)
     committed = definition("controls.json")
+    if args.decision:
+        # The same file, the other list: everything below sees only these two.
+        committed = dict(committed, controls=list(committed["decision_controls"]))
     defs = committed
     if args.definitions:
         try:

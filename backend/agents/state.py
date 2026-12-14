@@ -246,6 +246,12 @@ class PseudoCoAssistantState(TypedDict, total=False):
     # were. Produced by the shared chain, not a blueprint core, so (like
     # ``internal_docs``) it is NOT part of CORE_STATE_CONTRACT.
     control_context: Dict[str, str]
+    # What the ``decision_gate`` PRE node learned from the decision model
+    # (since 4.44.0, docs/client-value-decision-models.md): the facts it added
+    # to ``control_context`` and, per question, the answer, its probability
+    # and the time it took. Set only on a turn the gate ran for; absent from
+    # every other turn. Shared chain, so NOT part of CORE_STATE_CONTRACT.
+    decision_gate: Dict[str, Any]
 
     # ---- NVIDIA NeMo Guardrails verdicts (nemo_input_rails / nemo_output_rails) ----
     # Present for allowed turns too (a fail-open error is recorded), so the

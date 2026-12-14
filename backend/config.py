@@ -177,7 +177,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.43.0"
+    app_version: str = "4.44.0"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
@@ -487,6 +487,21 @@ class Settings(BaseSettings):
     splunk_ao_control_url: str = ""
     splunk_ao_control_target_type: str = "log_stream"
     splunk_ao_control_step_name: str = "complete_chat"
+    # Decision gate (since 4.44.0, docs/client-value-decision-models.md).
+    # Off (the default): no theme's chain, request, event or span changes.
+    # On: a theme that names a gate (ThemeConfig.decision_gate; Client Value
+    # is the only one) gets the ``decision_gate`` PRE node right before the
+    # Agent Control prompt stage. The node asks the Splunk Agent Observability
+    # decision model the gate's questions about the typed message and hands
+    # each answer to the Controls as a fact, so a Control can deny on what the
+    # model decided. It runs only when that prompt stage runs on the splunk_ao
+    # backend, with that backend's token, and never ends a turn itself.
+    decision_gate_enabled: bool = False
+    # Seconds for all of a gate's questions together (they are asked in
+    # parallel; an answer usually takes under a second). A question with no
+    # answer by then gets the fact value ``unavailable``, which no Control
+    # denies on: the gate fails open.
+    decision_gate_timeout: float = 6.0
 
     # -------------------------------------------------------------------------
     # NVIDIA NeMo Guardrails (the "NeMo Guardrails" drawer toggle)
