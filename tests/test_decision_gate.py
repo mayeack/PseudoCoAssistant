@@ -326,11 +326,24 @@ def with_gate(on: bool):
 workspace_chain = list(PRE_NODES)
 workspace_chain.insert(workspace_chain.index("policy") + 1, "client_scope")
 workspace_chain.insert(workspace_chain.index("internal_docs") + 1, "client_workspace")
+
+
+def base_chain(cfg):
+    """A theme's PRE chain without a decision gate, as 4.43.0 builds it: the
+    workspace pair for a client-workspace theme, else knowledge_site right
+    after internal_docs for a theme with a SharePoint site of its own."""
+    if cfg.workspace:
+        return workspace_chain
+    chain = list(PRE_NODES)
+    if getattr(getattr(cfg, "knowledge_site", None), "site", ""):
+        chain.insert(chain.index("internal_docs") + 1, "knowledge_site")
+    return chain
+
 try:
     with_gate(False)
     for key, cfg in THEMES.items():
         check(f"setting off: {key}'s chain is what it was",
-              pre_nodes_for(cfg) == (workspace_chain if cfg.workspace else PRE_NODES)
+              pre_nodes_for(cfg) == base_chain(cfg)
               and "decision_gate" not in pre_nodes_for(cfg) and not guardrails.decision_gate_wired(cfg))
     with_gate(True)
     for key, cfg in THEMES.items():
@@ -340,10 +353,9 @@ try:
             check(f"setting on: {key} gains decision_gate right before the Agent Control prompt stage, "
                   "after Cisco AI Defense's prompt screen",
                   chain[i - 1] == "prompt_defense" and chain[i + 1] == "agent_control_prompt"
-                  and [n for n in chain if n != "decision_gate"] == (workspace_chain if cfg.workspace
-                                                                       else PRE_NODES), str(chain))
+                  and [n for n in chain if n != "decision_gate"] == base_chain(cfg), str(chain))
         else:
-            check(f"setting on: {key} names no gate, so its chain is what it was", chain == PRE_NODES)
+            check(f"setting on: {key} names no gate, so its chain is what it was", chain == base_chain(cfg))
     for bp in bp_registry.list_blueprints():
         g = graph.build_theme_subgraph(CV, bp).get_graph()
         edges = {(e.source, e.target) for e in g.edges}
