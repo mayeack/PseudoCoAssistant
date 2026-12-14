@@ -18,13 +18,13 @@ import httpx
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from backend import public_address
 from backend.config import settings
 from backend.incident_mode import incident_mode
 
 router = APIRouter(prefix="/api/incident", tags=["incident"])
 logger = logging.getLogger(__name__)
 
-_BASE = f"http://127.0.0.1:{getattr(settings, 'port', 8001)}"
 _expiry_task: Optional[asyncio.Task] = None
 _load_task: Optional[asyncio.Task] = None
 
@@ -39,13 +39,16 @@ class IncidentStart(BaseModel):
 async def _fire_one(auth) -> None:
     """One authenticated chat turn against ourselves (slow + maybe 5xx by design)."""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(150.0)) as c:
-            r = await c.post(f"{_BASE}/api/chat/session/new", auth=auth)
+        # Our own API on loopback, in the scheme we serve (SSL_CERTFILE).
+        base = public_address.self_base_url()
+        async with httpx.AsyncClient(timeout=httpx.Timeout(150.0),
+                                     **public_address.self_client_kwargs()) as c:
+            r = await c.post(f"{base}/api/chat/session/new", auth=auth)
             if r.status_code != 200:
                 return
             sid = r.json().get("session_id")
             await c.post(
-                f"{_BASE}/api/chat/message", auth=auth,
+                f"{base}/api/chat/message", auth=auth,
                 json={"session_id": sid, "message": "incident load probe",
                       "disclaimer_accepted": True},
             )

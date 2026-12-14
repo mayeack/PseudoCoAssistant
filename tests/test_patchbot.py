@@ -48,8 +48,9 @@ settings.patchbot_controls_mode = "local"
 settings.patchbot_hec_url = ""
 settings.patchbot_hec_token = ""
 settings.duo_enabled = False
-# An approval runs its change's patches (the default), whatever this box's .env says; the
-# "Apply change" block turns it off for its own checks.
+# An approval runs its change's patches here (PATCHBOT_APPLY_ON_APPROVAL=true; the default is
+# off since 4.40.1), whatever this box's .env says; the "Apply change" block turns it off for its
+# own checks.
 settings.patchbot_apply_on_approval = True
 # The room access-key gate off (backend/middleware/access_key.py reads it per
 # request): on a box whose .env sets ACCESS_KEY, every TestClient call below
@@ -408,8 +409,29 @@ check("automation: 401 with a wrong token",
 T = {AUTO: "test-automation-token"}
 h = soar.get("/api/patchbot/automation/health", headers=T).json()
 check("automation health names the shared estate", h.get("ok") and h.get("estate_owner") == "pseudoco", h)
-check("PATCHBOT_APPLY_ON_APPROVAL defaults to on, and health reports it",
-      type(settings).model_fields["patchbot_apply_on_approval"].default is True and h.get("apply_on_approval") is True, h)
+check("PATCHBOT_APPLY_ON_APPROVAL defaults to off, and health reports the box's setting (on in this suite)",
+      type(settings).model_fields["patchbot_apply_on_approval"].default is False and h.get("apply_on_approval") is True, h)
+_real_automation_settings = automation.settings
+automation.settings = type("SettingsWithoutApplyOnApproval", (), {})()
+try:
+    _fallback = automation.apply_on_approval()
+finally:
+    automation.settings = _real_automation_settings
+check("a settings object without the field: apply_on_approval() falls back to off", _fallback is False, _fallback)
+_saved_env = os.environ.pop("PATCHBOT_APPLY_ON_APPROVAL", None)
+try:
+    _env_files = {}
+    for _name, _body in (("unset", "APP_NAME=PseudoCo Assistant v4\n"),
+                         ("true", "PATCHBOT_APPLY_ON_APPROVAL=true\n"),
+                         ("false", "PATCHBOT_APPLY_ON_APPROVAL=false\n")):
+        _env_files[_name] = Path(_tmpdir, f"apply-on-approval-{_name}.env")
+        _env_files[_name].write_text(_body)
+    _from_env = {n: type(settings)(_env_file=str(f)).patchbot_apply_on_approval for n, f in _env_files.items()}
+finally:
+    if _saved_env is not None:
+        os.environ["PATCHBOT_APPLY_ON_APPROVAL"] = _saved_env
+check("a .env without PATCHBOT_APPLY_ON_APPROVAL is off; an explicit true is on, an explicit false off",
+      _from_env == {"unset": False, "true": True, "false": False}, _from_env)
 automation.SYNC_EXECUTION = True
 automation.PREWARM_ENABLED = False        # the background toolchain scan has its own checks below
 mcp_scan.run_scanner = _fake_scanner
@@ -1703,8 +1725,9 @@ RUNS_ONCE_APPROVED = "PatchBot runs it once approved"
 SOAR_ONCE_APPROVED = "Splunk SOAR applies it once approved"
 WAITING_FOR_SOAR = "approved, waiting for Splunk SOAR to apply it"
 _board_js = (_front / "js" / "changeboard.js").read_text()
-check("changeboard.js takes the setting from the board's own data, on when an older server does not say",
-      "applyOnApproval = data.apply_on_approval !== false;" in _board_js)
+check("changeboard.js takes the setting from the board's own data, off when an older server does not say",
+      "applyOnApproval = data.apply_on_approval === true;" in _board_js
+      and "let applyOnApproval = false;" in _board_js and "apply_on_approval !== false" not in _board_js)
 check("changeboard.js has one line for each setting, and the waiting status",
       f"{{ true: '{RUNS_ONCE_APPROVED}', false: '{SOAR_ONCE_APPROVED}' }}" in _board_js
       and f"'{WAITING_FOR_SOAR}'" in _board_js)
@@ -1830,7 +1853,7 @@ if _cards is not None:
     check("setting off: only a normal change Splunk SOAR opened waits for Splunk SOAR",
           off["CHG-4"]["status"] == "approved" and off["CHG-4"]["soar"] is None and off["CHG-5"]["status"] == "approved",
           off)
-    check("a server that does not send the setting draws as today", older == on, older)
+    check("a server that does not send the setting draws as the default, off", older == off, older)
 
     print("Change Board: the Estate tab draws the shared estate's servers")
     _estates = _board["estates"]

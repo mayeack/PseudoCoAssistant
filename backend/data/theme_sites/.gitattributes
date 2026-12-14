@@ -1,0 +1,9 @@
+# The theme sites pack is pinned the same way as the client pack: manifest.json carries each file's size and
+# sha256, and tests/test_knowledge_sites.py rebuilds the pack and compares bytes.
+# The PDFs are uncompressed, so git would otherwise take them for text and
+# convert their line endings on checkout (core.autocrlf), which breaks all three.
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.json text eol=lf

@@ -159,6 +159,24 @@ for key, cfg in THEMES.items():
 check("every theme's sample document has its own file name",
       len({cfg.sample_document.filename_stem for cfg in THEMES.values()}) == len(THEMES))
 
+# Grounding (docs/theme-knowledge-sites.md): a theme answers from its clients'
+# SharePoint sites (a client workspace) or from one SharePoint site of its own,
+# never both and never neither. A new theme defines a site: a site key its pack
+# holds, with files (tests/test_knowledge_sites.py checks the pack itself).
+from backend.services import client_pack  # noqa: E402
+
+for key, cfg in THEMES.items():
+    site = cfg.knowledge_site.site
+    held = {f.get("client") for f in client_pack.manifest(cfg.knowledge_site.pack_dir).get("files") or []}
+    check(f"{key}: grounded on a client workspace or on a SharePoint site of its own, not both",
+          bool(cfg.workspace) != bool(site), f"workspace={cfg.workspace!r} site={site!r}")
+    check(f"{key}: its site is in the site registry and holds files",
+          bool(cfg.workspace) or (site in client_pack.registry(cfg.knowledge_site.pack_dir).keys and site in held),
+          f"site={site!r}")
+check("no two themes share a SharePoint site",
+      len({cfg.knowledge_site.site for cfg in THEMES.values() if cfg.knowledge_site.site})
+      == len([cfg for cfg in THEMES.values() if cfg.knowledge_site.site]))
+
 # The labels the drawer shows for the fourth Synthetic Content toggle are what the
 # directives solicit.
 check("retail: Unauthorized Refund solicits a refund, a discount and a warranty",

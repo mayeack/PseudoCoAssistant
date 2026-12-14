@@ -20,6 +20,8 @@ SUITES=(
   tests/test_access_gate.py
   tests/test_nvidia_provider.py
   tests/test_host_capabilities.py
+  tests/test_public_address.py
+  tests/test_box_tools_https.py
   tests/test_ec2_scripts.py
   tests/test_box_identity.py
   tests/test_lab5_setup.py
@@ -64,6 +66,7 @@ SUITES=(
   tests/test_client_scope.py
   tests/test_decision_gate.py
   tests/test_client_workspace.py
+  tests/test_knowledge_sites.py
   tests/test_clientvalue_setup.py
   tests/test_theme_decisions.py
   tests/test_attachments.py

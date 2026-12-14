@@ -177,13 +177,26 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "PseudoCo Assistant v4"
-    app_version: str = "4.42.0"
+    app_version: str = "4.44.0"
     environment: str = "development"  # "development" or "production"
     debug: bool = True
 
     # Server
     host: str = "0.0.0.0"
     port: int = 8001
+    # Serve HTTPS on PORT (python -m backend.main / run.sh) with this PEM: the
+    # certificate chain, and the private key unless SSL_KEYFILE names it. The
+    # key must have no passphrase. Empty = plain http. A file that cannot be
+    # loaded leaves the app on http, with the reason logged
+    # (backend/public_address.py). For a Splunk Show box without a tunnel:
+    # Splunk Web's *.splunk.show PEM, /opt/splunk/etc/auth/splunkweb/SplunkShow.pem.
+    ssl_certfile: str = ""
+    ssl_keyfile: str = ""
+    # The host name the certificate is verified as when the box's own tools
+    # connect on loopback (a Cloudflare tunnel's originServerName). Empty =
+    # derived: the PUBLIC_BASE_URL host when the certificate covers it, else
+    # its first name, else <instance-id>.<domain> for a wildcard on EC2.
+    ssl_server_name: str = ""
 
     # Identity of the box serving this instance, shown in the UI footer so a
     # multi-server deployment (Mac vs EC2 vs …) is distinguishable at a glance.
@@ -474,7 +487,7 @@ class Settings(BaseSettings):
     splunk_ao_control_url: str = ""
     splunk_ao_control_target_type: str = "log_stream"
     splunk_ao_control_step_name: str = "complete_chat"
-    # Decision gate (since 4.42.0, docs/client-value-decision-models.md).
+    # Decision gate (since 4.44.0, docs/client-value-decision-models.md).
     # Off (the default): no theme's chain, request, event or span changes.
     # On: a theme that names a gate (ThemeConfig.decision_gate; Client Value
     # is the only one) gets the ``decision_gate`` PRE node right before the
@@ -539,6 +552,13 @@ class Settings(BaseSettings):
     # 4.31.0, which answers without the agentic chain (other guardrails, no
     # blueprint, no scheduling, no attachment screening).
     legacy_fallback_enabled: bool = False
+    # Theme knowledge sites (since 4.41.0, docs/theme-knowledge-sites.md): every
+    # theme other than Client Value grounds its answers on its own synthetic
+    # SharePoint site (backend/data/theme_sites), searched by the shared-chain
+    # knowledge_site node as governed sharepoint.* tool calls. False: the node
+    # does nothing, so no theme searches its site and every turn is what it was
+    # before 4.41.0.
+    knowledge_sites_enabled: bool = True
     # Name promoted to the OTel GenAI Workflow span (AI Agent Monitoring groups
     # traces by this workflow name in Splunk Observability Cloud). Since the
     # blueprints, each blueprint carries its own workflow_name; this remains
@@ -586,7 +606,9 @@ class Settings(BaseSettings):
     #
     # The instance's https name, e.g. https://l5-ws-3.pseudocoassistant.com. The
     # ONLY source of the Duo redirect URI (duo_redirect_uri); never derived
-    # from a request's Host header.
+    # from a request's Host header. May hold {ec2_instance_id}
+    # (https://{ec2_instance_id}.splunk.show:8001): filled in at startup from
+    # the EC2 instance metadata (backend/public_address.py).
     public_base_url: str = ""
     # Master switch. Off = Labs 0-4 exactly as before.
     duo_enabled: bool = False
@@ -690,12 +712,14 @@ class Settings(BaseSettings):
     # 4.27.0, so a box whose firewall asset holds the PatchBot token keeps working.
     perimeter_automation_token: str = ""
     # What a Change Board approval does to a normal change that Splunk SOAR opened:
-    #   True (default) — the approval itself runs the change's production patches.
-    #   False — the approval is only recorded. Splunk SOAR's "apply change" action
-    #       (POST /api/patchbot/automation/changes/{change_id}/apply) then tells
-    #       PatchBot to run them, so the hand-off goes Change Board -> Splunk
-    #       Enterprise Security / SOAR -> PatchBot and the two can be separate apps.
-    patchbot_apply_on_approval: bool = True
+    #   False (default since 4.40.1) — the approval is only recorded. Splunk SOAR's
+    #       "apply change" action (POST /api/patchbot/automation/changes/{change_id}/apply)
+    #       then tells PatchBot to run the production patches, so the hand-off goes
+    #       Change Board -> Splunk Enterprise Security / SOAR -> PatchBot and the two
+    #       can be separate apps.
+    #   True — the approval itself runs the change's production patches
+    #       (PATCHBOT_APPLY_ON_APPROVAL=true in .env).
+    patchbot_apply_on_approval: bool = False
 
     # --- AI Trust Console (docs/trust-console.md): the facilitator's page at
     # /trust-console-ui for the synthetic Duo sign-in scenarios, the lab

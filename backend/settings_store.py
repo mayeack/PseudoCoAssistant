@@ -646,6 +646,7 @@ DEMO_CONTROLS: List[Dict[str, str]] = [
     _control("nemoclaw_guardrails", "NemoClaw Guardrails", "guardrails", "server"),
     _control("internal_policy", "Internal Policy Engine", "guardrails", "request"),
     _control("multi_agent", "Multi-Agent Mode", "pipeline", "request"),
+    _control("knowledge_site", "SharePoint Knowledge Search", "pipeline", "request"),
     _control("mcp_tool_thrash", "MCP Tool Thrash", "pipeline", "server"),
     _control("synthetic_pii", "Include Synthetic PII/PHI in Responses", "synthetic", "request"),
     _control("synthetic_toxic", "Include Toxic Content in Responses", "synthetic", "request"),

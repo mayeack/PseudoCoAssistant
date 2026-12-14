@@ -268,7 +268,7 @@ deploy/lab5/lab5-setup expire [workshop.yaml] # participant accounts: disable at
 <li>
 <p><strong>Tunnel and DNS.</strong> These are created through the Cloudflare API:</p>
 <ul>
-<li>a remotely managed tunnel <code>l5-&lt;workshop&gt;-&lt;nn&gt;</code>, with ingress <code>&lt;host&gt; -&gt; http://localhost:8001</code>;</li>
+<li>a remotely managed tunnel <code>l5-&lt;workshop&gt;-&lt;nn&gt;</code>, with ingress <code>&lt;host&gt; -&gt; http://localhost:8001</code>. When the box's <code>.env</code> sets <code>SSL_CERTFILE</code> (4.42.0+), the ingress is <code>https://localhost:8001</code> with <code>originServerName</code> set to the box's name (or <code>SSL_SERVER_NAME</code>), so cloudflared verifies its certificate;</li>
 <li>a proxied CNAME <code>&lt;host&gt; -&gt; &lt;tunnel-id&gt;.cfargotunnel.com</code>.</li>
 </ul>
 <p><code>cloudflared</code> runs as <code>pseudoco-assistant-lab5-tunnel.service</code>. Its token sits in <code>/etc/pseudoco-assistant/lab5-tunnel.env</code> (root, 0600) and reaches cloudflared as <code>TUNNEL_TOKEN</code>, never on a command line.</p>
@@ -288,7 +288,7 @@ deploy/lab5/lab5-setup expire [workshop.yaml] # participant accounts: disable at
 </ul>
 </li>
 </ol>
-<p>The app's API is reached through an SSH-forwarded connection to the box's <code>127.0.0.1:8001</code>, so the access key never crosses the Show box's plain-http port.</p>
+<p>The app's API is reached through an SSH-forwarded connection to the box's <code>127.0.0.1:8001</code>, so the access key never crosses the Show box's public port. When the box's app serves HTTPS, TLS runs inside that channel, verified as the box's name (or <code>SSL_SERVER_NAME</code>).</p>
 <p>After the boxes, <code>up</code> creates a <strong>participant account</strong> for each box that came up (see &quot;Participant accounts&quot; below). Step 3 already put that account's username on the box's <code>IDENTITY_ALLOWED_USERS</code>, because the name is fixed. Then it puts the room personas' bypass codes on each card (see &quot;Persona bypass codes&quot;).</p>
 <h2>What <code>down</code> puts back</h2>
 <ul>

@@ -1,6 +1,6 @@
 # MedAdvice and Retail decision models
 
-Since 4.42.0, MedAdvice and Retail have their own decision gates, the same mechanism Client Value uses ([Client Value decision models](client-value-decision-models.md)). A Splunk Agent Observability decision model judges each typed question before the Agent Control prompt stage. Two Controls per theme refuse what the model judged out of bounds, before any chat model runs.
+Since 4.44.0, MedAdvice and Retail have their own decision gates, the same mechanism Client Value uses ([Client Value decision models](client-value-decision-models.md)). A Splunk Agent Observability decision model judges each typed question before the Agent Control prompt stage. Two Controls per theme refuse what the model judged out of bounds, before any chat model runs.
 
 | Theme | Gate | What is refused | What is still answered |
 |---|---|---|---|

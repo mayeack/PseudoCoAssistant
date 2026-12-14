@@ -495,9 +495,20 @@ def governance_record(workspace: Optional[Dict[str, Any]]) -> Optional[Dict[str,
 def workspace_governance_fields(state: Dict[str, Any]) -> Dict[str, Any]:
     """``{"sharepoint_calls": <record>}`` to splat into a chat event a turn can
     end with after retrieval (the governance node, a response-stage block), or
-    ``{}``: never a None value."""
+    ``{}``: never a None value.
+
+    A theme with a SharePoint site of its own (since 4.41.0,
+    docs/theme-knowledge-sites.md) has its record on ``knowledge_site``
+    instead: ``knowledge_site.site_governance_fields`` gives the same
+    ``sharepoint_calls`` (plus ``scope``) and the flat retrieval fields. A
+    client-workspace turn never has one, so what it returns is unchanged."""
     record = governance_record(state.get("client_workspace"))
-    return {"sharepoint_calls": record} if record else {}
+    if record:
+        return {"sharepoint_calls": record}
+    if state.get("knowledge_site"):
+        from backend.agents.nodes.knowledge_site import site_governance_fields
+        return site_governance_fields(state)
+    return {}
 
 
 # --------------------------------------------------------------------------- citations

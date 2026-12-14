@@ -1,0 +1,95 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R 8 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Title (Preventive Maintenance Best Practices) /Producer (PseudoCo Assistant) >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 3213 >>
+stream
+BT /F2 17 Tf 60 728 Td (Preventive Maintenance Best Practices) Tj ET
+BT /F1 9 Tf 60 705 Td (Site: Manufacturing Ops Knowledge Hub) Tj ET
+BT /F1 9 Tf 60 693 Td (Sensitivity: General) Tj ET
+BT /F1 9 Tf 60 681 Td (Owner: Maintenance Team) Tj ET
+BT /F1 9 Tf 60 669 Td (Last reviewed: 20 October 2026) Tj ET
+0.6 G 0.75 w 60 659 m 552 659 l S 0 G
+BT /F2 12.50 Tf 60 643 Td (Purpose) Tj ET
+BT /F1 10 Tf 60 624.50 Td (Best practices the maintenance team follows to keep presses, conveyors and assembly equipment) Tj ET
+BT /F1 10 Tf 60 610.50 Td (running, so fewer breakdowns stop the line. Each machine's manual sets its own tasks and) Tj ET
+BT /F1 10 Tf 60 596.50 Td (intervals.) Tj ET
+BT /F2 12.50 Tf 60 574.50 Td (Planning by running hours) Tj ET
+BT /F1 10 Tf 60 556 Td (- Base intervals on running hours where you can, not only on the calendar: a press on three) Tj ET
+BT /F1 10 Tf 69 542 Td (shifts wears faster than one on a single shift.) Tj ET
+BT /F1 10 Tf 60 528 Td (- Record running hours from the machine counter or the plant's production system each week.) Tj ET
+BT /F1 10 Tf 60 514 Td (- Plan bigger tasks into planned downtime windows agreed with production, not into breakdowns.) Tj ET
+BT /F1 10 Tf 60 500 Td (- Group tasks on the same machine so it is locked out once, not several times.) Tj ET
+BT /F2 12.50 Tf 60 478 Td (Operator daily checks) Tj ET
+BT /F1 10 Tf 60 459.50 Td (- Operators make short daily checks at the start of each shift: leaks, levels, unusual noise,) Tj ET
+BT /F1 10 Tf 69 445.50 Td (guards in place and the emergency stop working.) Tj ET
+BT /F1 10 Tf 60 431.50 Td (- Keep a simple checklist at each machine and initial it.) Tj ET
+BT /F1 10 Tf 60 417.50 Td (- Report anything unusual on the same shift. Operators look and report; repairs are for) Tj ET
+BT /F1 10 Tf 69 403.50 Td (maintenance technicians.) Tj ET
+BT /F2 12.50 Tf 60 381.50 Td (Lubrication) Tj ET
+BT /F1 10 Tf 60 363 Td (- Use the lubricant and the amount the manufacturer names. Too much grease is as harmful as) Tj ET
+BT /F1 10 Tf 69 349 Td (too little.) Tj ET
+BT /F1 10 Tf 60 335 Td (- Label each lubrication point and keep lubricants in clean, closed, labelled containers.) Tj ET
+BT /F1 10 Tf 60 321 Td (- Wipe fittings clean before greasing so dirt is not pushed into the bearing.) Tj ET
+BT /F2 12.50 Tf 60 299 Td (Keeping records) Tj ET
+BT /F1 10 Tf 60 280.50 Td (- Record every task in the maintenance system: what was done, what was found and the parts) Tj ET
+BT /F1 10 Tf 69 266.50 Td (used.) Tj ET
+BT /F1 10 Tf 60 252.50 Td (- Write findings in words someone on another shift can follow.) Tj ET
+BT /F1 10 Tf 60 238.50 Td (- Review overdue tasks every week and plan them in.) Tj ET
+BT /F2 12.50 Tf 60 216.50 Td (Spare parts) Tj ET
+BT /F1 10 Tf 60 198 Td (- Keep critical spares on site: the parts whose failure stops a line and that take a long time) Tj ET
+BT /F1 10 Tf 69 184 Td (to arrive, such as pump seals, filters, belts and sensors.) Tj ET
+BT /F1 10 Tf 60 170 Td (- Set a minimum stock level and reorder point for each critical spare.) Tj ET
+BT /F1 10 Tf 60 156 Td (- Label spares and store them clean and dry.) Tj ET
+BT /F1 8 Tf 60 36 Td (Manufacturing Ops Knowledge Hub | General - Page 1 of 2) Tj ET
+
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 520 >>
+stream
+BT /F2 12.50 Tf 60 724 Td (Reviewing breakdowns) Tj ET
+BT /F1 10 Tf 60 705.50 Td (After a breakdown, the maintenance team looks for the root cause, not only the failed part. Ask) Tj ET
+BT /F1 10 Tf 60 691.50 Td (what changed, whether a check would have caught it, and whether the task list or interval should) Tj ET
+BT /F1 10 Tf 60 677.50 Td (change. Track the most frequent breakdowns each month and work on the top few first.) Tj ET
+BT /F1 8 Tf 60 36 Td (Manufacturing Ops Knowledge Hub | General - Page 2 of 2) Tj ET
+
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000326 00000 n 
+0000000425 00000 n 
+0000000561 00000 n 
+0000003826 00000 n 
+0000003962 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R /Info 5 0 R /ID [<8c825236fa28651a68fd60ac4b926fbe> <8c825236fa28651a68fd60ac4b926fbe>] >>
+startxref
+4533
+%%EOF

@@ -11,7 +11,9 @@ Gate on the capability an option actually needs, not on a vendor name:
 - PDF chat attachments need the pypdf package (docs/attachments.md); it is pure
   Python, so "installed" is the whole check.
 - Duo sign-in (Lab 5) needs DUO_ENABLED, the Web SDK keys, an https
-  PUBLIC_BASE_URL on a DNS name, and a passing Duo health check; once open, it
+  PUBLIC_BASE_URL on a DNS name (its {ec2_instance_id} filled in, and an
+  SSL_CERTFILE that loaded when one is set: backend/public_address.py), and a
+  passing Duo health check; once open, it
   closes only after 3 failed checks in a row. The rule reads settings and the
   cached health results (identity_signin re-runs the check every 5 minutes,
   off the event loop); it never calls Duo itself.
@@ -196,8 +198,10 @@ def duo_signin_gate(settings=None) -> Dict[str, Any]:
 
     1. disabled (``DUO_ENABLED`` off);
     2. Web SDK keys missing (named, never shown);
-    3. ``PUBLIC_BASE_URL`` not https on an RFC 1034 host (the redirect URI's only source);
-    4. the Duo health check is not passing: not run yet, failing since
+    3. ``PUBLIC_BASE_URL``'s ``{ec2_instance_id}`` not filled in, or
+       ``SSL_CERTFILE`` set but not loaded (backend/public_address.py);
+    4. ``PUBLIC_BASE_URL`` not https on an RFC 1034 host (the redirect URI's only source);
+    5. the Duo health check is not passing: not run yet, failing since
        startup, or failed ``DUO_HEALTH_FAILURES_TO_CLOSE`` times in a row
        (fewer leave an open gate open).
 
@@ -214,6 +218,10 @@ def duo_signin_gate(settings=None) -> Dict[str, Any]:
     missing = [env for env, attr in _DUO_WEB_SDK_KEYS if not str(getattr(settings, attr, "") or "").strip()]
     if missing:
         return _gate(False, "Duo Web SDK keys missing: " + ", ".join(missing) + ".")
+    from backend import public_address
+    address_problem = public_address.signin_problem(settings)
+    if address_problem:
+        return _gate(False, address_problem)
     if not getattr(settings, "public_base_url_is_https", False):
         return _gate(False, "PUBLIC_BASE_URL must be https:// on a DNS name (not an IP address) with no "
                             "path; the Duo redirect URI is built from it.")
@@ -224,6 +232,17 @@ def duo_signin_gate(settings=None) -> Dict[str, Any]:
     if not health["open"]:
         return _gate(False, "Duo health check failed" + (f": {health['detail']}" if health["detail"] else "."))
     return _gate(True)
+
+
+def knowledge_sites_gate(settings=None) -> Dict[str, Any]:
+    """The ``knowledge_sites`` rule (docs/theme-knowledge-sites.md): the
+    SharePoint Knowledge Search card works only where ``KNOWLEDGE_SITES_ENABLED``
+    is on. Reads settings only, so it is evaluated fresh on every read."""
+    if settings is None:
+        from backend.config import settings as _settings
+        settings = _settings
+    return _gate(bool(getattr(settings, "knowledge_sites_enabled", False)),
+                 "KNOWLEDGE_SITES_ENABLED is off on this server: no theme searches its SharePoint site.")
 
 
 def gated_rules(caps: Dict[str, Any], settings) -> Dict[str, Dict[str, Any]]:
@@ -280,7 +299,9 @@ def gated_rules(caps: Dict[str, Any], settings) -> Dict[str, Dict[str, Any]]:
             # and the chat API's 503.
             "pdf_attachments": pdf_attachments_gate(),
             # Lab 5 Duo sign-in: the sign-in page's button and its routes.
-            "duo_signin": duo_signin_gate(settings)}
+            "duo_signin": duo_signin_gate(settings),
+            # The SharePoint Knowledge Search card (theme knowledge sites).
+            "knowledge_sites": knowledge_sites_gate(settings)}
 
 
 # --------------------------------------------------------------------------- api

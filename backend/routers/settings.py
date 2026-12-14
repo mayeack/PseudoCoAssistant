@@ -469,7 +469,10 @@ def _server_info(request: Optional[Request] = None) -> dict:
         # taken before the health check finished never shows a stale reason.
         "gated": {"pdf_attachments": host_capabilities.pdf_attachments_gate(),
                   **caps.get("gated", {}),
-                  "duo_signin": host_capabilities.duo_signin_gate()},
+                  "duo_signin": host_capabilities.duo_signin_gate(),
+                  # Settings only, so fresh too: the SharePoint Knowledge
+                  # Search card greys out where KNOWLEDGE_SITES_ENABLED is off.
+                  "knowledge_sites": host_capabilities.knowledge_sites_gate()},
         # Chat attachment limits and copy for the composer (docs/attachments.md).
         # Whether attachments work here at all is gated.pdf_attachments above.
         "attachments": attachments.client_config(),

@@ -107,7 +107,8 @@ def test_bootstrap_start_order_and_gate() -> None:
     check("run-nemoclaw.sh --host=127.0.0.1" not in text,
           "NemoClaw never runs with --host=127.0.0.1 (inside the sandbox that is the sandbox)")
     rn = (ROOT / "run-nemoclaw.sh").read_text()
-    check("hostname -I" in rn and "HOST=127.0.0.1" not in rn and 'LOCAL_GUARD="http://127.0.0.1:8001"' in rn,
+    check("hostname -I" in rn and "HOST=127.0.0.1" not in rn
+          and "backend.public_address local-url" in rn and 'GUARD="http://$HOST:$GUARD_PORT"' in rn,
           "run-nemoclaw.sh defaults the sandbox's guard host to this host's private IP and checks the app locally")
     check("openshell sandbox list" in rn and "Ready" in rn, "run-nemoclaw.sh waits for the sandbox phase Ready before writing the plugin config")
     check("exists and is Ready" in rn, "run-nemoclaw.sh does not re-provision a sandbox that is already Ready")
@@ -120,8 +121,9 @@ def test_bootstrap_start_order_and_gate() -> None:
           "pseudoco-assistant-guard preset uses NemoClaw's preset schema (preset header, network_policies) without allowed_ips")
     # NemoClaw onboarding needs the app up and the inference key in its env.
     onb = text[text.find('onboarding the NemoClaw sandbox'):text.find('sudo systemctl enable pseudoco-assistant-nemoclaw')]
-    check("localhost:8001/health" in onb and "/etc/pseudoco-assistant-nemoclaw.env" in onb and "set -a" in onb,
-          "NemoClaw onboarding waits for /health and exports /etc/pseudoco-assistant-nemoclaw.env first")
+    check("backend.public_address health --wait" in onb and "/etc/pseudoco-assistant-nemoclaw.env" in onb
+          and "set -a" in onb,
+          "NemoClaw onboarding waits for /health (either scheme) and exports /etc/pseudoco-assistant-nemoclaw.env first")
     # The NIM must not start at its 131072-token default on a 24 GB card (CUDA
     # OOM in vLLM's profiling pass, restart loop, never ready — 2026-09-02).
     check("NIM_ALREADY_UP" in text and "skipping the Ollama placement check" in text,
@@ -144,6 +146,44 @@ def test_bootstrap_start_order_and_gate() -> None:
 
 
 # --------------------------------------------------------------------------- 3
+def test_tools_follow_the_app_scheme() -> None:
+    """With SSL_CERTFILE the app serves HTTPS only, so every box tool asks
+    backend/public_address.py instead of assuming http://localhost:8001
+    (docs/identity.md, "A Show box without a tunnel")."""
+    boot = (ROOT / "deploy/ec2/ec2-bootstrap.sh").read_text()
+    seg = boot[boot.find("# --- 8. per-replica"):boot.find("# --- 9. models")]
+    check("backend.public_address tunnel-config" in seg and "ingress validate" in seg,
+          "bootstrap matches the tunnel origin to the app's scheme once .env is final, then validates it")
+    verify = boot[boot.find('log "verify"'):]
+    check("backend.public_address local-url" in verify and 'curl -sk' in verify
+          and "http://localhost:8001/health" not in verify,
+          "bootstrap's final check reads the app on loopback in the scheme it serves")
+    check("--guard auto" in boot and "--guard http://127.0.0.1:8001" not in boot,
+          "the forwarder unit resolves its guard URL at start (--guard auto), so a later SSL_CERTFILE holds")
+    for script in ("deploy/ec2/ec2-bootstrap.sh", "deploy/cloudflare/cutover-hostname.sh", "setup-named-tunnel.sh"):
+        s = (ROOT / script).read_text()
+        check("ingress validate --config" not in s,
+              f"{script}: cloudflared takes --config before ingress (tunnel --config F ingress validate)")
+    rn = (ROOT / "run-nemoclaw.sh").read_text()
+    https = rn[rn.find('if [ "${LOCAL_GUARD%%://*}" = https ]'):rn.find("# -k: on loopback")]
+    check("backend.public_address origin" in https and "TRUST_ARGS=()" in https,
+          "run-nemoclaw.sh over https: the sandbox calls the verified public origin, nothing private trusted")
+    check('s/__PSEUDOCO_ASSISTANT_PORT__/$GUARD_PORT/g' in rn and '${TRUST_ARGS[@]+"${TRUST_ARGS[@]}"}' in rn,
+          "run-nemoclaw.sh fills the policy's host and port, and passes --trusted-private-host only over http")
+    pol = (ROOT / "nemoclaw/policies/pseudoco-assistant-guard.yaml").read_text()
+    check("port: __PSEUDOCO_ASSISTANT_PORT__" in pol and "port: 8001" not in pol,
+          "the guard policy's port is filled in by run-nemoclaw.sh")
+    ro = (ROOT / "run-openclaw.sh").read_text()
+    check('"guardUrl": os.environ["GUARD_URL"]' in ro and "backend.public_address origin" in ro
+          and 'GUARD_URL="http://host.containers.internal:${APP_PORT}"' in ro,
+          "run-openclaw.sh: the guard URL follows the scheme (public origin over https)")
+    cut = (ROOT / "deploy/cloudflare/cutover-hostname.sh").read_text()
+    check("backend.public_address tls-name" in cut and "originServerName" in cut and "noTLSVerify" not in cut.split(
+          "never with noTLSVerify")[1], "cutover-hostname.sh verifies an https origin by originServerName, never noTLSVerify")
+    check("backend.public_address health" in (ROOT / "Containerfile").read_text(),
+          "the container health check follows the scheme")
+
+
 def _fake_repo(env_lines: list[str]) -> Path:
     """A throwaway repo root with deploy/ec2/push-replica.sh and a controlled .env."""
     tmp = Path(tempfile.mkdtemp(prefix="ec2test-"))
@@ -225,7 +265,8 @@ def test_fleet_forwards_env() -> None:
 
 if __name__ == "__main__":
     for fn in (test_syntax_and_help, test_bootstrap_ordering, test_bootstrap_vram_handling,
-               test_bootstrap_start_order_and_gate, test_push_replica_refuses_without_keys,
+               test_bootstrap_start_order_and_gate, test_tools_follow_the_app_scheme,
+               test_push_replica_refuses_without_keys,
                test_push_replica_forwards_flags, test_fleet_claimed_replicas_tolerates_nothing_claimed,
                test_fleet_forwards_env):
         fn()

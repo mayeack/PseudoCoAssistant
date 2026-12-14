@@ -241,7 +241,7 @@ A dry run prints the schedule and does not read the cookie file. Answers are nev
 
 ## Decision models
 
-Since 4.42.0. [Client Value decision models](client-value-decision-models.md) is the design. Three modes of the scripts above set it up, and none of them runs unless it is asked for.
+Since 4.44.0. [Client Value decision models](client-value-decision-models.md) is the design. Three modes of the scripts above set it up, and none of them runs unless it is asked for.
 
 ### push_evaluators.py --include-decision
 

@@ -1,6 +1,6 @@
 # Client Value decision models
 
-Since 4.42.0, Client Value can use Splunk Agent Observability decision models in two places:
+Since 4.44.0, Client Value can use Splunk Agent Observability decision models in two places:
 
 - **Three decision evaluators** score the Client Value Agent stream. Each is the twin of an LLM evaluator that labels a turn.
 - **A decision gate** in the app asks a decision model about each question before the Agent Control prompt stage, and **two Controls** refuse a question the model judged not to be client work.

@@ -1,6 +1,6 @@
 """The decision gate: what a decision model says about a prompt, as facts for the Controls.
 
-Since 4.42.0, docs/client-value-decision-models.md.
+Since 4.44.0, docs/client-value-decision-models.md.
 
 A decision model in Splunk Agent Observability answers one question about one
 record with a typed answer and the probability it gave it: yes or no, or one

@@ -2,7 +2,7 @@
 
 Since 4.34.0 a Client Value turn answers from the consultant's client SharePoint files. This page covers the connector, the `client_workspace` node, the tool events, the turn fields, the trace spans, the retrieval caps, citations, the theme's Demo Controls and the model name its events report. Who the consultant is and which clients they may see is in [client-value-theme.md](client-value-theme.md); the files themselves are in [client-sites.md](client-sites.md).
 
-Everything here is keyed on `ThemeConfig.workspace`, never on the theme key. The other eight themes have no `client_workspace` node, no SharePoint event and no new field.
+Everything here is keyed on `ThemeConfig.workspace`, never on the theme key. The other eight themes have no `client_workspace` node, no client field and no citation. Since 4.41.0 each of them searches one SharePoint site of its own through the same connector, and shares the five retrieval fields (`tools_used`, `tool_call_count`, `files_returned`, `file_sensitivity_max`, `retrieved_chars`) and the `sharepoint_calls` record with a Client Value turn: [theme-knowledge-sites.md](theme-knowledge-sites.md).
 
 ## The connector
 

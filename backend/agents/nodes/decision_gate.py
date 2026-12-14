@@ -1,5 +1,5 @@
 """``decision_gate`` PRE node: a decision model's answers about the prompt, as
-facts for the Agent Observability Controls (since 4.42.0,
+facts for the Agent Observability Controls (since 4.44.0,
 docs/client-value-decision-models.md).
 
 In the shared chain right before ``agent_control_prompt``, and only for a

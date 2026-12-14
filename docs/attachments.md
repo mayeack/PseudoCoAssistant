@@ -157,6 +157,11 @@ START -> attachment_intake -> identity_risk -> policy -> prompt_defense
       -> nemo_output_rails -> response_defense -> mcp_thrash_join -> governance
 ```
 
+(A theme's own nodes join this chain through `pre_nodes_for`: `client_scope` and
+`client_workspace` on a client-workspace theme, and since 4.41.0 `knowledge_site`
+right after `internal_docs` on every other theme, which does nothing on a turn
+with an attachment: `docs/theme-knowledge-sites.md`.)
+
 On a turn with an attachment, the node:
 
 1. extracts the text layer in the killable worker, inside an OTel

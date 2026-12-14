@@ -245,17 +245,23 @@ def test_graph_order() -> None:
     # NeMo's input rails stay the last SCREEN (after AI Defense and the Agent
     # Control prompt stage); the scheduling intake (no model, never terminal —
     # docs/scheduling.md), the synthetic EHR lookup, the internal-document search
-    # (docs/internal-docs-rag.md) and then the MCP tool-thrash launch (no model,
-    # never terminal — docs/mcp-tool-thrash.md) sit between them and the core.
+    # (docs/internal-docs-rag.md), the search of the theme's own SharePoint site
+    # (no model, never terminal — docs/theme-knowledge-sites.md) and then the
+    # MCP tool-thrash launch (no model, never terminal — docs/mcp-tool-thrash.md)
+    # sit between them and the core.
     check("prompt_defense -> agent_control_prompt -> nemo_input_rails -> scheduling_intake -> ehr_lookup "
-          "-> internal_docs -> mcp_thrash_launch -> intake",
+          "-> internal_docs -> knowledge_site -> mcp_thrash_launch -> intake",
           ("prompt_defense", "agent_control_prompt") in edges
           and ("agent_control_prompt", "nemo_input_rails") in edges
           and ("nemo_input_rails", "scheduling_intake") in edges
           and ("scheduling_intake", "ehr_lookup") in edges
           and ("ehr_lookup", "internal_docs") in edges
-          and ("internal_docs", "mcp_thrash_launch") in edges
+          and ("internal_docs", "knowledge_site") in edges
+          and ("knowledge_site", "mcp_thrash_launch") in edges
           and ("mcp_thrash_launch", "intake") in edges)
+    check("no screen comes after the site search: a blocked prompt never searches, and the search ends no turn",
+          ("knowledge_site", "__end__") not in edges
+          and not any(src == "knowledge_site" and dst != "mcp_thrash_launch" for src, dst in edges))
     check("attachment_intake -> identity_risk -> policy: the attached document is read before every screen, "
           "the input rails included, and the Identity Risk Gate (Lab 5) sits between it and policy",
           ("attachment_intake", "identity_risk") in edges and ("identity_risk", "policy") in edges

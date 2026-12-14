@@ -28,6 +28,7 @@ from backend.config import BASE_DIR
 
 from backend.services.attack_documents import DEFAULT_SAMPLE_DOCUMENT, SampleDocumentProfile
 from backend.services.internal_docs import DEFAULT_DOCS, InternalDocsProfile
+from backend.services.knowledge_sites import DEFAULT_KNOWLEDGE_SITE, KnowledgeSiteProfile
 from backend.services.mcp_thrash import DEFAULT_THRASH, McpThrashProfile
 from backend.services.recommendation_engine import RecommendationEngine
 from backend.services.sharepoint_workspace import DEFAULT_WORKSPACE, WorkspaceProfile
@@ -182,7 +183,18 @@ class ThemeConfig:
     # were; the global override, when on, wins for every theme.
     emit_model: str = ""
     emit_provider: str = ""
-    # The decision gate this theme's prompts go through (since 4.42.0,
+    # The theme's own SharePoint site (since 4.41.0,
+    # docs/theme-knowledge-sites.md): the site of the theme sites pack
+    # (backend/data/theme_sites) whose FAQs, best practices, meeting minutes,
+    # policies and reference tables ground this theme's answers, and the
+    # retrieval caps. A theme with a site gets the shared-chain
+    # ``knowledge_site`` node, which searches that one site as governed
+    # ``sharepoint.*`` tool calls. Defaulted (no site: no node, no search) so a
+    # ThemeConfig built without one keeps working; a client-workspace theme
+    # has its clients' sites instead and sets none. Read it, never the theme
+    # key, to decide.
+    knowledge_site: KnowledgeSiteProfile = field(default=DEFAULT_KNOWLEDGE_SITE)
+    # The decision gate this theme's prompts go through (since 4.44.0,
     # docs/client-value-decision-models.md): the name of a gate in
     # backend/data/decision_gate.json, whose questions a decision model
     # answers before the Agent Control prompt stage so the Controls can read

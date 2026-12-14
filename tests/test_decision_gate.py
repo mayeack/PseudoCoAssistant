@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The decision gate: a decision model's answers about a prompt, as facts for
-the Controls (4.42.0, docs/client-value-decision-models.md).
+the Controls (4.44.0, docs/client-value-decision-models.md).
 
   1. the generated gate file and its loader: well-formed, lenient, never raises;
   2. an answer -> a fact value: the label at the floor or above, ``uncertain``

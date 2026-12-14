@@ -90,14 +90,24 @@ def _valid_key(value: Any) -> bool:
     return isinstance(value, str) and bool(re.fullmatch(r"[a-z][a-z0-9_]{0,31}", value))
 
 
+#: The registry file of a theme sites pack (since 4.41.0,
+#: docs/theme-knowledge-sites.md): the sites of ``backend/data/theme_sites``.
+SITES_FILE = "sites.json"
+
+
 def registry(pack_dir: Optional[Path]) -> Registry:
     """The client registry of a pack (cached until ``clients.json`` changes).
     An absent, unreadable or malformed registry is an empty one: a consultant
     is then assigned no client (fail closed). Entries without a valid key, a
-    display name or a Duo group are skipped."""
+    display name or a Duo group are skipped.
+
+    A pack with no ``clients.json`` but a ``sites.json`` is a theme sites pack
+    (``_site_registry``): its sites are the registry, none with a Duo group."""
     if pack_dir is None:
         return _EMPTY
     path = Path(pack_dir) / "clients.json"
+    if not path.is_file() and (Path(pack_dir) / SITES_FILE).is_file():
+        return _site_registry(Path(pack_dir) / SITES_FILE)
     stamp = (str(path), _mtime(path))
     with _lock:
         hit = _registries.get(stamp)
@@ -118,6 +128,36 @@ def registry(pack_dir: Optional[Path]) -> Registry:
         logger.warning("client registry %s could not be read; no client is assigned", path)
         clients = []
     reg = Registry(clients=tuple(clients))
+    with _lock:
+        _registries[stamp] = reg
+    return reg
+
+
+def _site_registry(path: Path) -> Registry:
+    """The sites of a theme sites pack as a registry (cached until
+    ``sites.json`` changes), so the SharePoint connector scopes them exactly as
+    it scopes client sites. A site is a key and a display name; it has no
+    aliases and no Duo group, so ``keys_for_groups`` never returns one and no
+    consultant can be assigned one. An unreadable file is an empty registry;
+    an entry without a valid key or a display name is skipped."""
+    stamp = (str(path), _mtime(path))
+    with _lock:
+        hit = _registries.get(stamp)
+    if hit is not None:
+        return hit
+    sites: List[Client] = []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for row in data.get("sites") or []:
+            key, name = row.get("key"), row.get("display_name")
+            if not (_valid_key(key) and isinstance(name, str) and name.strip()):
+                logger.warning("site registry %s: skipping a malformed entry", path)
+                continue
+            sites.append(Client(key=key, display_name=name.strip(), aliases=(), duo_group=""))
+    except (OSError, ValueError, AttributeError, TypeError):
+        logger.warning("site registry %s could not be read; it has no site", path)
+        sites = []
+    reg = Registry(clients=tuple(sites))
     with _lock:
         _registries[stamp] = reg
     return reg

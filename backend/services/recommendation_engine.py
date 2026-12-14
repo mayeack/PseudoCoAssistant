@@ -2535,6 +2535,7 @@ Put ALL customer-facing text in "reply" -- do not add commentary outside the JSO
         multi_agent_mode: Optional[bool] = None,  # accepted for kwargs parity; the legacy engine is inherently single-agent
         agent_control_review: Optional[bool] = None,
         nemo_guardrails_review: Optional[bool] = None,  # kwargs parity; NeMo rails are graph nodes (no legacy seat)
+        knowledge_site_search: Optional[bool] = None,  # kwargs parity; the legacy engine has no site search
         blueprint: Optional[str] = None,  # kwargs parity; the legacy engine predates blueprints
         enduser_id: Optional[str] = None,
         # kwargs parity; appointment scheduling lives in the agentic graph

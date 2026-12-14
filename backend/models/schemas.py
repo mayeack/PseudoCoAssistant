@@ -68,6 +68,12 @@ class ChatRequest(BaseModel):
     multi_agent_mode: Optional[bool] = None  # True = coordinator/specialists/synthesizer pipeline; None/False (default) = the domain agent answers directly
     agent_control_review: Optional[bool] = None  # Submit the response to Agent Control for evaluation against the console's Controls
     nemo_guardrails_review: Optional[bool] = None  # Run NVIDIA NeMo Guardrails input rails on the prompt and output rails on the answer
+    # Theme knowledge sites (since 4.41.0, docs/theme-knowledge-sites.md): the
+    # SharePoint Knowledge Search card, off by default. True = this turn
+    # searches the theme's own site, when the host allows it
+    # (KNOWLEDGE_SITES_ENABLED); None/False (default) = it does not. Never
+    # chooses a site, and a client-workspace theme ignores it.
+    knowledge_site_search: Optional[bool] = None
     blueprint: Optional[str] = None  # Agentic architecture for this turn (pseudoco_multi_agent | nvidia_virtual_assistant); None = the server default
     # Appointment scheduling (docs/scheduling.md): the browser's stable id (the
     # owner of its bookings — a partition key, never authorization), its IANA
@@ -120,6 +126,7 @@ class ChatCompletionRequest(BaseModel):
     multi_agent_mode: Optional[bool] = None
     agent_control_review: Optional[bool] = None
     nemo_guardrails_review: Optional[bool] = None
+    knowledge_site_search: Optional[bool] = None
     blueprint: Optional[str] = None
 
 

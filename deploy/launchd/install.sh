@@ -81,4 +81,4 @@ if [ "$WITH_OPENCLAW" = true ]; then
 fi
 echo "Done. The app + collector now auto-start at login and restart on crash."
 echo "Check status:   launchctl print gui/$UID_N/com.yeack.medadvice-app | grep state"
-echo "Verify serving: curl -s -o /dev/null -w '%{http_code}\\n' http://localhost:8001/health   # want 200"
+echo "Verify serving: venv/bin/python -m backend.public_address health   # want 'health 200' (either scheme)"
